@@ -1003,9 +1003,6 @@ pub enum WorkflowStep {
         /// Use Stage-2 rectilinear stretched grid (`sk*_stretched_*` kernels; requires `brick`).
         #[serde(default)]
         stretched: bool,
-        /// Use Stage-2 Hybrid Spalding wall-law SST when `stretched = true` (default `true`).
-        #[serde(default = "default_true")]
-        hybrid: bool,
         /// Compute 2-step calm-water hydrostatic tare when `stretched = true` & free 2-DOF (default `true`).
         #[serde(default = "default_true")]
         tare_static: bool,
@@ -1099,8 +1096,6 @@ pub enum WorkflowStep {
         wetted_area_m2: Option<f64>,
         #[serde(default)]
         compare_cold: bool,
-        #[serde(default = "default_true")]
-        hybrid: bool,
         #[serde(default)]
         use_pcg: bool,
         #[serde(default)]
@@ -3868,7 +3863,6 @@ pub fn run_workflow(
                 iyy_kg_m2,
                 use_pcg,
                 stretched,
-                hybrid,
                 tare_static,
                 dims,
                 dx_core,
@@ -3999,7 +3993,6 @@ pub fn run_workflow(
                         *u_inf,
                         *dx_core,
                     );
-                    scfg.use_hybrid = *hybrid;
                     scfg.use_pcg = *use_pcg;
                     scfg.tare_static = *tare_static;
                     scfg.wave = cfg.wave;
@@ -4144,7 +4137,6 @@ pub fn run_workflow(
                 iyy_kg_m2,
                 wetted_area_m2,
                 compare_cold,
-                hybrid,
                 use_pcg,
                 out,
                 csv,
@@ -4191,7 +4183,6 @@ pub fn run_workflow(
                         iyy_kg_m2: *iyy_kg_m2,
                         wetted_area_m2: *wetted_area_m2,
                         compare_cold: *compare_cold,
-                        use_hybrid: *hybrid,
                         use_pcg: *use_pcg,
                         capture_field: want_field,
                     },

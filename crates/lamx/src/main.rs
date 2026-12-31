@@ -1146,9 +1146,6 @@ enum SeakeepingCmd {
         /// Use Stage-2 rectilinear stretched grid (`sk*_stretched_*` kernels; requires `--brick`).
         #[arg(long)]
         stretched: bool,
-        /// Disable Stage-2 Hybrid Spalding wall-law SST when `--stretched` is set (use smooth stretched SST).
-        #[arg(long)]
-        no_hybrid: bool,
         /// Skip 2-step calm-water hydrostatic tare when `--stretched` + `--free-heave-pitch` is enabled.
         #[arg(long)]
         no_tare: bool,
@@ -1260,8 +1257,6 @@ enum SeakeepingCmd {
         /// Also run a cold-start VOF baseline on the identical grid to measure spin-up speedup.
         #[arg(long)]
         compare_cold: bool,
-        #[arg(long)]
-        no_hybrid: bool,
         #[arg(long)]
         pcg: bool,
         #[arg(short, long)]
@@ -4639,7 +4634,6 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             iyy_kg_m2,
             pcg,
             stretched,
-            no_hybrid,
             no_tare,
             nx,
             ny,
@@ -4763,7 +4757,6 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     let mut scfg = StretchedWaveTankConfig::auto_for_brick(
                         brick_art, dims, speed, dx_core,
                     );
-                    scfg.use_hybrid = !no_hybrid;
                     scfg.use_pcg = pcg;
                     scfg.tare_static = !no_tare;
                     scfg.wave = WaveTankWaveSpec {
@@ -4933,7 +4926,6 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             iyy_kg_m2,
             wetted_area,
             compare_cold,
-            no_hybrid,
             pcg,
             out,
             csv,
@@ -4974,7 +4966,6 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     iyy_kg_m2,
                     wetted_area_m2: wetted_area,
                     compare_cold,
-                    use_hybrid: !no_hybrid,
                     use_pcg: pcg,
                     capture_field: want_field,
                 },
@@ -5038,7 +5029,6 @@ pub(crate) struct MultifidelityParams {
     pub iyy_kg_m2: Option<f64>,
     pub wetted_area_m2: Option<f64>,
     pub compare_cold: bool,
-    pub use_hybrid: bool,
     pub use_pcg: bool,
     pub capture_field: bool,
 }
@@ -5114,7 +5104,6 @@ pub(crate) fn run_multifidelity_pipeline(
     let mut vof_cfg = StretchedWaveTankConfig::auto_for_brick(brick, p.dims, p.speed, p.dx_core);
     vof_cfg.demihull_offset = p.demihull_offset;
     vof_cfg.dt = p.dt;
-    vof_cfg.use_hybrid = p.use_hybrid;
     vof_cfg.use_pcg = p.use_pcg;
     vof_cfg.free_heave_pitch = free_hp;
     vof_cfg.free_heave_pitch_auto = free_hp_auto;

@@ -368,7 +368,6 @@ fn seakeeping_stretched_stage2_hybrid_and_projection() {
     cfg.dt = Some(0.004);
     cfg.free_heave_pitch_auto = true;
     cfg.tare_static = true;
-    cfg.use_hybrid = true;
 
     let (res, tbl, vf, wf) = solver
         .run_stretched_simulation_with_field(&cube, &tank, &cfg, Some(&ws), 4)

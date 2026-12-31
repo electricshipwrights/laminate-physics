@@ -764,18 +764,6 @@ def hwVlmRingToF64(r: HwVlmRing[F32]): HwVlmRing[F64] = {
   )
 }
 
-def hwVlmBuildAicF64[NB](
-  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
-  imageMode: I32,
-  zImg:      F64,
-): Buf2D[F64, NB, NB] = {
-  val prep = hwVlmPrepBoundRings(wPanels)
-  val z2 = zImg + zImg
-  wPanels.tabulate2d(prep) { (pi, pr) =>
-    hwVlmPrepRingDotNImg(pi.xc, pr, pi.n, imageMode, z2)
-  }
-}
-
 def hwVlmSolveGammaF64[NB, NW](
   wPanels:   Buf[HwVlmWorldPanel[F64], NB],
   wake:      Buf[HwVlmRing[F64], NW],

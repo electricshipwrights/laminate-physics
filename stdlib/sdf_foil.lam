@@ -132,10 +132,6 @@ case class Dual1(v, d) {
     Dual1(r, -d * r * r)
   }
   def /(o) = Dual1(v, d) * o.recip
-  def sqrtD = {
-    val s = v.sqrt
-    Dual1(s, d / (2.0 * s))
-  }
   def rsqrtD = {
     val r = v.rsqrt
     Dual1(r, -0.5 * d * r * r * r)
@@ -157,19 +153,6 @@ case class Jet(v, d, dd) {
     Jet(r, -d * r * r, 2.0 * d * d * r * r * r - dd * r * r)
   }
   def /(o) = Jet(v, d, dd) * o.recip
-  def sqrtJ = {
-    val s = v.sqrt
-    val invS = 1.0 / s
-    val inv2s = 0.5 * invS
-    val d2s = d * inv2s
-    Jet(s, d2s, dd * inv2s - d2s * d2s * invS)
-  }
-  def rsqrtJ = {
-    val r = v.rsqrt
-    val r2 = r * r
-    val r3 = r * r2
-    Jet(r, -0.5 * d * r3, (0.75 * d * d * r2 - 0.5 * dd) * r3)
-  }
 }
 
 // ---------------------------------------------------------------- section parameters

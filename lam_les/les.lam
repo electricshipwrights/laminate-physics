@@ -36,11 +36,6 @@ def hrrCollideMomentsScaled(c19, rho, u, gradU, colCfg, sgsScale) = {
 def hrrCollideMoments(c19, rho, u, gradU, colCfg) =
   hrrCollideMomentsScaled(c19, rho, u, gradU, colCfg, 1.0)
 
-def hrrCollide(c19, gradU, colCfg) = {
-  val (rho, u) = d3q19Moments(c19)
-  hrrCollideMoments(c19, rho, u, gradU, colCfg)
-}
-
 // Momentum-conserving wall-modelled HRR-D3Q19 collision for `bc >= 3` cells.
 // Preserves exact mass and momentum of the post-Bouzidi Navier-slip state while enforcing the
 // Spalding stencil-consistent eddy-viscosity floor `nuWallFloor` (zero artificial velocity override).

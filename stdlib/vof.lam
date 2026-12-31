@@ -524,7 +524,9 @@ def plicMycNormalFromDiffs(aXm, aXp, aYm, aYp, aZm, aZp, dHzDx, dHzDy, dHyDx, dH
     val nyy = yy * yInv
     val nyz = yz * yInv
     val yDom = nyx.abs.max(nyy.abs.max(nyz.abs))
-    if (yDom < cDom) {
+    // Break axis-aligned ties (`yDom == cDom == 1`) deterministically in favor of
+    // Centered-columns (exact per Aulisa et al. 2007) with margin above F32 rsqrt ULP noise.
+    if (yDom + 1.0e-5 < cDom) {
       Vec3(nyx, nyy, nyz)
     } else {
       Vec3(ncx, ncy, ncz)
@@ -586,7 +588,7 @@ def plicMycNormalStretchedFromDiffs(
     val nyy = yy * yInv
     val nyz = yz * yInv
     val yDom = nyx.abs.max(nyy.abs.max(nyz.abs))
-    if (yDom < cDom) {
+    if (yDom + 1.0e-5 < cDom) {
       Vec3(nyx, nyy, nyz)
     } else {
       Vec3(ncx, ncy, ncz)

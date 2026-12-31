@@ -1778,7 +1778,6 @@ op = "seakeeping.tank"
 id = "vof_warm"
 brick = "$hull"
 stretched = true
-hybrid = true
 dims = [20, 10, 12]
 steps = 3
 u_inf = 1.1

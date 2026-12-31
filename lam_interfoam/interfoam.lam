@@ -86,53 +86,17 @@ def sdfStretchedBodyCutMask(s) =
 def ifSdfOctantIdx(idx, dims, off) = gcibmOctantIdx(idx, dims, off)
 
 // Shared connectivity-masked 2x2x2 octant fluid-only velocity interpolation at `x_C + off * dx`
-// (`stdlib.cutcell.gcibmInterpFluid8Vec3`). Returns `(uInterp, hasNb)` where `hasNb` is true iff
-// at least one connected fluid octant neighbor contributed (false only in 1-cell-wide gaps where
-// interpolation falls back to `velC`).
-def ifSdfInterpFluid8Core(c, xm, xp, ym, yp, zm, zp, c110, c101, c011, c111, off) = {
-  val openC = c._2._2._2
-
-  val sxPos = off.x >= 0.0
-  val syPos = off.y >= 0.0
-  val szPos = off.z >= 0.0
-
-  val c100 = if (sxPos) xp else xm
-  val c010 = if (syPos) yp else ym
-  val c001 = if (szPos) zp else zm
-  val ok100 = if (sxPos) (sdfIsPActive(xp) && openC.x > 0.0) else (sdfIsPActive(xm) && xm._2._2._2.x > 0.0)
-  val ok010 = if (syPos) (sdfIsPActive(yp) && openC.y > 0.0) else (sdfIsPActive(ym) && ym._2._2._2.y > 0.0)
-  val ok001 = if (szPos) (sdfIsPActive(zp) && openC.z > 0.0) else (sdfIsPActive(zm) && zm._2._2._2.z > 0.0)
-
-  val needXY = off.x != 0.0 && off.y != 0.0
-  val needXZ = off.x != 0.0 && off.z != 0.0
-  val needYZ = off.y != 0.0 && off.z != 0.0
-  val needXYZ = needXY && off.z != 0.0
-
-  val op100_110 = if (syPos) c100._2._2._2.y > 0.0 else c110._2._2._2.y > 0.0
-  val op010_110 = if (sxPos) c010._2._2._2.x > 0.0 else c110._2._2._2.x > 0.0
-  val ok110 = needXY && sdfIsPActive(c110) && ((ok100 && op100_110) || (ok010 && op010_110))
-
-  val op100_101 = if (szPos) c100._2._2._2.z > 0.0 else c101._2._2._2.z > 0.0
-  val op001_101 = if (sxPos) c001._2._2._2.x > 0.0 else c101._2._2._2.x > 0.0
-  val ok101 = needXZ && sdfIsPActive(c101) && ((ok100 && op100_101) || (ok001 && op001_101))
-
-  val op010_011 = if (szPos) c010._2._2._2.z > 0.0 else c011._2._2._2.z > 0.0
-  val op001_011 = if (syPos) c001._2._2._2.y > 0.0 else c011._2._2._2.y > 0.0
-  val ok011 = needYZ && sdfIsPActive(c011) && ((ok010 && op010_011) || (ok001 && op001_011))
-
-  val op110_111 = if (szPos) c110._2._2._2.z > 0.0 else c111._2._2._2.z > 0.0
-  val op101_111 = if (syPos) c101._2._2._2.y > 0.0 else c111._2._2._2.y > 0.0
-  val op011_111 = if (sxPos) c011._2._2._2.x > 0.0 else c111._2._2._2.x > 0.0
-  val ok111 = needXYZ && sdfIsPActive(c111) && ((ok110 && op110_111) || (ok101 && op101_111) || (ok011 && op011_111))
-
-  val uIp = gcibmInterpFluid8Vec3(
-    c._2._1, c100._2._1, c010._2._1, c001._2._1, c110._2._1, c101._2._1, c011._2._1, c111._2._1,
-    ok100, ok010, ok001, ok110, ok101, ok011, ok111,
+// (delegates to `stdlib.cutcell.gcibmInterpFluid8Connected`).
+def ifSdfInterpFluid8Core(c, xm, xp, ym, yp, zm, zp, c110, c101, c011, c111, off) =
+  gcibmInterpFluid8Connected(
+    c._2._1, c._2._2._2,
+    xm._2._1, xm._2._2._2, sdfIsPActive(xm), xp._2._1, xp._2._2._2, sdfIsPActive(xp),
+    ym._2._1, ym._2._2._2, sdfIsPActive(ym), yp._2._1, yp._2._2._2, sdfIsPActive(yp),
+    zm._2._1, zm._2._2._2, sdfIsPActive(zm), zp._2._1, zp._2._2._2, sdfIsPActive(zp),
+    c110._2._1, c110._2._2._2, sdfIsPActive(c110), c101._2._1, c101._2._2._2, sdfIsPActive(c101),
+    c011._2._1, c011._2._2._2, sdfIsPActive(c011), c111._2._1, c111._2._2._2, sdfIsPActive(c111),
     off,
   )
-  val hasNb = (ok100 && off.x != 0.0) || (ok010 && off.y != 0.0) || (ok001 && off.z != 0.0) || ok110 || ok101 || ok011 || ok111
-  (uIp, hasNb)
-}
 
 // Fluid-side Spalding (1961) wall-law solver on GCIBM cut cells given pre-interpolated outer
 // fluid-side probe velocity `uRef` at `x_C + nHat * dx` (`yRef = phiC + dx` when fluid neighbors
@@ -141,9 +105,7 @@ def ifSdfSpaldingFromProbe(phiC, uRef, hasNb, nHat, dArea, dx, nuMol) = {
   val zeroV3 = Vec3(0.0, 0.0, 0.0)
   if (dArea > 0.0) {
     val yRef = select(hasNb, phiC + dx, phiC.max(1e-4 * dx))
-    val (uTanVec, uTanMag) = wallTanComponent(uRef, nHat)
-    val tHat = if (uTanMag > 1e-12) uTanVec * (1.0 / uTanMag) else zeroV3
-    val (utNut, _) = spaldingWallLaw(uTanMag, yRef, nuMol)
+    val (utNut, tHat) = spaldingWallFromRelVel(uRef, nHat, yRef, nuMol)
     (utNut, (dArea, (nHat, tHat)))
   } else {
     (Complex(0.0, 0.0), (0.0, (zeroV3, zeroV3)))
