@@ -2,9 +2,8 @@
 """
 Milestone 1 Validation & Metal GPU Benchmark Suite for `lam_hullwave/hullwave.lay` (Issue #87).
 
-Tests BOTH SDF-brick wall treatments on compiled Laminate v2 C99 & Apple Silicon Metal GPU:
-  1. Conservative GCL-Exact Geometric Cut-Cells (`hw1_cutcell_*`): PCG + 5-level Trilinear GMG
-  2. Fixed-Size Ghost Rows (`hw2_ghost_*`): BiCGSTAB + 5-level Staircase Trilinear GMG + local band smoothing
+Tests the SDF-brick cut-cell wall treatment on compiled Laminate v2 C99 & Apple Silicon Metal GPU:
+  - Conservative GCL-Exact Geometric Cut-Cells (`hw1_cutcell_*`): PCG + 5-level Trilinear GMG
 
 Checks all 4 Issue #87 Milestone 1 gates:
   (1) HullWave sphere dipole tests (a/dx = 4, 8, 16; flat and wavy eta; target 1.80%, 0.68%, 0.34%)

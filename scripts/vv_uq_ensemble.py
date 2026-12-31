@@ -45,63 +45,24 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 
+from vv_metrics import _norm_ppf as norm_ppf
+from validate_self_propulsion import (
+    SpHullSpeedC,
+    SpOperatingPointC,
+    SpPropCurveC,
+)
+from validate_seakeeping_strip import (
+    StripHydroC,
+    StripRaoHitC,
+    StripStationC,
+    StripVesselParamsC,
+    StripWaveQueryC,
+)
+
+
 # ============================================================================
 # 1. Core Statistical & UQ Primitives (Pure Stdlib + NumPy, Zero SciPy)
 # ============================================================================
-
-def norm_ppf(p: float) -> float:
-    """Inverse standard normal CDF (Acklam's rational approximation, relative error < 1.15e-9)."""
-    if not (0.0 < p < 1.0):
-        raise ValueError(f"norm_ppf requires 0 < p < 1, got {p}")
-    a = (
-        -3.969683028665376e01,
-        2.209460984245205e02,
-        -2.759285104469687e02,
-        1.383577518672690e02,
-        -3.066479806614716e01,
-        2.506628277459239e00,
-    )
-    b = (
-        -5.447609879822406e01,
-        1.615858368580409e02,
-        -1.556989798598866e02,
-        6.680131188771972e01,
-        -1.328068155288572e01,
-    )
-    c = (
-        -7.784894002430293e-03,
-        -3.223964580411365e-01,
-        -2.400758277161838e00,
-        -2.549732539343734e00,
-        4.374664141464968e00,
-        2.938163982698783e00,
-    )
-    d = (
-        7.784695709041462e-03,
-        3.224671290700398e-01,
-        2.445134137142996e00,
-        3.754408661907416e00,
-    )
-    p_low = 0.02425
-    p_high = 1.0 - p_low
-    if p < p_low:
-        q = math.sqrt(-2.0 * math.log(p))
-        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
-            (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
-        )
-    if p <= p_high:
-        q = p - 0.5
-        r = q * q
-        return (
-            (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5])
-            * q
-            / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0)
-        )
-    q = math.sqrt(-2.0 * math.log(1.0 - p))
-    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
-        (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
-    )
-
 
 def norm_ppf_array(u: np.ndarray) -> np.ndarray:
     """Elementwise inverse standard normal CDF for a 1D numpy array in (0, 1)."""
@@ -430,51 +391,6 @@ def _metal_compile_opts_objc() -> str:
 # 4. Benchmark 1: Tokyo 2015 JBC Case 1.5a Self-Propulsion UQ (`self_propulsion.lay`)
 # ============================================================================
 
-class SpHullSpeedC(ctypes.Structure):
-    _fields_ = [
-        ("uShip", ctypes.c_double),
-        ("rBare", ctypes.c_double),
-        ("wakeFrac", ctypes.c_double),
-        ("thrustDed", ctypes.c_double),
-        ("etaR", ctypes.c_double),
-        ("sfc", ctypes.c_double),
-    ]
-
-
-class SpPropCurveC(ctypes.Structure):
-    _fields_ = [
-        ("dProp", ctypes.c_double),
-        ("rho", ctypes.c_double),
-        ("kt0", ctypes.c_double),
-        ("kt1", ctypes.c_double),
-        ("kt2", ctypes.c_double),
-        ("kq0", ctypes.c_double),
-        ("kq1", ctypes.c_double),
-        ("kq2", ctypes.c_double),
-        ("etaShaft", ctypes.c_double),
-    ]
-
-
-class SpOperatingPointC(ctypes.Structure):
-    _fields_ = [
-        ("uShip", ctypes.c_double),
-        ("nRps", ctypes.c_double),
-        ("va", ctypes.c_double),
-        ("jAdv", ctypes.c_double),
-        ("kt", ctypes.c_double),
-        ("kq10", ctypes.c_double),
-        ("thrustN", ctypes.c_double),
-        ("torqueNm", ctypes.c_double),
-        ("peW", ctypes.c_double),
-        ("pdW", ctypes.c_double),
-        ("pbW", ctypes.c_double),
-        ("etaO", ctypes.c_double),
-        ("etaH", ctypes.c_double),
-        ("etaD", ctypes.c_double),
-        ("ctLoading", ctypes.c_double),
-        ("uIndAxial", ctypes.c_double),
-    ]
-
 
 def _run_sp_metal(build_dir: str, speeds: list[SpHullSpeedC], prop: SpPropCurveC) -> tuple[np.ndarray, float]:
     """Run all NV LHS operating points in one Apple Metal GPU dispatch via `sp_operating_point_f64`."""
@@ -766,85 +682,6 @@ def run_benchmark_jbc_self_prop(
 # ============================================================================
 # 5. Benchmark 2: Journée (1992) Wigley IV Head-Wave UQ (`seakeeping_strip.lay`)
 # ============================================================================
-
-class StripStationC(ctypes.Structure):
-    _fields_ = [
-        ("x", ctypes.c_double),
-        ("dx", ctypes.c_double),
-        ("b", ctypes.c_double),
-        ("draft", ctypes.c_double),
-        ("area", ctypes.c_double),
-        ("zB", ctypes.c_double),
-    ]
-
-
-class StripVesselParamsC(ctypes.Structure):
-    _fields_ = [
-        ("rho", ctypes.c_double),
-        ("g", ctypes.c_double),
-        ("lengthL", ctypes.c_double),
-        ("beamB", ctypes.c_double),
-        ("draftT", ctypes.c_double),
-        ("kg", ctypes.c_double),
-        ("kxx", ctypes.c_double),
-        ("kyy", ctypes.c_double),
-        ("kzz", ctypes.c_double),
-        ("chineFactor", ctypes.c_double),
-        ("xBow", ctypes.c_double),
-        ("zBowDraft", ctypes.c_double),
-        ("vSlamCrit", ctypes.c_double),
-        ("uRefDamp", ctypes.c_double),
-    ]
-
-
-class StripHydroC(ctypes.Structure):
-    _fields_ = [
-        ("vol", ctypes.c_double),
-        ("mass", ctypes.c_double),
-        ("xB", ctypes.c_double),
-        ("zB", ctypes.c_double),
-        ("aWp", ctypes.c_double),
-        ("xF", ctypes.c_double),
-        ("c33", ctypes.c_double),
-        ("c35", ctypes.c_double),
-        ("c55", ctypes.c_double),
-        ("c44", ctypes.c_double),
-        ("i44", ctypes.c_double),
-        ("i55", ctypes.c_double),
-        ("i66", ctypes.c_double),
-    ]
-
-
-class StripWaveQueryC(ctypes.Structure):
-    _fields_ = [
-        ("omega0", ctypes.c_double),
-        ("k", ctypes.c_double),
-        ("betaRad", ctypes.c_double),
-        ("u0", ctypes.c_double),
-        ("depthH", ctypes.c_double),
-        ("omegaMoor", ctypes.c_double),
-    ]
-
-
-class StripRaoHitC(ctypes.Structure):
-    _fields_ = [
-        ("omegaE", ctypes.c_double),
-        ("surgeRao", ctypes.c_double),
-        ("swayRao", ctypes.c_double),
-        ("heaveRao", ctypes.c_double),
-        ("rollRao", ctypes.c_double),
-        ("pitchRao", ctypes.c_double),
-        ("yawRao", ctypes.c_double),
-        ("heavePhaseRad", ctypes.c_double),
-        ("pitchPhaseRad", ctypes.c_double),
-        ("rollPhaseRad", ctypes.c_double),
-        ("rawPerA2", ctypes.c_double),
-        ("sigmaAwX", ctypes.c_double),
-        ("sigmaAwY", ctypes.c_double),
-        ("zRelBowRao", ctypes.c_double),
-        ("vRelBowRao", ctypes.c_double),
-        ("zBowRao", ctypes.c_double),
-    ]
 
 
 def _build_journee_wigley_iv_stations(L: float, B: float, T: float, a2: float, alpha: float, n_sta: int = 100) -> list[StripStationC]:

@@ -40,21 +40,11 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin
-
-
-class LamDims(ctypes.Structure):
-    _fields_ = [("nx", ctypes.c_int32), ("ny", ctypes.c_int32), ("nz", ctypes.c_int32)]
-
-
-class LamCfgF64(ctypes.Structure):
-    _fields_ = [
-        ("dt", ctypes.c_double),
-        ("dx", ctypes.c_double),
-        ("uInf", ctypes.c_double),
-        ("cAlpha", ctypes.c_double),
-        ("omegaJ", ctypes.c_double),
-        ("betaHb", ctypes.c_double),
-    ]
+from validate_surface_tension import (
+    LamCfg as LamCfgF64,
+    LamDims,
+    compile_interfoam_ctypes_lib,
+)
 
 
 class StretchedCsfLib:
@@ -78,40 +68,12 @@ class StretchedCsfLib:
         self.lam = find_lam_bin()
         self.corpus = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
         self.build_dir = build_dir or os.path.join(tempfile.gettempdir(), "lam_stretched_csf_verify")
-        os.makedirs(self.build_dir, exist_ok=True)
-        self.libs: dict[str, ctypes.CDLL] = {}
-        self.fns: dict[str, ctypes.CFUNCTYPE] = {}
-        self._compile_all()
-
-    def _compile_all(self):
-        src_files = (
-            os.path.join(ROOT, "stdlib", "vof.lam"),
-            os.path.join(ROOT, "stdlib", "vof.lay"),
-            os.path.join(ROOT, "lam_interfoam", "interfoam.lam"),
-            os.path.join(ROOT, "lam_interfoam", "interfoam.lay"),
+        self.libs, self.fns = compile_interfoam_ctypes_lib(
+            self.lam, self.corpus, self.KERNELS, self.build_dir
         )
-        newest_src = max(os.path.getmtime(p) for p in src_files if os.path.isfile(p))
-        for entry in self.KERNELS:
-            kdir = os.path.join(self.build_dir, entry)
-            so_path = os.path.join(kdir, f"lib{entry}.dylib")
-            kc_path = os.path.join(kdir, "kernel.c")
-            stale = (not os.path.isfile(so_path)) or (os.path.getmtime(so_path) < newest_src)
-            if stale:
-                os.makedirs(kdir, exist_ok=True)
-                subprocess.run(
-                    [self.lam, "compile", "-corpus", self.corpus, "-entry", entry, "-out", kdir],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                )
-                subprocess.run(
-                    ["cc", "-O2", "-ffp-contract=off", "-shared", "-fPIC", kc_path, "-lm", "-o", so_path],
-                    check=True,
-                )
-            lib = ctypes.CDLL(so_path)
-            sym = getattr(lib, f"lam_cfd__interfoam__{entry}")
-            self.libs[entry] = lib
-            self.fns[entry] = sym
+        self._bind_argtypes()
+
+    def _bind_argtypes(self):
 
         c_dp = ctypes.POINTER(ctypes.c_double)
         c_u32p = ctypes.POINTER(ctypes.c_uint32)

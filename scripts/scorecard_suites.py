@@ -178,7 +178,7 @@ SOLVER_SOURCES = {
     "hullwave": ("lam_hullwave", "lam_sdf_brick"),
     "hw_ad": ("lam_hullwave", "lam_hydro"),
     "prop": ("lam_hullwave",),
-    "strip": ("lam_seakeeping/seakeeping_strip.lay", "lam_seakeeping/seakeeping_strip.lam"),
+    "strip": ("lam_seakeeping/seakeeping_strip.lay",),
     "vof": ("lam_vof",),
     "les": ("lam_les", "lam_sdf_brick", "lam_sdf_foil"),
     "interfoam": ("lam_interfoam", "lam_sdf_brick", "lam_sdf_foil"),
