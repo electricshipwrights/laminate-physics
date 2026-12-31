@@ -3217,6 +3217,8 @@ impl InterfoamSolver {
     /// Reads the full 6-component force/moment wrench `(fx, fy, fz, mx, my, mz)` about `x_ref`
     /// (including surface wall shear) on a stretched `IfSdfSCell` grid via native
     /// `if6_sdf_stretched_forces_moments`.
+    ///
+    /// Precondition: `grid` must be allocated on `self.runtime()`.
     pub fn read_stretched_wrench(
         &self,
         grid: &Buffer<IfSdfSCell>,
@@ -3226,11 +3228,41 @@ impl InterfoamSolver {
         cfg: IfCfg,
         x_ref: [f64; 3],
     ) -> Result<InterfoamWrenchDiag, String> {
-        let pos_vec = sgrid.cell_centers_vec3(z_shift);
-        if pos_vec.len() != grid.len() {
+        let n = grid.len();
+        if n == 0 {
+            return Err("read_stretched_wrench: grid buffer must be non-empty".to_string());
+        }
+        if dims._1 <= 0 || dims._2._1 <= 0 || dims._2._2 <= 0 {
             return Err(format!(
-                "read_stretched_wrench: grid len {} != sgrid cells {}",
-                grid.len(),
+                "read_stretched_wrench: invalid dims ({}, {}, {})",
+                dims._1, dims._2._1, dims._2._2
+            ));
+        }
+        let nx = dims._1 as usize;
+        let ny = dims._2._1 as usize;
+        let nz = dims._2._2 as usize;
+        let expected_n = nx
+            .checked_mul(ny)
+            .and_then(|v| v.checked_mul(nz))
+            .ok_or_else(|| "read_stretched_wrench: dims overflow".to_string())?;
+        if expected_n != n {
+            return Err(format!(
+                "read_stretched_wrench: dims [{nx},{ny},{nz}] ({expected_n}) != grid len {n}"
+            ));
+        }
+        if sgrid.dims() != [nx, ny, nz] {
+            return Err(format!(
+                "read_stretched_wrench: sgrid dims {:?} != dims [{nx},{ny},{nz}]",
+                sgrid.dims()
+            ));
+        }
+        if !z_shift.is_finite() || !x_ref.iter().all(|v| v.is_finite()) {
+            return Err("read_stretched_wrench: z_shift and x_ref must be finite".to_string());
+        }
+        let pos_vec = sgrid.cell_centers_vec3(z_shift);
+        if pos_vec.len() != n {
+            return Err(format!(
+                "read_stretched_wrench: sgrid cell centers {} != grid len {n}",
                 pos_vec.len()
             ));
         }

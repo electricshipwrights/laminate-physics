@@ -77,26 +77,6 @@ impl U1Config {
             && self.run_amc0009
             && self.run_freesurface
     }
-
-    fn selected_names(&self) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        if self.run_amc0009 {
-            out.push("amc0009");
-        }
-        if self.run_freesurface {
-            out.push("freesurface");
-        }
-        if self.run_helmbold {
-            out.push("helmbold");
-        }
-        if self.run_naca0012 {
-            out.push("naca0012");
-        }
-        if self.run_naca2412 {
-            out.push("naca2412");
-        }
-        out
-    }
 }
 
 fn turb_tag(t: InterfoamTurbulence) -> &'static str {
@@ -145,6 +125,9 @@ fn max_abs_or_nan(vals: &[f64]) -> f64 {
 }
 
 fn max_or_nan_slice(vals: &[f64]) -> f64 {
+    if vals.is_empty() {
+        return f64::NAN;
+    }
     let mut acc = f64::NEG_INFINITY;
     for &v in vals {
         if !v.is_finite() {
@@ -154,10 +137,13 @@ fn max_or_nan_slice(vals: &[f64]) -> f64 {
             acc = v;
         }
     }
-    if vals.is_empty() { 0.0 } else { acc }
+    acc
 }
 
 fn min_or_nan_slice(vals: &[f64]) -> f64 {
+    if vals.is_empty() {
+        return f64::NAN;
+    }
     let mut acc = f64::INFINITY;
     for &v in vals {
         if !v.is_finite() {
@@ -167,7 +153,7 @@ fn min_or_nan_slice(vals: &[f64]) -> f64 {
             acc = v;
         }
     }
-    if vals.is_empty() { 0.0 } else { acc }
+    acc
 }
 
 fn env_bool(key: &str) -> bool {
@@ -282,6 +268,9 @@ fn parse_config_from_env() -> Result<U1Config, String> {
 }
 
 fn stretched_sponge_bc_x(cx: &[f64], x_in_end: f64, x_out_start: f64, strength: f64) -> Vec<f64> {
+    if cx.is_empty() {
+        return Vec::new();
+    }
     let x0 = cx[0];
     let x1 = *cx.last().unwrap_or(&x0);
     let span_in = (x_in_end - x0).max(1.0e-6);
@@ -548,7 +537,11 @@ fn run_2d_naca_polar(
                 (cl - cl_efd).abs()
             };
             let cd_rel = (cd - cd_efd).abs() / cd_efd.abs();
-            let l_over_d = cl / cd.max(1.0e-9);
+            let l_over_d = if cd.is_finite() {
+                cl / cd.max(1.0e-9)
+            } else {
+                f64::NAN
+            };
             out_modes
                 .get_mut(turb_tag(mode))
                 .expect("mode key")
@@ -1525,17 +1518,31 @@ fn evaluate_gates(
         };
         let a0_cl_max = req_bound(reg, "naca0012_a0_cl_abs_max")?;
         let a4_cl_min = req_bound(reg, "naca0012_c48_a4_cl_min")?;
-        let a0_cd_max = opt_bound(reg, &format!("naca0012_{coarse_k}_a0_cd_max"))?
-            .unwrap_or(req_bound(reg, "naca0012_c48_a0_cd_max")?);
+        let a0_cd_max = match opt_bound(reg, &format!("naca0012_{coarse_k}_a0_cd_max"))? {
+            Some(v) => v,
+            None => req_bound(reg, "naca0012_c48_a0_cd_max")?,
+        };
         let a0_cd_min = opt_bound(reg, &format!("naca0012_{coarse_k}_a0_cd_min"))?.unwrap_or(0.0);
-        let a4_cd_max = opt_bound(reg, &format!("naca0012_{coarse_k}_a4_cd_max"))?
-            .unwrap_or(req_bound(reg, "naca0012_c48_a4_cd_max")?);
+        let a4_cd_max = match opt_bound(reg, &format!("naca0012_{coarse_k}_a4_cd_max"))? {
+            Some(v) => v,
+            None => req_bound(reg, "naca0012_c48_a4_cd_max")?,
+        };
         let a4_cd_min = opt_bound(reg, &format!("naca0012_{coarse_k}_a4_cd_min"))?.unwrap_or(0.0);
         let cl_gate = req_bound(gate, "naca_cl_rel")?;
 
-        if let Some(modes_obj) = n0_res[coarse_k]["modes"].as_object() {
+        let Some(modes_obj) = n0_res[coarse_k]["modes"].as_object() else {
+            reg_fail.push(format!("NACA0012 {coarse_k} missing `modes` object"));
+            return Ok((reg_fail, notes));
+        };
+        if modes_obj.is_empty() {
+            reg_fail.push(format!("NACA0012 {coarse_k} has empty `modes` object"));
+        }
+        {
             for (mode, rows_v) in modes_obj {
                 let rows = rows_v.as_array().ok_or("naca0012 modes not array")?;
+                if rows.is_empty() {
+                    reg_fail.push(format!("NACA0012 {coarse_k} {mode} has empty rows"));
+                }
                 for r in rows {
                     let a = r["alpha_deg"].as_f64().unwrap_or(f64::NAN);
                     let cl = r["CL"].as_f64().unwrap_or(f64::NAN);
@@ -1581,8 +1588,10 @@ fn evaluate_gates(
                 }
             }
             if let Some(fk) = fine_k {
-                let fine_a0_max = opt_bound(reg, &format!("naca0012_{fk}_a0_cd_max"))?
-                    .unwrap_or(req_bound(reg, "naca0012_c96_a0_cd_max")?);
+                let fine_a0_max = match opt_bound(reg, &format!("naca0012_{fk}_a0_cd_max"))? {
+                    Some(v) => v,
+                    None => req_bound(reg, "naca0012_c96_a0_cd_max")?,
+                };
                 let fine_a0_min = opt_bound(reg, &format!("naca0012_{fk}_a0_cd_min"))?.unwrap_or(0.0);
                 if let Some(fm) = n0_res[fk]["modes"].as_object() {
                     for (mode, rows_v) in fm {
@@ -1643,17 +1652,32 @@ fn evaluate_gates(
         };
         let a0_cl_rel_max = req_bound(reg, "naca2412_c48_a0_cl_rel_max")?;
         let a5_cl_rel_max = req_bound(reg, "naca2412_c48_a5_cl_rel_max")?;
-        let a0_cd_max = opt_bound(reg, &format!("naca2412_{coarse_k}_a0_cd_max"))?
-            .unwrap_or(req_bound(reg, "naca2412_c48_a0_cd_max")?);
+        let a0_cd_max = match opt_bound(reg, &format!("naca2412_{coarse_k}_a0_cd_max"))? {
+            Some(v) => v,
+            None => req_bound(reg, "naca2412_c48_a0_cd_max")?,
+        };
         let a0_cd_min = opt_bound(reg, &format!("naca2412_{coarse_k}_a0_cd_min"))?.unwrap_or(0.0);
-        let a5_cd_max = opt_bound(reg, &format!("naca2412_{coarse_k}_a5_cd_max"))?
-            .unwrap_or(req_bound(reg, "naca2412_c48_a5_cd_max")?);
+        let a5_cd_max = match opt_bound(reg, &format!("naca2412_{coarse_k}_a5_cd_max"))? {
+            Some(v) => v,
+            None => req_bound(reg, "naca2412_c48_a5_cd_max")?,
+        };
         let a5_cd_min = opt_bound(reg, &format!("naca2412_{coarse_k}_a5_cd_min"))?.unwrap_or(0.0);
         let cl_gate = req_bound(gate, "naca_cl_rel")?;
 
-        if let Some(modes_obj) = n2_res[coarse_k]["modes"].as_object() {
+        let Some(modes_obj) = n2_res[coarse_k]["modes"].as_object() else {
+            reg_fail.push(format!("NACA2412 {coarse_k} missing `modes` object"));
+            return Ok((reg_fail, notes));
+        };
+        if modes_obj.is_empty() {
+            reg_fail.push(format!("NACA2412 {coarse_k} has empty `modes` object"));
+        }
+        {
             for (mode, rows_v) in modes_obj {
-                for r in rows_v.as_array().ok_or("naca2412 modes not array")? {
+                let rows = rows_v.as_array().ok_or("naca2412 modes not array")?;
+                if rows.is_empty() {
+                    reg_fail.push(format!("NACA2412 {coarse_k} {mode} has empty rows"));
+                }
+                for r in rows {
                     let a = r["alpha_deg"].as_f64().unwrap_or(f64::NAN);
                     let cl_rel = r["CL_rel_err"].as_f64().unwrap_or(f64::NAN);
                     let cd = r["CD"].as_f64().unwrap_or(f64::NAN);
@@ -1742,6 +1766,9 @@ fn evaluate_gates(
 
     if let Some(h_res) = results.get("helmbold") {
         let wings = h_res["wings"].as_array().ok_or("helmbold wings not array")?;
+        if wings.is_empty() {
+            reg_fail.push("Helmbold has empty `wings` array".to_string());
+        }
         let n_off = h_res["z_offsets_cells"].as_array().map(Vec::len).unwrap_or(0);
         let spread_max = req_bound(reg, "helmbold_cl_offset_spread_max")?;
         let a0_max = req_bound(reg, "helmbold_a0_cl_offset_abs_max")?;
@@ -1857,10 +1884,14 @@ fn evaluate_gates(
                 .map(|r| r["CM_rel_err"].as_f64().unwrap_or(f64::NAN))
                 .collect::<Vec<_>>(),
         );
+        let cd_rows: Vec<&Value> = rel_rows
+            .iter()
+            .copied()
+            .filter(|r| r["CD_efd"].as_f64().is_some_and(|c| c > 0.0))
+            .collect();
         let cd_max = max_or_nan_slice(
-            &rel_rows
+            &cd_rows
                 .iter()
-                .filter(|r| !r["CD_rel_err"].is_null())
                 .map(|r| r["CD_rel_err"].as_f64().unwrap_or(f64::NAN))
                 .collect::<Vec<_>>(),
         );
@@ -1953,6 +1984,9 @@ fn evaluate_gates(
         let rows = fs_res["depths"]
             .as_array()
             .ok_or("freesurface depths not array")?;
+        if rows.is_empty() {
+            reg_fail.push("Free-surface has empty `depths` array".to_string());
+        }
         let ppw_gate = req_bound(gate, "parkin_perry_wu_lift_ratio_rel")?;
         let ppw_max_lim = req_bound(reg, "freesurface_ppw_ratio_rel_max")?;
         let all_max_lim = req_bound(reg, "freesurface_ratio_rel_max")?;
@@ -2179,7 +2213,6 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         Map::new()
     };
 
-    root.insert("suites".to_string(), json!(cfg.selected_names()));
     root.insert(
         "modes".to_string(),
         json!(cfg.modes_2d.iter().map(|&m| turb_tag(m)).collect::<Vec<_>>()),
@@ -2208,6 +2241,12 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let v = run_freesurface(&rt, &ifoam, cfg.mode_3d)?;
         root.insert("freesurface".to_string(), v);
     }
+
+    let present_suites: Vec<&'static str> = ["amc0009", "freesurface", "helmbold", "naca0012", "naca2412"]
+        .into_iter()
+        .filter(|k| root.contains_key(*k))
+        .collect();
+    root.insert("suites".to_string(), json!(present_suites));
 
     let (reg_fail, notes) = evaluate_gates(&root, &baselines)?;
     root.insert("roadmap_notes".to_string(), json!(notes));
@@ -2309,5 +2348,51 @@ mod tests {
         assert!(fails.len() >= 3, "expected ppw, all-depth, dVol, and monotonicity failures: {fails:?}");
         assert!(spread_rel(&[1.0, f64::NAN], 1.0).is_nan());
         assert!(max_abs_or_nan(&[0.1, f64::NAN]).is_nan());
+        assert!(max_or_nan_slice(&[]).is_nan());
+        assert!(min_or_nan_slice(&[]).is_nan());
+        assert!(stretched_sponge_bc_x(&[], -1.0, 1.0, 0.65).is_empty());
+
+        // Empty depths/wings/modes must FAIL instead of silently passing.
+        let mut empty_fs = Map::new();
+        empty_fs.insert("freesurface".to_string(), json!({"depths": []}));
+        let (fs_fails, _) = evaluate_gates(&empty_fs, &baselines).unwrap();
+        assert!(!fs_fails.is_empty(), "empty freesurface depths must fail");
+
+        let mut empty_helm = Map::new();
+        empty_helm.insert("helmbold".to_string(), json!({"wings": [], "z_offsets_cells": [0.0]}));
+        let (h_fails, _) = evaluate_gates(&empty_helm, &baselines).unwrap();
+        assert!(!h_fails.is_empty(), "empty helmbold wings must fail");
+
+        // AMC non-finite CD_rel_err (serialized as null) must FAIL when CD_efd > 0.
+        let mut nan_amc = Map::new();
+        nan_amc.insert(
+            "amc0009".to_string(),
+            json!({
+                "s90": {
+                    "Re": 1.0e6,
+                    "z_offsets_cells": [0.0, -0.3333, 0.3333],
+                    "points": [
+                        {"alpha_deg": 2.0, "CL": 0.15, "CM": 0.045, "CL_efd": 0.154, "CM_efd": 0.046, "CD_efd": 0.0104, "CL_rel_err": 0.02, "CM_rel_err": 0.02, "CD_rel_err": null, "CL_offset_spread": 0.01, "CM_offset_spread": 0.005},
+                        {"alpha_deg": 4.0, "CL": 0.30, "CM": 0.089, "CL_efd": 0.326, "CM_efd": 0.089, "CD_efd": 0.0143, "CL_rel_err": 0.08, "CM_rel_err": 0.001, "CD_rel_err": 0.05, "CL_offset_spread": 0.01, "CM_offset_spread": 0.005},
+                        {"alpha_deg": 6.0, "CL": 0.43, "CM": 0.132, "CL_efd": 0.502, "CM_efd": 0.131, "CD_efd": 0.0222, "CL_rel_err": 0.14, "CM_rel_err": 0.012, "CD_rel_err": 0.04, "CL_offset_spread": 0.005, "CM_offset_spread": 0.003}
+                    ]
+                }
+            }),
+        );
+        let (amc_fails, _) = evaluate_gates(&nan_amc, &baselines).unwrap();
+        assert!(
+            amc_fails.iter().any(|m| m.contains("CD+disk max_rel")),
+            "null CD_rel_err with CD_efd > 0 must trip CD+disk gate: {amc_fails:?}"
+        );
+
+        // Full saved scorecard snapshot passes evaluate_gates cleanly with all 6 roadmap notes.
+        let raw_path = root.join("validation/results/scorecard/raw/u1_foil.json");
+        if raw_path.is_file() {
+            let raw_val = load_json(&root, "validation/results/scorecard/raw/u1_foil.json").unwrap();
+            let raw_map = raw_val.as_object().unwrap();
+            let (raw_fails, raw_notes) = evaluate_gates(raw_map, &baselines).unwrap();
+            assert!(raw_fails.is_empty(), "saved raw/u1_foil.json failed gates: {raw_fails:?}");
+            assert_eq!(raw_notes.len(), 6);
+        }
     }
 }
