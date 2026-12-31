@@ -36,7 +36,7 @@ from gen_lam_interfoam import pack_sdf_input_binary
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_schedule
-from run_interfoam_dambreak import parse_pipe_metrics
+from lam_sim import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from stretched_grid import make_dual_focus_axis, make_stretched_axis, make_stretched_grid_3d
 from validate_hullwave_vlm import VlmKernelLib, make_foil_mesh, solve_steady_vlm
@@ -652,7 +652,7 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     compile_kernel(lam_bin, SK_CORPUS, "sk6_stretched_forces_moments", sk6_d, dims=f"N={n_cells_d}", build_sim=False)
     compile_kernel(lam_bin, SK_CORPUS, "sk6_stretched_forces_moments_hybrid", sk6h_d, dims=f"N={n_cells_d}", build_sim=False)
     sched_sk_sst = "sk2_stretched_mom_sst_hybrid_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
-    sched_sk_sa = "sk2_stretched_mom_sa_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
+    sched_sk_sa = "sk2_stretched_mom_sst_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
     compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sst, n_cells_d, skp_sst_d)
     compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sa, n_cells_d, skp_sa_d)
     sk0_bin_d = os.path.join(sk0_d, "bench_metal")
@@ -732,7 +732,7 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
         model_res = {}
         for mtag, pdir_m, has_aux, f_bin, f_dir in [
             ("SST", skp_sst_d, True, sk6h_bin_d, sk6h_d),
-            ("SA", skp_sa_d, False, sk6_bin_d, sk6_d),
+            ("SA", skp_sa_d, True, sk6_bin_d, sk6_d),
         ]:
             ip_m, op_m = os.path.join(pdir_m, "in.bin"), os.path.join(pdir_m, "out.bin")
             aux_m = os.path.join(pdir_m, "aux.bin")

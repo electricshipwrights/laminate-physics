@@ -9,14 +9,12 @@ numpy>=1.24
 #       Pinned commit: 9a633e46a813b681e41c7cedbbdff94bf7ccdf1e
 #       go install github.com/electricshipwrights/laminate/cmd/lam@9a633e46a813b681e41c7cedbbdff94bf7ccdf1e
 #   - `clang` (C99 compiler for --backend c/both/all, --grad, scripts/lam_sim.py,
-#       scripts/run_validation.py, and scripts/surface_nets_3d.c)
+#       and scripts/run_validation.py)
 #
 # Optional tools for specific workflows:
 #   - Apple Xcode / Command Line Tools (`swiftc`, Metal framework; macOS only):
 #       Live Apple Silicon Metal GPU execution (--backend metal/all) and compiling Swift 6 bindings
 #   - Node.js (`node`) + built sibling `../network-surface` checkout:
 #       Regenerating `lam_sdf_brick/problems.json` via `scripts/gen_sdf_brick_fixtures.mjs`
-#   - `ffmpeg`:
-#       Encoding 3D animation videos in `scripts/gen_dambreak_3d_anim.py`
 #   - OpenCASCADE (`DRAWEXE`, e.g. `brew install opencascade` or `DRAWEXE=/path/to/DRAWEXE`):
 #       Tessellating third-party CAD hulls (KCS, JBC, DTMB 5415) in `scripts/bake_cad_bricks.py`

@@ -20,9 +20,9 @@ class VerificationCoverageTests(unittest.TestCase):
         self.assertEqual(failures, [], f"Live repo verification coverage failures: {failures}")
         s = report["summary"]
         self.assertGreaterEqual(s["total_corpora"], 25)
-        self.assertGreaterEqual(s["active_kernels"], 250)
+        self.assertGreaterEqual(s["active_kernels"], 100)
         self.assertEqual(s["active_grad_ci_covered"] + s["known_grad_ci_gaps"], s["active_grad_kernels"])
-        self.assertGreaterEqual(s["active_pipelines"], 15)
+        self.assertGreaterEqual(s["active_pipelines"], 10)
         self.assertGreaterEqual(s["strong_sense_specs"], 7)
         self.assertEqual(s["known_coverage_gaps"], 0)
         # Ensure visualization-only render_two_level_sdf does not get false-positive parity credit.

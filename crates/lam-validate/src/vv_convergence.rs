@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ConvergenceResult {
     pub h: [f64; 3],
     pub u: [f64; 3],
@@ -345,4 +345,222 @@ pub fn obs_order(e_coarse: f64, e_fine: f64, ratio: f64) -> f64 {
         return f64::NAN;
     }
     (e_coarse / e_fine).ln() / ratio.ln()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Richardson2GridResult {
+    pub h: [f64; 2],
+    pub u: [f64; 2],
+    pub r: f64,
+    pub formal_order: f64,
+    pub fs_used: f64,
+    pub u_ext: f64,
+    pub gci_abs: f64,
+    pub gci_rel: Option<f64>,
+}
+
+impl Richardson2GridResult {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "h": self.h,
+            "u": self.u,
+            "r": self.r,
+            "formal_order": self.formal_order,
+            "fs_used": self.fs_used,
+            "u_ext": clean_f64(self.u_ext),
+            "gci_abs": clean_f64(self.gci_abs),
+            "gci_rel": clean_opt(self.gci_rel),
+        })
+    }
+}
+
+/// 2-grid Richardson extrapolation + conservative GCI (`F_s = 3.0` by default per Roache 1998).
+pub fn richardson_2grid(
+    mut h1: f64,
+    mut h2: f64,
+    mut u1: f64,
+    mut u2: f64,
+    formal_order: f64,
+    fs: f64,
+    scale: Option<f64>,
+) -> Result<Richardson2GridResult, String> {
+    if ![h1, h2, u1, u2, formal_order, fs]
+        .iter()
+        .all(|x| x.is_finite())
+    {
+        return Err("richardson_2grid inputs must be finite".to_string());
+    }
+    if formal_order <= 0.0 || fs <= 0.0 {
+        return Err("formal_order and fs must be positive".to_string());
+    }
+    if h1 > h2 {
+        std::mem::swap(&mut h1, &mut h2);
+        std::mem::swap(&mut u1, &mut u2);
+    }
+    if !(h1 > 0.0 && h1 < h2) {
+        return Err("grid spacings must be positive and distinct".to_string());
+    }
+    let r = h2 / h1;
+    let rp = r.powf(formal_order);
+    let u_ext = u1 + (u1 - u2) / (rp - 1.0);
+    let gci_abs = fs * (u2 - u1).abs() / (rp - 1.0);
+    let denom = match scale {
+        Some(s) if s.is_finite() && s > 0.0 => s,
+        _ => u1.abs(),
+    };
+    let gci_rel = if denom > 0.0 {
+        Some(gci_abs / denom)
+    } else {
+        None
+    };
+    Ok(Richardson2GridResult {
+        h: [h1, h2],
+        u: [u1, u2],
+        r,
+        formal_order,
+        fs_used: fs,
+        u_ext,
+        gci_abs,
+        gci_rel,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_close(a: f64, b: f64, rel_tol: f64) {
+        let diff = (a - b).abs();
+        let bound = rel_tol * a.abs().max(b.abs());
+        assert!(
+            diff <= bound,
+            "expected {a} ~= {b} within rel_tol={rel_tol} (diff={diff})"
+        );
+    }
+
+    #[test]
+    fn exact_second_order_uniform_ratio() {
+        let u_exact = 2.5;
+        let alpha = 1.6;
+        let hs = [0.025, 0.05, 0.10];
+        let us = hs.map(|h| u_exact + alpha * h * h);
+        let res = analyze_3grid(hs, us, 2.0, None, false, 0.25).unwrap();
+        assert_eq!(res.classification, "monotone_convergent");
+        assert_close(res.p_observed.unwrap(), 2.0, 1e-9);
+        assert_close(res.u_ext_richardson, u_exact, 1e-12);
+        assert_close(res.u_ext_mixed, u_exact, 1e-12);
+        assert!(res.in_asymptotic_range);
+        assert_close(res.asymptotic_ratio.unwrap(), 1.0, 1e-9);
+        assert_eq!(res.fs_used, 1.25);
+        assert_close(res.gci_21_abs, 1.25 * alpha * hs[0] * hs[0], 1e-9);
+        assert_eq!(res.e4_bias_abs, res.gci_21_abs);
+
+        let res_rev = analyze_3grid([hs[2], hs[1], hs[0]], [us[2], us[1], us[0]], 2.0, None, false, 0.25).unwrap();
+        assert_eq!(res_rev, res);
+    }
+
+    #[test]
+    fn non_constant_refinement_ratio() {
+        let u_exact = 10.0;
+        let alpha = -3.0;
+        let p_true = 1.75;
+        let hs: [f64; 3] = [0.04, 0.06, 0.12];
+        let us = hs.map(|h| u_exact + alpha * h.powf(p_true));
+        let res = analyze_3grid(hs, us, 2.0, None, false, 0.25).unwrap();
+        assert_eq!(res.classification, "monotone_convergent");
+        assert_close(res.p_observed.unwrap(), p_true, 1e-6);
+        assert_close(res.u_ext_richardson, u_exact, 1e-7);
+        assert!(res.in_asymptotic_range);
+
+        let res_gt = analyze_3grid([0.05, 0.10, 0.12], [1.05, 1.10, 1.12], 1.0, None, false, 0.25).unwrap();
+        assert_eq!(res_gt.classification, "monotone_convergent");
+        assert_close(res_gt.p_observed.unwrap(), 1.0, 1e-6);
+        assert!(res_gt.in_asymptotic_range);
+        assert_eq!(res_gt.fs_used, 1.25);
+    }
+
+    #[test]
+    fn asymptotic_range_and_superconvergent_clamping() {
+        let hs = [0.025, 0.05, 0.10];
+        let us_sub = hs.map(|h| 2.0 + 1.0 * h);
+        let res_sub = analyze_3grid(hs, us_sub, 2.0, None, false, 0.25).unwrap();
+        assert_eq!(res_sub.classification, "monotone_convergent");
+        assert_close(res_sub.p_observed.unwrap(), 1.0, 1e-9);
+        assert!(res_sub.asymptotic_ratio.unwrap() < 0.75);
+        assert!(!res_sub.in_asymptotic_range);
+        assert_eq!(res_sub.fs_used, 3.0);
+
+        let us_sup = [0.041743, 0.041386, 0.039486];
+        let res_sup = analyze_3grid([0.015, 0.03, 0.06], us_sup, 2.0, Some(0.041888), false, 0.25).unwrap();
+        assert!(res_sup.p_observed.unwrap() > 2.3);
+        assert_eq!(res_sup.p_used, 2.0);
+        assert!(res_sup.asymptotic_ratio.unwrap() > 1.25);
+        assert!(!res_sup.in_asymptotic_range);
+        assert_eq!(res_sup.fs_used, 3.0);
+        assert!(res_sup.e4_bias_abs > (0.041888 - 0.041743));
+    }
+
+    #[test]
+    fn mixed_1st_and_2nd_order_roy_eq10() {
+        let u_exact = 1.25;
+        let g1 = 0.05;
+        let g2 = 1.0;
+        let hs = [0.01, 0.02, 0.04];
+        let us = hs.map(|h| u_exact + g1 * h + g2 * h * h);
+        let res = analyze_3grid(hs, us, 2.0, None, true, 0.25).unwrap();
+        assert_close(res.u_ext_mixed, u_exact, 1e-12);
+        assert_close(res.g1_mixed, g1, 1e-10);
+        assert_close(res.g2_mixed, g2, 1e-10);
+        assert_close(res.mixed_first_order_frac.unwrap(), 5.0 / 6.0, 1e-9);
+        assert!(res.e4_bias_abs >= (us[0] - u_exact).abs());
+
+        let hs_nc = [0.01, 0.02, 0.05];
+        let us_nc = hs_nc.map(|h| 1.0 + 0.2 * h - 5.0 * h * h);
+        let res_nc = analyze_3grid(hs_nc, us_nc, 2.0, None, true, 0.25).unwrap();
+        assert_close(res_nc.u_ext_mixed, 1.0, 1e-12);
+        assert!(res_nc.e4_bias_abs >= (us_nc[0] - 1.0).abs());
+    }
+
+    #[test]
+    fn oscillatory_exact_input_guards_2grid_and_sensitivity() {
+        for (hs_o, us_o) in [
+            ([0.025, 0.05, 0.10], [1.00, 1.04, 0.96]),
+            ([0.02, 0.03, 0.06], [1.00, 1.03, 0.95]),
+        ] {
+            let res_osc = analyze_3grid(hs_o, us_o, 2.0, None, false, 0.25).unwrap();
+            assert_eq!(res_osc.classification, "oscillatory");
+            assert!(!res_osc.in_asymptotic_range);
+            assert_eq!(res_osc.fs_used, 3.0);
+            assert!(
+                res_osc.e4_bias_abs
+                    >= 1.5 * (us_o[1] - us_o[0]).abs().max((us_o[2] - us_o[1]).abs())
+            );
+            assert_eq!(res_osc.to_json()["classification"], "oscillatory");
+        }
+
+        let res_chance = analyze_3grid([0.025, 0.05, 0.10], [1.00, 1.00, 1.05], 2.0, None, false, 0.25).unwrap();
+        assert_eq!(res_chance.classification, "oscillatory");
+        assert_eq!(res_chance.fs_used, 3.0);
+        assert!(res_chance.e4_bias_abs >= 0.075);
+
+        let res_ex = analyze_3grid([0.025, 0.05, 0.10], [3.0, 3.0, 3.0], 2.0, None, false, 0.25).unwrap();
+        assert_eq!(res_ex.classification, "exact");
+        assert_eq!(res_ex.e4_bias_abs, 0.0);
+
+        assert!(analyze_3grid([0.025, 0.05, 0.10], [1.0, f64::NAN, 1.2], 2.0, None, false, 0.25).is_err());
+        assert!(analyze_3grid([0.025, 0.05, 0.10], [1.0, 1.1, 1.2], 0.0, None, false, 0.25).is_err());
+        assert!(richardson_2grid(0.05, 0.10, f64::INFINITY, 1.0, 2.0, 3.0, None).is_err());
+        assert!(sensitivity_bound(f64::NAN, 1.0, None).is_err());
+
+        let r2 = richardson_2grid(0.05, 0.10, 1.01, 1.04, 2.0, 3.0, None).unwrap();
+        assert_close(r2.u_ext, 1.00, 1e-12);
+        assert_close(r2.gci_abs, 3.0 * 0.03 / 3.0, 1e-12);
+        let r2_swapped = richardson_2grid(0.10, 0.05, 1.04, 1.01, 2.0, 3.0, None).unwrap();
+        assert_eq!(r2_swapped, r2);
+        let r2_inf_scale = richardson_2grid(0.05, 0.10, 1.01, 1.04, 2.0, 3.0, Some(f64::INFINITY)).unwrap();
+        assert_eq!(r2_inf_scale.gci_rel, r2.gci_rel);
+
+        let sb = sensitivity_bound(1.002, 1.000, None).unwrap();
+        assert_close(sb.diff_rel.unwrap(), 0.002, 1e-12);
+    }
 }

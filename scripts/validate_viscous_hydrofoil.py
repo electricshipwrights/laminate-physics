@@ -235,13 +235,7 @@ def _ensure_if6_stretched(lam_bin: str, work_root: str) -> str:
     return _ensure_kernel(lam_bin, work_root, "if6_stretched", "if6_sdf_stretched_two_phase_forces")
 
 
-def _ensure_if6_wrench(lam_bin: str, work_root: str, stretched: bool = False, trans: bool = False) -> tuple[str, str]:
-    if trans:
-        assert stretched, "Transition force/wrench kernels require stretched grid"
-        return (
-            _ensure_kernel(lam_bin, work_root, "if6_stretched_trans", "if6_sdf_stretched_two_phase_forces_trans"),
-            _ensure_kernel(lam_bin, work_root, "if6_stretched_wrench_trans", "if6_sdf_stretched_forces_moments_trans"),
-        )
+def _ensure_if6_wrench(lam_bin: str, work_root: str, stretched: bool = False) -> tuple[str, str]:
     if stretched:
         return (
             _ensure_if6_stretched(lam_bin, work_root),
@@ -1083,19 +1077,18 @@ def _run_amc_naca0009_grid(
     n_cells = nx * ny * nz
     n_steps = int(round(n_transits * c_root / (U * dt)))
     chunk_steps = [n_steps // n_chunks + (1 if k < n_steps % n_chunks else 0) for k in range(n_chunks)]
-    tail9 = np.array([nx, ny, nz, dt, dx_tail, U, 0.0, 0.78, 0.58], dtype=np.float32)
-    tail = np.concatenate([tail9, np.array([trans_tu], dtype=np.float32)]) if use_trans else tail9
+    tail = np.array([nx, ny, nz, dt, dx_tail, U, 0.0, 0.78, 0.58], dtype=np.float32)
     qS = 0.5 * rho * U * U * area
 
-    ddir, wdir = _ensure_if6_wrench(lam_bin, work_root, stretched=stretched, trans=use_trans)
+    ddir, wdir = _ensure_if6_wrench(lam_bin, work_root, stretched=stretched)
     far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
     sfx = "_stretched" if stretched else ""
     gdir = _ensure_kernel(lam_bin, work_root, g_tag, f"if0_sdf{sfx}_two_level_craft_geom", dims=f"N={n_cells},P={fp},S={fs},C={fc}", allow_cli_dims=False)
-    mom_stage = "if2_sdf_stretched_mom_sst_trans_predict:1" if use_trans else f"if2_sdf{sfx}_mom_{mode}_predict:1"
+    mom_stage = f"if2_sdf{sfx}_mom_{mode}_predict:1"
     pdir = _ensure_pipeline(
         lam_bin, work_root,
-        f"{p_prefix}{'_trans' if use_trans else ''}_mg",
+        f"{p_prefix}_mg",
         f"{mom_stage},if3_sdf{sfx}_prgh_rhs_init:1,{prgh_stage},if5_sdf{sfx}_vel_correct:1",
         n_cells,
     )
@@ -1109,9 +1102,8 @@ def _run_amc_naca0009_grid(
     efd = {float(r["alpha_deg"]): r for r in amc["force_coefficients_plot_read"][rey_key]}
     d_cd_disk = float(amc["fairing_disk_friction_dCD_per_brador"].get(rey_key, 0.0))
     if stretched:
-        trans_tag = f", trans Tu={trans_tu:g}%" if use_trans else ""
         print(
-            f"\n=== U1-5: 3D AMC NACA 0009 Hydrofoil vs Zarruk et al. (2014) (stretched {mode.upper()}{trans_tag}, Re={rey:.1e}, "
+            f"\n=== U1-5: 3D AMC NACA 0009 Hydrofoil vs Zarruk et al. (2014) (stretched {mode.upper()}, Re={rey:.1e}, "
             f"c_mean/dz={c_mean / dz_fine:.1f}, c_mean/dx_LE={c_mean / dx_min:.1f}, {nx}x{ny}x{nz}={n_cells / 1e6:.2f}M, "
             f"{n_steps} steps, mean of {len(z_offsets)} vertical grid offset(s)) ===",
             flush=True,
@@ -1152,22 +1144,18 @@ def _run_amc_naca0009_grid(
                 cmd = [os.path.join(pdir, "pipe_metal"), in_p, out_p, str(steps)]
                 if k > 0:
                     cmd += ["--aux-in", aux_cur]
-                if k < len(chunk_steps) - 1 or use_trans:
+                if k < len(chunk_steps) - 1:
                     cmd += ["--aux-out", aux_nxt]
                 t0 = time.perf_counter()
                 subprocess.run(cmd, check=True, capture_output=True)
                 t_gpu += time.perf_counter() - t0
                 aux_cur, aux_nxt = aux_nxt, aux_cur
                 st = np.fromfile(out_p, dtype=np.float32)
-                if use_trans:
-                    gt_cur = np.fromfile(aux_cur, dtype=np.float32)[2 * n_cells : 4 * n_cells]
-                    _, fx, fz = _run_if6_diag_trans(ddir, st, gt_cur, tail9, trans_tu, n_cells)
-                else:
-                    _, fx, fz = _run_if6_diag(ddir, st, tail, n_cells)
+                _, fx, fz = _run_if6_diag(ddir, st, tail, n_cells)
                 cl_hist.append(fz / qS)
             fx, fz, my, fx_v, _ = _run_if6_wrench(
-                wdir, ddir, st, tail9 if use_trans else tail, dims,
-                origin=origin, pos=pos, gt=gt_cur, tu_pct=trans_tu,
+                wdir, ddir, st, tail, dims,
+                origin=origin, pos=pos,
             )
             for tmp_p in (in_p, out_p, aux_cur, aux_nxt):
                 if os.path.exists(tmp_p):
@@ -1629,7 +1617,6 @@ def main() -> int:
     ap.add_argument("--amc-alphas", default="2,4,6", help="Comma-separated AMC NACA 0009 incidence angles in deg (default: 2,4,6)")
     ap.add_argument("--amc-fine-all", action="store_true", help="Run all --amc-alphas on s128 when --fine is set (default: 4 deg)")
     ap.add_argument("--amc-aligned", action="store_true", help="Run AMC NACA 0009 at aligned z_off=0 only instead of 3 vertical offsets")
-    ap.add_argument("--trans-tu", type=float, default=0.0, help="Optional freestream turbulence intensity Tu [%%] enabling wall-modeled SST transition (default: 0 = fully turbulent)")
     ap.add_argument("--strict", action="store_true", help="Exit 2 on regression bound failure")
     ap.add_argument("--json-out", default="", help="Optional JSON output path")
     args = ap.parse_args()
@@ -1648,13 +1635,6 @@ def main() -> int:
     modes = ("les", "sa", "sst") if args.mode == "all" else (("les", "sa") if args.mode == "both" else (args.mode,))
     mode_3d = ("les" if args.uniform else "sst") if args.mode in ("both", "all") else args.mode
 
-    if args.trans_tu > 0.0:
-        if args.uniform or mode_3d != "sst" or suites != {"amc0009"}:
-            raise SystemExit(
-                "--trans-tu > 0 is currently supported only for stretched-grid SST on `--only amc0009` "
-                f"(got suites={sorted(suites)}, mode_3d={mode_3d!r}, uniform={args.uniform})."
-            )
-
     print(f"Using lam CLI: {lam_bin}")
     print(f"Cache dir:     {work_root}")
 
@@ -1664,7 +1644,6 @@ def main() -> int:
         "mode_3d": mode_3d,
         "uniform": bool(args.uniform),
         "fine": bool(args.fine),
-        "trans_tu": float(args.trans_tu),
     }
     if "naca0012" in suites:
         results["naca0012"] = run_naca0012(lam_bin, work_root, lit, ladson, modes, args.fine, uniform=args.uniform)
@@ -1678,7 +1657,7 @@ def main() -> int:
             lam_bin, work_root, load_json(AMC_PATH),
             mode=mode_3d, fine=args.fine, uniform=args.uniform,
             rey=args.amc_re, alphas=amc_alphas, aligned_only=args.amc_aligned,
-            fine_all_alphas=args.amc_fine_all, trans_tu=args.trans_tu,
+            fine_all_alphas=args.amc_fine_all,
         )
     if "freesurface" in suites:
         results["freesurface"] = run_free_surface_submergence(lam_bin, work_root, mode=mode_3d, uniform=args.uniform)
