@@ -2119,7 +2119,7 @@ fn run_consistency_suite(
         && buoy_spread_s < 0.03
         && rest_fx_max_s < 1.0e-2;
     checks.push(CheckLine::check(ok_shift, format!(
-            "consistency.interfoam_gcibm_3offset: unif_err={:.2}% (spr={:.2}%), str_err={:.2}% (spr={:.2}%), rest_fx={rest_fx_max:.2e}",
+            "consistency.interfoam_gcibm_3offset: unif_err={:.2}% (spr={:.2}%), str_err={:.2}% (spr={:.2}%), rest_fx=({rest_fx_max:.2e},{rest_fx_max_s:.2e})",
             100.0 * buoy_mean_err,
             100.0 * buoy_spread,
             100.0 * buoy_mean_err_s,
