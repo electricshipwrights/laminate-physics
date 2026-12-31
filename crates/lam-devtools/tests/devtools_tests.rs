@@ -461,7 +461,7 @@ fn pack_dist_and_install_lamx_security_and_normalization() {
 fn check_fixtures_compare_and_registry_checks() {
     use lam_devtools::check_fixtures::{SAFE_GENERATORS, compare_json, verify_registered};
 
-    // Exact match, float tolerance, NaN == NaN, and mismatch diagnostics.
+    // Exact match, float tolerance, int-vs-float, and mismatch diagnostics.
     assert!(compare_json(&json!({"a": [1, 2.0], "b": true}), &json!({"a": [1, 2.0 + 1e-13], "b": true}), 1e-12, "$").is_ok());
     assert!(compare_json(&json!({"x": 1}), &json!({"x": 2}), 1e-12, "$").is_err());
     assert!(compare_json(&json!(true), &json!(1), 1e-12, "$").is_err());
@@ -490,7 +490,7 @@ fn fetch_remote_sources_hardening_md5_and_repo_archive_verification() {
     use lam_devtools::resolve_repo_root;
     use lam_scorecard::sha256::Sha256;
 
-    // 1. RFC 1321 MD5 test vectors.
+    // 1. RFC 1321 MD5 test vectors (including 55/56/63/64-byte block/padding boundaries).
     let md5_hex = |s: &[u8]| {
         let mut h = Md5::new();
         h.update(s);
@@ -499,23 +499,65 @@ fn fetch_remote_sources_hardening_md5_and_repo_archive_verification() {
     assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
     assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
     assert_eq!(
+        md5_hex(&[b'a'; 55]),
+        "ef1772b6dff9a122358552954ad0df65"
+    );
+    assert_eq!(
+        md5_hex(&[b'a'; 56]),
+        "3b0c8ac703f828b04c6c197006d17218"
+    );
+    assert_eq!(
         md5_hex(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"),
         "d174ab98d277d9f5a5611c2c9f419d9f"
     );
+    assert_eq!(
+        md5_hex(&[b'a'; 63]),
+        "b06521f39153d618550606be297466d5"
+    );
+    assert_eq!(
+        md5_hex(&[b'a'; 64]),
+        "014842d480b571495a4a0363793f7367"
+    );
 
-    // 2. Path traversal & URL scheme guards.
+    // 2. Path traversal, symlink-escape, & strict URL scheme/authority guards.
     let base = Path::new("/tmp/lam_frs_root");
     assert!(safe_resolve_under(base, &["../escape.bin"]).is_err());
     assert!(safe_resolve_under(base, &["/etc/passwd"]).is_err());
     assert!(safe_resolve_under(base, &["~/secret"]).is_err());
     assert!(safe_resolve_under(base, &["."]).is_err());
     assert!(safe_resolve_under(base, &["sub/../../escape"]).is_err());
+    assert!(safe_resolve_under(base, &["sub/../file"]).is_err());
     assert!(safe_resolve_under(base, &["sub/data.bin"]).is_ok());
+
+    #[cfg(unix)]
+    {
+        let sym_tmp = fresh_tmp("frs_sym");
+        let outside = fresh_tmp("frs_outside");
+        std::os::unix::fs::symlink(&outside, sym_tmp.join("escape_dir")).unwrap();
+        assert!(
+            safe_resolve_under(&sym_tmp, &["escape_dir"]).is_err(),
+            "leaf directory symlink escape must be rejected"
+        );
+        assert!(
+            safe_resolve_under(&sym_tmp, &["escape_dir", "payload.bin"]).is_err(),
+            "directory symlink escape must be rejected"
+        );
+        let _ = fs::remove_dir_all(&sym_tmp);
+        let _ = fs::remove_dir_all(&outside);
+    }
 
     assert!(validate_https_url("http://example.com/a.zip").is_err());
     assert!(validate_https_url("file:///etc/passwd").is_err());
     assert!(validate_https_url("https://").is_err());
     assert!(validate_https_url("https://zenodo.org/records/1\n").is_err());
+    assert!(validate_https_url("aéééé").is_err());
+    assert!(validate_https_url("https://evil.com\\@trusted.com/a").is_err());
+    assert!(validate_https_url("https://user@example.com/a").is_err());
+    assert!(validate_https_url("https://[:80/a").is_err());
+    assert!(validate_https_url("https://example.com:notaport/a").is_err());
+    assert!(validate_https_url("https://example.com:0/a").is_err());
+    assert!(validate_https_url("https://example.com:443/a").is_ok());
+    assert!(validate_https_url("https://[2001:db8::1]:443/a").is_ok());
     assert_eq!(
         validate_https_url("https://zenodo.org/records/1").unwrap(),
         "https://zenodo.org/records/1"

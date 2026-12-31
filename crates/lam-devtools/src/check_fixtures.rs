@@ -6,9 +6,12 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
+
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug)]
 pub struct FixtureGen {
@@ -82,9 +85,6 @@ pub fn compare_json(a: &Value, b: &Value, tol: f64, path: &str) -> Result<f64, S
             }
             let fa = na.as_f64().ok_or_else(|| format!("{path}: invalid float {na}"))?;
             let fb = nb.as_f64().ok_or_else(|| format!("{path}: invalid float {nb}"))?;
-            if fa.is_nan() && fb.is_nan() {
-                return Ok(0.0);
-            }
             let diff = (fa - fb).abs();
             let scale = 1.0_f64.max(fa.abs()).max(fb.abs());
             if diff > tol * scale || diff.is_nan() {
@@ -171,6 +171,25 @@ pub fn verify_registered(registered_csv: &str) -> Result<usize, String> {
     Ok(expected.len())
 }
 
+fn ensure_user_writable(p: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(p) {
+            let mut perms = meta.permissions();
+            let mode = perms.mode();
+            if mode & 0o200 == 0 {
+                perms.set_mode(mode | 0o200);
+                let _ = fs::set_permissions(p, perms);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+    }
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("mkdir {}: {e}", dst.display()))?;
     let entries = fs::read_dir(src).map_err(|e| format!("readdir {}: {e}", src.display()))?;
@@ -183,13 +202,27 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         }
         let sp = entry.path();
         let dp = dst.join(&name);
-        let meta = fs::metadata(&sp).map_err(|e| format!("stat {}: {e}", sp.display()))?;
-        if meta.is_dir() {
+        let sym_meta = fs::symlink_metadata(&sp)
+            .map_err(|e| format!("lstat {}: {e}", sp.display()))?;
+        if sym_meta.file_type().is_symlink() {
+            // Skip broken symlinks and directory symlinks (avoids cycles); follow file symlinks
+            // (e.g., Bazel runfiles source symlinks) and copy their contents cleanly.
+            let Ok(target_meta) = fs::metadata(&sp) else {
+                continue;
+            };
+            if target_meta.is_file() {
+                fs::copy(&sp, &dp).map_err(|e| {
+                    format!("copy {} -> {}: {e}", sp.display(), dp.display())
+                })?;
+                ensure_user_writable(&dp);
+            }
+        } else if sym_meta.is_dir() {
             copy_dir_recursive(&sp, &dp)?;
-        } else if meta.is_file() {
+        } else if sym_meta.is_file() {
             fs::copy(&sp, &dp).map_err(|e| {
                 format!("copy {} -> {}: {e}", sp.display(), dp.display())
             })?;
+            ensure_user_writable(&dp);
         }
     }
     Ok(())
@@ -198,8 +231,10 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 fn stage_scratch_repo(root: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("mkdir {}: {e}", dst.display()))?;
     let toml_src = root.join("laminate.toml");
-    fs::copy(&toml_src, dst.join("laminate.toml"))
+    let toml_dst = dst.join("laminate.toml");
+    fs::copy(&toml_src, &toml_dst)
         .map_err(|e| format!("copy {}: {e}", toml_src.display()))?;
+    ensure_user_writable(&toml_dst);
     for name in ["scripts", "stdlib", "validation"] {
         let src = root.join(name);
         if src.is_dir() {
@@ -233,14 +268,32 @@ impl ScratchDir {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(env::temp_dir);
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let path = base.join(format!("{prefix}{}_{}", std::process::id(), stamp));
-        fs::create_dir_all(&path).map_err(|e| format!("mkdir {}: {e}", path.display()))?;
-        Ok(Self(path))
+        fs::create_dir_all(&base).map_err(|e| format!("mkdir {}: {e}", base.display()))?;
+        for _ in 0..16 {
+            let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path = base.join(format!("{prefix}{}_{}_{}", std::process::id(), seq, stamp));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("mkdir {}: {e}", path.display())),
+            }
+        }
+        Err("failed to create unique scratch directory".to_string())
     }
+}
+
+fn absolutize_tool_path(raw: String) -> String {
+    let p = Path::new(&raw);
+    if p.is_absolute() || !raw.contains(std::path::MAIN_SEPARATOR) && !raw.contains('/') {
+        return raw;
+    }
+    env::current_dir()
+        .map(|cwd| cwd.join(p).to_string_lossy().to_string())
+        .unwrap_or(raw)
 }
 
 impl Drop for ScratchDir {
@@ -287,22 +340,25 @@ pub fn run_fixture_checks(root: &Path, only: &[String]) -> i32 {
         sel
     };
 
-    let python = env::var("PYTHON3_BIN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "python3".to_string());
+    let python = absolutize_tool_path(
+        env::var("PYTHON3_BIN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "python3".to_string()),
+    );
 
-    let resolved_lam = env::var("LAM_BIN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
+    let resolved_lam = match env::var("LAM_BIN") {
+        Ok(v) if !v.trim().is_empty() => Some(absolutize_tool_path(v)),
+        Ok(_) => None, // Explicitly cleared (e.g. needs_lam = False)
+        Err(_) => {
             let (cand, pinned) = lam_scorecard::engine::resolve_lam_bin(root);
             if pinned || Path::new(&cand).is_file() {
-                Some(cand)
+                Some(absolutize_tool_path(cand))
             } else {
                 None
             }
-        });
+        }
+    };
 
     let scratch = match ScratchDir::new("lam_fixture_check_") {
         Ok(s) => s,
@@ -331,6 +387,10 @@ pub fn run_fixture_checks(root: &Path, only: &[String]) -> i32 {
                 continue;
             }
         };
+
+        // Remove the staged copy of the target fixture before running the generator so a no-op
+        // generator cannot falsely pass by leaving the checked-in file untouched.
+        let _ = fs::remove_file(&regen_path);
 
         let label = if g.args.is_empty() {
             g.script.to_string()

@@ -188,39 +188,21 @@ fn main() {
         let title = ds.get("title").and_then(|v| v.as_str()).unwrap_or("");
         let lic = ds.get("license").and_then(|v| v.as_str()).unwrap_or("");
         println!("=== {ds_id}: {title} ({lic}) ===");
-        let base_dir = if (to_repo || all_repo)
-            && ds.get("archive_in_repo").and_then(|b| b.as_bool()).unwrap_or(false)
-        {
-            let repo_dir = ds.get("repo_dir").and_then(|v| v.as_str()).unwrap_or("");
-            match safe_resolve_under(&root, &[repo_dir]) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("  [ERROR]  {ds_id}: {e}");
-                    if !continue_on_error {
-                        process::exit(1);
-                    }
-                    failures += 1;
-                    continue;
-                }
-            }
+        let use_repo = (to_repo || all_repo)
+            && ds.get("archive_in_repo").and_then(|b| b.as_bool()).unwrap_or(false);
+        let (target_root, sub_dir) = if use_repo {
+            (
+                root.as_path(),
+                ds.get("repo_dir").and_then(|v| v.as_str()).unwrap_or(""),
+            )
         } else {
-            match safe_resolve_under(&dest, &[ds_id]) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("  [ERROR]  {ds_id}: {e}");
-                    if !continue_on_error {
-                        process::exit(1);
-                    }
-                    failures += 1;
-                    continue;
-                }
-            }
+            (dest.as_path(), ds_id.as_str())
         };
 
         if let Some(files) = ds.get("files").and_then(|v| v.as_array()) {
             for f in files {
                 let fname = f.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let res = safe_resolve_under(&base_dir, &[fname])
+                let res = safe_resolve_under(target_root, &[sub_dir, fname])
                     .and_then(|dest_file| download_verified(f, &dest_file, force));
                 if let Err(e) = res {
                     failures += 1;
@@ -232,20 +214,9 @@ fn main() {
             }
         }
         if include_docs && let Some(docs) = ds.get("external_docs").and_then(|v| v.as_array()) {
-            let doc_dir = match safe_resolve_under(&dest, &[ds_id]) {
-                Ok(p) => p,
-                Err(e) => {
-                    failures += 1;
-                    eprintln!("  [ERROR]  {ds_id} external_docs: {e}");
-                    if !continue_on_error {
-                        process::exit(1);
-                    }
-                    continue;
-                }
-            };
             for f in docs {
                 let fname = f.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let res = safe_resolve_under(&doc_dir, &[fname])
+                let res = safe_resolve_under(&dest, &[ds_id.as_str(), fname])
                     .and_then(|dest_file| download_verified(f, &dest_file, force));
                 if let Err(e) = res {
                     failures += 1;

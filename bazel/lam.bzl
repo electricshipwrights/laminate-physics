@@ -878,6 +878,8 @@ def _lam_fixture_check_test_impl(ctx):
         lam_bin = ctx.executable._lam
         direct_files.append(lam_bin)
         body.append('export LAM_BIN="$WS/{lam}"'.format(lam = lam_bin.short_path))
+    else:
+        body.append('export LAM_BIN=""')
 
     extra_args = " ".join([_shell_quote(a) for a in ctx.attr.tool_args])
     cmd = 'exec "$WS/{runner}"'.format(runner = runner.short_path)

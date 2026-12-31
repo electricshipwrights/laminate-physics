@@ -83,7 +83,7 @@ bazel test --config=ci-fast //...
 
 # Single package (only tests affected targets in that solver)
 bazel test //lam_hydro/...
-bazel test //lam_hydro:hydrostatics_c_test //scripts:test_hydro_p1_9
+bazel test //lam_hydro:hydrostatics_c_test //crates/lam-hydro:hydro_p1_9_test
 ```
 
 ## Rust Workspace (`lamx`) & Lam Studio `.lamp` Plugins

@@ -2,15 +2,18 @@
 //! archive fetcher for `validation/remote_sources.json`.
 
 use std::env;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lam_scorecard::sha256::Sha256;
 use serde_json::Value;
+
+static FETCH_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const USER_AGENT: &str =
     "laminate-physics-fetcher/1.0 (+https://github.com/electricshipwrights/laminate-physics)";
@@ -164,34 +167,31 @@ fn canonicalize_best_effort(path: &Path) -> PathBuf {
     }
 }
 
-/// Resolves `rel_parts` under `base_dir` while strictly preventing path traversal, absolute
-/// escapes, or symlink escapes outside `base_dir`.
-pub fn safe_resolve_under(base_dir: &Path, rel_parts: &[&str]) -> Result<PathBuf, String> {
+fn validate_rel_parts(base_real: &Path, rel_parts: &[&str]) -> Result<PathBuf, String> {
     if rel_parts.is_empty() {
         return Err("Unsafe path component: empty relative path".to_string());
     }
-    let base_real = canonicalize_best_effort(base_dir);
-    let mut joined = base_real.clone();
+    let mut joined = base_real.to_path_buf();
     for &part in rel_parts {
-        if part.is_empty() || Path::new(part).is_absolute() || part.starts_with('~') {
+        if part.is_empty()
+            || Path::new(part).is_absolute()
+            || part.starts_with('~')
+            || part.contains('\\')
+        {
             return Err(format!(
                 "Unsafe path component (must be relative): {part:?}"
             ));
         }
-        let mut depth: i32 = 0;
         let mut has_normal = false;
         for comp in Path::new(part).components() {
             match comp {
-                Component::Normal(_) => {
-                    depth += 1;
+                Component::Normal(seg) => {
+                    joined.push(seg);
                     has_normal = true;
                 }
                 Component::CurDir => {}
                 Component::ParentDir => {
-                    depth -= 1;
-                    if depth < 0 {
-                        return Err(format!("Path traversal rejected: {part:?}"));
-                    }
+                    return Err(format!("Path traversal rejected: {part:?}"));
                 }
                 Component::RootDir | Component::Prefix(_) => {
                     return Err(format!(
@@ -200,11 +200,35 @@ pub fn safe_resolve_under(base_dir: &Path, rel_parts: &[&str]) -> Result<PathBuf
                 }
             }
         }
-        if !has_normal || depth <= 0 {
+        if !has_normal {
             return Err(format!("Path traversal rejected: {part:?}"));
         }
-        joined.push(part);
     }
+    Ok(joined)
+}
+
+/// Resolves `rel_parts` under `base_dir` while strictly preventing path traversal, absolute
+/// escapes, or symlink escapes outside `base_dir` (including leaf directory symlinks).
+pub fn safe_resolve_under(base_dir: &Path, rel_parts: &[&str]) -> Result<PathBuf, String> {
+    let base_real = canonicalize_best_effort(base_dir);
+    let joined = validate_rel_parts(&base_real, rel_parts)?;
+    let candidate = canonicalize_best_effort(&joined);
+    if !candidate.starts_with(&base_real) || candidate == base_real {
+        return Err(format!(
+            "Resolved path {:?} escapes root {:?}",
+            candidate, base_real
+        ));
+    }
+    Ok(candidate)
+}
+
+/// Read-only variant of `safe_resolve_under` for verifying repo archives inside Bazel runfiles,
+/// where parent directories are real sandbox directories while leaf files are Bazel-managed
+/// symlinks to workspace source files. Still rejects all `..`/absolute/`~` components and any
+/// directory symlink escaping `base_dir`.
+pub fn safe_resolve_under_readonly(base_dir: &Path, rel_parts: &[&str]) -> Result<PathBuf, String> {
+    let base_real = canonicalize_best_effort(base_dir);
+    let joined = validate_rel_parts(&base_real, rel_parts)?;
     let candidate_parent = joined
         .parent()
         .map(canonicalize_best_effort)
@@ -228,27 +252,64 @@ pub fn safe_resolve_under(base_dir: &Path, rel_parts: &[&str]) -> Result<PathBuf
     Ok(candidate)
 }
 
-/// Strictly validates that `url` uses `https://` with a non-empty host.
+/// Strictly validates that `url` uses `https://` with a valid host (no userinfo, backslashes,
+/// whitespace/control characters, or malformed ports/IPv6 brackets).
 pub fn validate_https_url(url: &str) -> Result<String, String> {
-    let trimmed = url.trim();
-    if trimmed != url || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(format!(
-            "Only https:// URLs with a valid host are allowed (got {url:?})"
-        ));
+    let err = || {
+        format!("Only https:// URLs with a valid host are allowed (got {url:?})")
+    };
+    if url.trim() != url || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(err());
     }
-    if trimmed.len() < 9 || !trimmed[..8].eq_ignore_ascii_case("https://") {
-        return Err(format!(
-            "Only https:// URLs with a valid host are allowed (got {url:?})"
-        ));
+    if !url.as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
+        return Err(err());
     }
-    let rest = &trimmed[8..];
+    let rest = &url[8..];
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit('@').next().unwrap_or("");
-    let host = host.split(':').next().unwrap_or("");
-    if host.is_empty() || host.starts_with('.') || host.ends_with('.') {
-        return Err(format!(
-            "Only https:// URLs with a valid host are allowed (got {url:?})"
-        ));
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return Err(err());
+    }
+    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return Err(err());
+        };
+        if ipv6.is_empty() || !ipv6.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+            return Err(err());
+        }
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Err(err());
+        };
+        (ipv6, port)
+    } else if let Some((h, p)) = authority.split_once(':') {
+        if p.contains(':') {
+            return Err(err());
+        }
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if let Some(p) = port_opt {
+        let parsed: u16 = p.parse().map_err(|_| err())?;
+        if parsed == 0 {
+            return Err(err());
+        }
+    }
+    if !authority.starts_with('[')
+        && (host.is_empty()
+            || host.starts_with('.')
+            || host.ends_with('.')
+            || host.starts_with('-')
+            || host.ends_with('-')
+            || host.contains("..")
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+    {
+        return Err(err());
     }
     Ok(url.to_string())
 }
@@ -384,10 +445,40 @@ pub fn default_cache_dir() -> PathBuf {
     if let Ok(v) = env::var("LAMINATE_REMOTE_CACHE")
         && !v.trim().is_empty()
     {
-        return PathBuf::from(v);
+        return crate::resolve_cli_path(v.trim());
     }
     let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     PathBuf::from(home).join(".cache/laminate-physics/remote")
+}
+
+fn create_exclusive_tmp(parent: &Path, attempt: u32) -> Result<PathBuf, String> {
+    for _ in 0..16 {
+        let seq = FETCH_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = parent.join(format!(
+            ".fetch_{}_{}_{}_{}",
+            std::process::id(),
+            attempt,
+            seq,
+            stamp
+        ));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&tmp_path) {
+            Ok(_) => return Ok(tmp_path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create temp file {}: {e}", tmp_path.display())),
+        }
+    }
+    Err("failed to allocate unique temp file".to_string())
 }
 
 pub fn download_verified(entry: &Value, dest_path: &Path, force: bool) -> Result<(), String> {
@@ -422,22 +513,22 @@ pub fn download_verified(entry: &Value, dest_path: &Path, force: bool) -> Result
 
     let mut last_err: Option<String> = None;
     for attempt in 1..=3 {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let tmp_path = parent.join(format!(".fetch_{}_{}_{}", std::process::id(), attempt, stamp));
+        let tmp_path = create_exclusive_tmp(parent, attempt)?;
         let status = Command::new("curl")
             .args([
-                "-fsSL",
+                "-sSL",
                 "--proto",
                 "=https",
                 "--proto-redir",
                 "=https",
                 "--connect-timeout",
                 "30",
-                "--max-time",
+                "--speed-time",
                 "180",
+                "--speed-limit",
+                "1",
+                "-w",
+                "%{http_code}",
                 "-A",
                 USER_AGENT,
                 "-o",
@@ -447,33 +538,46 @@ pub fn download_verified(entry: &Value, dest_path: &Path, force: bool) -> Result
             .arg(&url)
             .output();
         match status {
-            Ok(out) if out.status.success() => {
-                let (ok, msg) = verify_entry(&tmp_path, entry);
-                if !ok {
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(format!("Verification failed after download: {msg}"));
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o644));
-                }
-                fs::rename(&tmp_path, dest_path).map_err(|e| {
-                    let _ = fs::remove_file(&tmp_path);
-                    format!("rename to {}: {e}", dest_path.display())
-                })?;
-                println!("  [saved]  {}: {msg}", dest_path.display());
-                return Ok(());
-            }
             Ok(out) => {
+                let http_code: u16 = String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .parse()
+                    .unwrap_or(0);
+                if out.status.success() && (200..300).contains(&http_code) {
+                    let (ok, msg) = verify_entry(&tmp_path, entry);
+                    if !ok {
+                        let _ = fs::remove_file(&tmp_path);
+                        return Err(format!("Verification failed after download: {msg}"));
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o644));
+                    }
+                    fs::rename(&tmp_path, dest_path).map_err(|e| {
+                        let _ = fs::remove_file(&tmp_path);
+                        format!("rename to {}: {e}", dest_path.display())
+                    })?;
+                    println!("  [saved]  {}: {msg}", dest_path.display());
+                    return Ok(());
+                }
                 let _ = fs::remove_file(&tmp_path);
+                let retryable = if http_code > 0 && !((200..300).contains(&http_code)) {
+                    matches!(http_code, 429 | 500 | 502 | 503 | 504)
+                } else {
+                    true
+                };
                 let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let msg = format!(
-                    "curl exit {}: {err_msg}",
-                    out.status.code().unwrap_or(-1)
-                );
+                let msg = if http_code > 0 && !((200..300).contains(&http_code)) {
+                    format!("HTTP {http_code} for {url}")
+                } else {
+                    format!(
+                        "curl exit {}: {err_msg}",
+                        out.status.code().unwrap_or(-1)
+                    )
+                };
                 last_err = Some(msg.clone());
-                if attempt < 3 {
+                if retryable && attempt < 3 {
                     let wait_s = 3 * attempt;
                     println!("  [retry {attempt}/3] {msg}, sleeping {wait_s}s...");
                     thread::sleep(Duration::from_secs(wait_s as u64));
@@ -512,14 +616,13 @@ pub fn verify_repo_archives(root: &Path) -> Result<Vec<(String, bool, String)>, 
             .get("repo_dir")
             .and_then(|v| v.as_str())
             .ok_or_else(|| format!("dataset `{ds_id}` missing `repo_dir`"))?;
-        let repo_dir = safe_resolve_under(root, &[repo_dir_rel])?;
         if let Some(files) = ds.get("files").and_then(|v| v.as_array()) {
             for f in files {
                 let fname = f
                     .get("name")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| format!("dataset `{ds_id}` file missing `name`"))?;
-                let fpath = safe_resolve_under(&repo_dir, &[fname])?;
+                let fpath = safe_resolve_under_readonly(root, &[repo_dir_rel, fname])?;
                 let (ok, msg) = verify_entry(&fpath, f);
                 results.push((format!("{ds_id}/{fname}"), ok, msg));
             }

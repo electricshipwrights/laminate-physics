@@ -346,7 +346,20 @@ fn hydro_eq_light_draft_and_discontinuity_convergence() {
         let out = kernels
             .hydro_mesh_eq_2dof(&vw_buf, pose0, tvol, my_ext)
             .unwrap_or_else(|e| panic!("{label}: unexpected error {e}"));
-        assert!(out.gz.is_finite() && out.pose.cg.z.is_finite(), "{label}: non-finite output");
+        assert!(
+            out.gz.is_finite()
+                && out.pose.cg.x.is_finite()
+                && out.pose.cg.y.is_finite()
+                && out.pose.cg.z.is_finite()
+                && out.pose.pivot.x.is_finite()
+                && out.pose.pivot.y.is_finite()
+                && out.pose.pivot.z.is_finite()
+                && out.pose.quat.wx.re.is_finite()
+                && out.pose.quat.wx.im.is_finite()
+                && out.pose.quat.yz.re.is_finite()
+                && out.pose.quat.yz.im.is_finite(),
+            "{label}: non-finite output"
+        );
         let (r_vol, r_mom) = physical_residuals(&vw, out.pose, tvol, my_ext);
         let rel_vol = r_vol.abs() / tvol;
         let rel_mom = r_mom.abs() / (tvol * hull_len);

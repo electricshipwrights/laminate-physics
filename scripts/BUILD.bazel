@@ -87,7 +87,6 @@ lam_py_test(
         ":all_scripts",
         "//lam_cad:problems_hull_cad.json",
         "//validation:literature",
-        "//validation:remote_manifest_and_sources",
     ],
     needs_lam = False,
     size = "small",
