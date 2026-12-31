@@ -327,7 +327,7 @@ pub fn read_wave_meta_max_abs(path: &Path) -> Option<f64> {
 
 /// Returns `true` iff the volume field has an actual air-water free-surface interface in `alpha`
 /// (both air cells `< 0.25` and water cells `> 0.75`), preventing bogus ceiling wave sheets on
-/// single-phase (`SinglePhaseFrozen` / submerged cavitation) volumes.
+/// single-phase (`SinglePhaseFrozen`) volumes.
 pub fn has_air_water_interface(vf: &VolumeFieldArtifact) -> bool {
     let Some(alpha) = vf.scalars.get("alpha") else {
         return false;
@@ -638,7 +638,7 @@ pub fn render_snapshot_sequence(
 
     let mut writer = VideoSequenceWriter::new(vid_cfg)?;
     for f in &frames {
-        // Respect explicit `wave_json: None` in `sequence.json` (e.g. single-phase frozen / cavitation)
+        // Respect explicit `wave_json: None` in `sequence.json` (e.g. single-phase frozen)
         // unless caller explicitly overrides `z_ref`.
         let allow_field_wave_fallback =
             want_3d_water && f.wave_json.is_none() && (!f.from_manifest || z_ref_override.is_some());

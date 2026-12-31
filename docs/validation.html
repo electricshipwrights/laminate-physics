@@ -232,7 +232,7 @@
             </tr>
             <tr>
               <td><strong>1. Unit</strong></td>
-              <td>2D NACA 0012 / 2412 airfoil polars (Ladson TMR, Abbott &amp; von Doenhoff). <em>Verification base:</em> cavitation pressure pinning, TGV, LeVeque swirl, MMS/GCI.</td>
+              <td>2D NACA 0012 / 2412 airfoil polars (Ladson TMR, Abbott &amp; von Doenhoff). <em>Verification base:</em> TGV, LeVeque swirl, MMS/GCI.</td>
               <td><code>lamx interfoam</code>, <code>lamx foil</code></td>
               <td><span class="badge b-warn">Partial</span></td>
             </tr>
@@ -304,7 +304,7 @@
             </tr>
             <tr>
               <td><strong>1. Unit</strong></td>
-              <td>2D airfoil section polars (NACA 0012/2412), 3D wing tip vortex (McAlister NACA 0015), sheet cavitation pressure pinning. <em>Gap:</em> EFD cavitation bucket.</td>
+              <td>2D airfoil section polars (NACA 0012/2412), 3D wing tip vortex (McAlister NACA 0015). <em>Gap:</em> cavitation model &amp; EFD cavitation bucket.</td>
               <td><code>lamx interfoam</code>, <code>lamx foil</code></td>
               <td><span class="badge b-warn">Partial</span></td>
             </tr>
@@ -345,7 +345,7 @@
         </tbody>
       </table>
     </div>
-    <p class="mut" style="margin-top: 12px;">Published turbulence &amp; cavitation constants (Menter 2003 <code>k-&omega; SST</code>, Larsen&ndash;Fuhrman <code>&lambda;<sub>2</sub>=0.05</code>, Vreman/WALE, Kato&ndash;Ikeda, Schnerr&ndash;Sauer) are implemented verbatim; Laminate-calibrated mechanisms (sharp GCIBM <code>&epsilon;<sub>sdf</sub></code>, <code>if6FluidCurvWallP</code>, transom suction, catamaran tunnel <code>&beta;(s/L)</code>) are tracked with informing datasets in the <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md#2-model-parameter--closure-provenance-ledger">Parameter Provenance Ledger</a>.</p>
+    <p class="mut" style="margin-top: 12px;">Published turbulence constants (Menter 2003 <code>k-&omega; SST</code>, Larsen&ndash;Fuhrman <code>&lambda;<sub>2</sub>=0.05</code>, Vreman/WALE, Kato&ndash;Ikeda) are implemented verbatim; Laminate-calibrated mechanisms (sharp GCIBM <code>&epsilon;<sub>sdf</sub></code>, <code>if6FluidCurvWallP</code>, transom suction, catamaran tunnel <code>&beta;(s/L)</code>) are tracked with informing datasets in the <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md#2-model-parameter--closure-provenance-ledger">Parameter Provenance Ledger</a>.</p>
   </div>
 </section>
 
@@ -395,7 +395,7 @@
       <div class="card">
         <div class="eyebrow"><span class="badge b-bad">Gap 2 &middot; Missing EFD</span></div>
         <h3>Ventilation &amp; Cavitation Buckets</h3>
-        <p><code>harwood_2016_ventilation.json</code> and PPTC SMP&rsquo;15 cavitation breakdown are archived, but not yet scored in two-phase validation runners (cavitation currently verified via pressure pinning only).</p>
+        <p><code>harwood_2016_ventilation.json</code> and PPTC SMP&rsquo;15 cavitation breakdown are archived, but neither ventilation nor cavitation is currently modeled/scored in two-phase validation runners.</p>
       </div>
       <div class="card">
         <div class="eyebrow"><span class="badge b-warn">Gap 3 &middot; PIRT 3</span></div>

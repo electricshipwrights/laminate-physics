@@ -1597,7 +1597,7 @@ enum RenderCmd {
     /// Render a 2D orthogonal CFD slice PNG from a `.field.json` volume artifact.
     Slice {
         field: PathBuf,
-        /// Scalar field name (`alpha`, `u_mag`, `vorticity_mag`, `p_rgh`, `nu_t`, `phi`, `alpha_v`).
+        /// Scalar field name (`alpha`, `u_mag`, `vorticity_mag`, `p_rgh`, `nu_t`, `phi`).
         #[arg(long = "field", default_value = "alpha")]
         field_name: String,
         /// Slice normal axis (`x`, `y`, `z`).
