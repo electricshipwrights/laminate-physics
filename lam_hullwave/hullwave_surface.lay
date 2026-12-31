@@ -139,10 +139,6 @@ case class HwWlsSol(
 // 0. Pure Value Helpers (Stratified: Zero `Buf` Arguments Inside Per-Thread Closures)
 // ============================================================================
 
-def hwClampI32(v: I32, lo: I32, hi: I32): I32 = {
-  if (v < lo) { lo } else if (v > hi) { hi } else { v }
-}
-
 // Smooth C1 step from 0 at t <= 0 to 1 at t >= 1 (matches HullWave `wls.jl` `_smooth01`).
 // Early-outs at 0 and 1 skip cubic polynomial evaluation on ~75% of interior stencil nodes.
 def hwSmooth01F64(t: F64): F64 = {
@@ -165,8 +161,6 @@ def hwNormalBasisF64(n: Vec3[F64]): (Vec3[F64], Vec3[F64], Vec3[F64]) = {
 }
 
 // World-from-body rotation matrix `R` matching `sdf_brick.lam` (`x_body = pivot + R^T (x_world - xG)`).
-def hwBodyToWorldRot[T: Float](quat: Quat2x2[Complex[T]]): Mat3[Vec3[T]] = quatToRot(quat)
-
 def hwZeroWlsMom15(): HwWlsMom15 = {
   val z = 0.0
   HwWlsMom15(
