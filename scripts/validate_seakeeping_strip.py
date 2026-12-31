@@ -354,6 +354,8 @@ def build_s175_stations(s175_json: dict[str, Any]) -> tuple[list[StripStationC],
     """
     Integrate the real 24-station ITTC S-175 ShipX MGF offset table (`Lpp = 175 m`)
     into `StripStationC` entries referenced to LCG (`x = x_mgf - x_lcg`, bow `< 0`, stern `> 0`).
+    Uses the exact keel-to-waterline polyline `raw_mgf_sections` when present (avoiding coarse
+    1 m vertical-grid draft/area distortion on shallow cruiser-stern overhang stations).
     """
     p = s175_json["particulars"]
     L = float(p["Lpp_m"])
@@ -361,44 +363,101 @@ def build_s175_stations(s175_json: dict[str, Any]) -> tuple[list[StripStationC],
     T = float(p["T_m"])
     x_lcg = 0.5 * L + float(p["LCG_aft_midships_m"])  # aft of FP
 
-    x_st = np.asarray(s175_json["stations_m"], dtype=np.float64)
-    z_lv = np.asarray(s175_json["levels_m"], dtype=np.float64)
-    hb = np.asarray(s175_json["half_breadths_m"], dtype=np.float64)  # (24, 19)
+    raw_secs = s175_json.get("raw_mgf_sections")
+    if raw_secs:
+        # `raw_mgf_sections` runs stern->bow with `x_from_FP_m` measuring distance forward from AP;
+        # reverse to bow->stern (`x_fp = L - x_from_FP_m`) matching `stations_m` identically.
+        secs = list(reversed(raw_secs))
+        x_st = np.asarray([L - float(s["x_from_FP_m"]) for s in secs], dtype=np.float64)
+        n = len(x_st)
+        dx_arr = np.zeros(n, dtype=np.float64)
+        dx_arr[0] = 0.5 * (x_st[1] - x_st[0])
+        dx_arr[-1] = 0.5 * (x_st[-1] - x_st[-2])
+        for i in range(1, n - 1):
+            dx_arr[i] = 0.5 * (x_st[i + 1] - x_st[i - 1])
 
-    # Underwater mask `z <= 0.0` (exact waterline is included in `levels_m`)
-    uw_mask = z_lv <= 1e-9
-    z_uw = z_lv[uw_mask]
-    hb_uw = hb[:, uw_mask]
-    idx_wl = int(np.argmin(np.abs(z_lv)))
+        stations: list[StripStationC] = []
+        for i, sec in enumerate(secs):
+            pts = sec["yz_keel_m"]
+            ys_c: list[float] = []
+            zs_c: list[float] = []
+            for k in range(len(pts)):
+                yk, zk = float(pts[k][0]), float(pts[k][1])
+                if k > 0:
+                    y0, z0 = float(pts[k - 1][0]), float(pts[k - 1][1])
+                    if (z0 < T and zk > T) or (z0 > T and zk < T):
+                        frac = (T - z0) / (zk - z0)
+                        ys_c.append(y0 + frac * (yk - y0))
+                        zs_c.append(T)
+                if zk <= T + 1e-12:
+                    ys_c.append(yk)
+                    zs_c.append(zk)
+            area = 0.0
+            mom_z = 0.0
+            for k in range(len(zs_c) - 1):
+                z0, z1 = zs_c[k] - T, zs_c[k + 1] - T
+                y0, y1 = ys_c[k], ys_c[k + 1]
+                dz = z1 - z0
+                if abs(dz) < 1e-12:
+                    continue
+                area += (y0 + y1) * dz
+                mom_z += (dz / 3.0) * (2.0 * y0 * z0 + y0 * z1 + y1 * z0 + 2.0 * y1 * z1)
+            if area < 1e-4:
+                continue
+            b_wl = ys_c[-1] if ys_c else 0.0
+            draft_loc = max(T - min(zs_c), 0.10) if zs_c else T
+            zB = mom_z / area
+            stations.append(StripStationC(
+                float(x_st[i] - x_lcg),
+                float(dx_arr[i]),
+                max(b_wl, 0.05),
+                draft_loc,
+                area,
+                zB,
+            ))
+    else:
+        x_st = np.asarray(s175_json["stations_m"], dtype=np.float64)
+        z_lv = np.asarray(s175_json["levels_m"], dtype=np.float64)
+        hb = np.asarray(s175_json["half_breadths_m"], dtype=np.float64)  # (24, 19)
 
-    # Trapezoidal integration weights `dx_i` for non-uniform station spacing
-    n = len(x_st)
-    dx_arr = np.zeros(n, dtype=np.float64)
-    dx_arr[0] = 0.5 * (x_st[1] - x_st[0])
-    dx_arr[-1] = 0.5 * (x_st[-1] - x_st[-2])
-    for i in range(1, n - 1):
-        dx_arr[i] = 0.5 * (x_st[i + 1] - x_st[i - 1])
+        # Underwater mask `z <= 0.0` (exact waterline is included in `levels_m`)
+        uw_mask = z_lv <= 1e-9
+        z_uw = z_lv[uw_mask]
+        hb_uw = hb[:, uw_mask]
+        idx_wl = int(np.argmin(np.abs(z_lv)))
 
-    stations: list[StripStationC] = []
-    for i in range(n):
-        y_col = hb_uw[i]
-        area = float(2.0 * _trapz(y_col, z_uw))
-        if area < 1e-4:
-            continue
-        b_wl = float(hb[i, idx_wl])
-        nz = np.nonzero(y_col > 1e-4)[0]
-        draft_loc = float(-z_uw[nz[0]]) if nz.size > 0 else T
-        draft_loc = max(draft_loc, 0.25)
-        mom_z = float(2.0 * _trapz(y_col * z_uw, z_uw))
-        zB = mom_z / area
-        stations.append(StripStationC(
-            float(x_st[i] - x_lcg),
-            float(dx_arr[i]),
-            max(b_wl, 0.05),
-            draft_loc,
-            area,
-            zB,
-        ))
+        # Trapezoidal integration weights `dx_i` for non-uniform station spacing
+        n = len(x_st)
+        dx_arr = np.zeros(n, dtype=np.float64)
+        dx_arr[0] = 0.5 * (x_st[1] - x_st[0])
+        dx_arr[-1] = 0.5 * (x_st[-1] - x_st[-2])
+        for i in range(1, n - 1):
+            dx_arr[i] = 0.5 * (x_st[i + 1] - x_st[i - 1])
+
+        stations = []
+        for i in range(n):
+            y_col = hb_uw[i]
+            area = float(2.0 * _trapz(y_col, z_uw))
+            if area < 1e-4:
+                continue
+            b_wl = float(hb[i, idx_wl])
+            nz = np.nonzero(y_col > 1e-4)[0]
+            if nz.size > 0:
+                bot_idx = max(int(nz[0]) - 1, 0) if y_col[max(int(nz[0]) - 1, 0)] <= 1e-4 else int(nz[0])
+                draft_loc = float(-z_uw[bot_idx])
+            else:
+                draft_loc = T
+            draft_loc = max(draft_loc, 0.25)
+            mom_z = float(2.0 * _trapz(y_col * z_uw, z_uw))
+            zB = mom_z / area
+            stations.append(StripStationC(
+                float(x_st[i] - x_lcg),
+                float(dx_arr[i]),
+                max(b_wl, 0.05),
+                draft_loc,
+                area,
+                zB,
+            ))
 
     # Derive KG from published GM_T = 0.98 m and integrated zB + BM_T
     vol_tot = sum(s.area * s.dx for s in stations)
@@ -885,6 +944,9 @@ def main() -> None:
             vSlamCrit=0.093 * math.sqrt(rsw.GRAV * rsw.L_HULL), uRefDamp=rsw.U_INF,
         )
         hyd_c = clib.hydrostatics(sta_w, ves_w)
+        c55_rel_err = abs(hyd_c.c55 - hyd_py["C55_Nm_per_rad"]) / abs(hyd_py["C55_Nm_per_rad"])
+        assert c55_rel_err < 1e-3, f"Wigley C55 parity mismatch: lam={hyd_c.c55:.2f} vs py={hyd_py['C55_Nm_per_rad']:.2f}"
+        print(f"  Wigley C55 parity: lam={hyd_c.c55:.2f} vs py={hyd_py['C55_Nm_per_rad']:.2f} N*m/rad (rel={c55_rel_err:.2e})")
 
         # 1a. Long-wave hydrostatic beam-sea static roll limit with NON-ZERO zG (KG != T) & orbital sway cancellation
         ves_zg = StripVesselParamsC(
