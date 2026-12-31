@@ -39,8 +39,14 @@ from lam_sim import check_tank_size, check_wall_clearance, compile_kernel, compi
 from lbm_sdf_py import euler_to_quat
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
-from sdf_foil_py import Foil3D, lam_params
-from validate_lbm_sdf import ensure_wigley_brick
+from sdf_foil_py import Foil3D
+from validate_lbm_sdf import (
+    ensure_wigley_brick,
+    pack_foil3d_f32,
+    pack_pose_f32,
+    pack_two_level_dims_f32,
+    pack_two_level_geom_f32,
+)
 
 CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 BUILD_ROOT = user_work_dir("if_sdf_val")
@@ -50,56 +56,6 @@ SCHED_VOX_LES = "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,i
 SCHED_SDF_SA = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
 SCHED_SDF_LES = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
 SCHED_SDF_SST = "if2_sdf_mom_sst_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
-
-
-def pack_two_level_dims_f32(bk: dict) -> list[float]:
-    fnx, fny, fnz = bk["fine_dims"]
-    bdx, bdy, bdz = bk["block_dims"]
-    cnx, cny, cnz = bk["coarse_dims"]
-    return [
-        float(fnx), float(fny), float(fnz),
-        float(bk["block_size"]),
-        float(bdx), float(bdy), float(bdz),
-        float(cnx), float(cny), float(cnz),
-        float(bk["sym_axis"]),
-    ]
-
-
-def pack_two_level_geom_f32(bk: dict) -> list[float]:
-    return [
-        *[float(x) for x in bk["fine_origin"]],
-        *[float(x) for x in bk["fine_spacing"]],
-        *[float(x) for x in bk["coarse_origin"]],
-        *[float(x) for x in bk["coarse_spacing"]],
-        float(bk["sym_value"]),
-    ]
-
-
-def pack_pose_f32(cg, pivot, quat, demi_off) -> list[float]:
-    return [
-        *[float(x) for x in cg],
-        *[float(x) for x in pivot],
-        *[float(x) for x in quat],
-        float(demi_off),
-    ]
-
-
-def pack_foil3d_f32(f: Foil3D) -> list[float]:
-    sec = [float(x) for x in lam_params(f.section_kwargs)]
-    pf = [
-        float(f.span_min), float(f.span_max), float(f.chord_root), float(f.chord_tip),
-        float(f.sweep_tip), float(f.dihedral_tip), float(f.twist_root), float(f.twist_tip),
-        float(f.d_thickness_tip), float(f.d_camber_tip), float(f.tip_radius),
-        1.0 if f.cap_min else 0.0,
-    ]
-    return (
-        sec
-        + pf
-        + [float(x) for x in f.mount_origin]
-        + [float(x) for x in f.mount_quat]
-        + [float(f.sym_axis), float(f.sym_value), float(f.demi_off), float(f.csg_op), float(f.smooth_k)]
-        + [1.0 if f.active else 0.0]
-    )
 
 
 def run_diag_metal(diag_dir: str, state_flat: np.ndarray, dims: tuple[int, int, int], cfg: tuple, is_sdf: bool):

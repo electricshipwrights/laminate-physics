@@ -136,6 +136,26 @@ def _hf_curv_axis(h9, dims, d1, d2, dx: float):
     return out
 
 
+def _select_best_hf_curv(n_hat, hf_x, hf_y, hf_z, if_tag):
+    hf_best = []
+    for nc, kx, ky, kz, tag in zip(n_hat, hf_x, hf_y, hf_z, if_tag):
+        if tag <= 0.5:
+            hf_best.append((0.0, 0.0))
+        else:
+            wx = abs(nc[0]) + 1.0e-6 if kx[1] > 0.5 else -1.0
+            wy = abs(nc[1]) + 1.0e-6 if ky[1] > 0.5 else -1.0
+            wz = abs(nc[2]) + 1.0e-6 if kz[1] > 0.5 else -1.0
+            if wx > 0.0 and wx >= wy and wx >= wz:
+                hf_best.append((kx[0], 1.0))
+            elif wy > 0.0 and wy >= wz:
+                hf_best.append((ky[0], 1.0))
+            elif wz > 0.0:
+                hf_best.append((kz[0], 1.0))
+            else:
+                hf_best.append((0.0, 0.0))
+    return hf_best
+
+
 def oracle_if0_csf_curvature(grid, dims, dx: float):
     alpha = [c[0] for c in grid]
     fm = [is_fluid_of(c[3]) for c in grid]
@@ -184,9 +204,15 @@ def oracle_if0_csf_curvature(grid, dims, dx: float):
     n_hat = []
     for i in range(len(alpha)):
         ac = a_sm2[i]
-        gx = 0.5 * ((sxp[i] if mxp[i] > 0.5 else ac) - (sxm[i] if mxm[i] > 0.5 else ac))
-        gy = 0.5 * ((syp[i] if myp[i] > 0.5 else ac) - (sym[i] if mym[i] > 0.5 else ac))
-        gz = 0.5 * ((szp[i] if mzp[i] > 0.5 else ac) - (szm[i] if mzm[i] > 0.5 else ac))
+        sxm_w = 1.0 if mxm[i] > 0.5 else 0.0
+        sxp_w = 1.0 if mxp[i] > 0.5 else 0.0
+        sym_w = 1.0 if mym[i] > 0.5 else 0.0
+        syp_w = 1.0 if myp[i] > 0.5 else 0.0
+        szm_w = 1.0 if mzm[i] > 0.5 else 0.0
+        szp_w = 1.0 if mzp[i] > 0.5 else 0.0
+        gx = ((sxp[i] if mxp[i] > 0.5 else ac) - (sxm[i] if mxm[i] > 0.5 else ac)) / max(sxm_w + sxp_w, 1.0)
+        gy = ((syp[i] if myp[i] > 0.5 else ac) - (sym[i] if mym[i] > 0.5 else ac)) / max(sym_w + syp_w, 1.0)
+        gz = ((szp[i] if mzp[i] > 0.5 else ac) - (szm[i] if mzm[i] > 0.5 else ac)) / max(szm_w + szp_w, 1.0)
         gsq = gx * gx + gy * gy + gz * gz
         if gsq > 1.0e-12:
             inv_g = 1.0 / math.sqrt(gsq)
@@ -194,22 +220,7 @@ def oracle_if0_csf_curvature(grid, dims, dx: float):
         else:
             n_hat.append((0.0, 0.0, 0.0))
 
-    hf_best = []
-    for nc, kx, ky, kz, tag in zip(n_hat, hf_x, hf_y, hf_z, if_tag):
-        if tag <= 0.5:
-            hf_best.append((0.0, 0.0))
-        else:
-            wx = abs(nc[0]) + 1.0e-6 if kx[1] > 0.5 else -1.0
-            wy = abs(nc[1]) + 1.0e-6 if ky[1] > 0.5 else -1.0
-            wz = abs(nc[2]) + 1.0e-6 if kz[1] > 0.5 else -1.0
-            if wx > 0.0 and wx >= wy and wx >= wz:
-                hf_best.append((kx[0], 1.0))
-            elif wy > 0.0 and wy >= wz:
-                hf_best.append((ky[0], 1.0))
-            elif wz > 0.0:
-                hf_best.append((kz[0], 1.0))
-            else:
-                hf_best.append((0.0, 0.0))
+    hf_best = _select_best_hf_curv(n_hat, hf_x, hf_y, hf_z, if_tag)
 
     nxm, nxp = shift3d(n_hat, dims, (-1, 0, 0)), shift3d(n_hat, dims, (1, 0, 0))
     nym, nyp = shift3d(n_hat, dims, (0, -1, 0)), shift3d(n_hat, dims, (0, 1, 0))
@@ -234,11 +245,13 @@ def oracle_if0_csf_curvature(grid, dims, dx: float):
                 out.append((nb_sum / nb_cnt, 1.0))
             else:
                 nc = n_hat[i]
-                div_n = 0.5 * (
-                    ((nxp[i][0] if mxp[i] > 0.5 else nc[0]) - (nxm[i][0] if mxm[i] > 0.5 else nc[0])) +
-                    ((nyp[i][1] if myp[i] > 0.5 else nc[1]) - (nym[i][1] if mym[i] > 0.5 else nc[1])) +
-                    ((nzp[i][2] if mzp[i] > 0.5 else nc[2]) - (nzm[i][2] if mzm[i] > 0.5 else nc[2]))
-                ) * inv_dx
+                sx = (1.0 if mxp[i] > 0.5 else 0.0) + (1.0 if mxm[i] > 0.5 else 0.0)
+                sy = (1.0 if myp[i] > 0.5 else 0.0) + (1.0 if mym[i] > 0.5 else 0.0)
+                sz = (1.0 if mzp[i] > 0.5 else 0.0) + (1.0 if mzm[i] > 0.5 else 0.0)
+                gx_n = ((nxp[i][0] if mxp[i] > 0.5 else nc[0]) - (nxm[i][0] if mxm[i] > 0.5 else nc[0])) / max(sx, 1.0)
+                gy_n = ((nyp[i][1] if myp[i] > 0.5 else nc[1]) - (nym[i][1] if mym[i] > 0.5 else nc[1])) / max(sy, 1.0)
+                gz_n = ((nzp[i][2] if mzp[i] > 0.5 else nc[2]) - (nzm[i][2] if mzm[i] > 0.5 else nc[2])) / max(sz, 1.0)
+                div_n = (gx_n + gy_n + gz_n) * inv_dx
                 out.append((clamp_py(-div_n, -k_max, k_max), 1.0))
     return out
 

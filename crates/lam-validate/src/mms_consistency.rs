@@ -81,6 +81,108 @@ fn make_stretched_sdf_cell(
     }
 }
 
+fn pack_if_uniform_cells(u_in: &[f64], w_in: &[f64], phi: f64) -> Vec<ifg::Tuple2_7> {
+    (0..u_in.len())
+        .map(|id| {
+            make_sdf_cell(
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                phi,
+                0.0,
+                [u_in[id], 0.0, w_in[id]],
+                0.0,
+                [1.0, 1.0, 1.0],
+            )
+        })
+        .collect()
+}
+
+fn pack_if_stretched_cells(
+    dims: [usize; 3],
+    dx_v: &[f64],
+    dy_ref: f64,
+    dz_v: &[f64],
+    u_in: &[f64],
+    w_in: &[f64],
+    phi: f64,
+) -> Vec<ifg::Tuple2_11> {
+    let [nx, ny, nz] = dims;
+    let mut cells = Vec::with_capacity(nx * ny * nz);
+    for ix in 0..nx {
+        for iy in 0..ny {
+            for iz in 0..nz {
+                let id = (ix * ny + iy) * nz + iz;
+                cells.push(make_stretched_sdf_cell(
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    phi,
+                    0.0,
+                    [u_in[id], 0.0, w_in[id]],
+                    0.0,
+                    [1.0, 1.0, 1.0],
+                    [dx_v[ix], dy_ref, dz_v[iz]],
+                ));
+            }
+        }
+    }
+    cells
+}
+
+fn step_if_les_proj_uniform(
+    ifk: &ifg::InterfoamKernels,
+    mut g: lam_rt::Buffer<ifg::Tuple2_7>,
+    dims_raw: ifg::Tuple2_4,
+    cfg: ifg::Tuple2_6,
+    n_steps: usize,
+) -> Result<lam_rt::Buffer<ifg::Tuple2_7>, String> {
+    for _ in 0..n_steps {
+        g = ifk.if2_sdf_mom_les_predict(&g, dims_raw, cfg).map_err(|e| e.to_string())?;
+        g = ifk.if3_sdf_prgh_rhs_init(&g, dims_raw, cfg).map_err(|e| e.to_string())?;
+        g = ifk.if4_sdf_prgh_poisson_pcg(&g, dims_raw, cfg).map_err(|e| e.to_string())?;
+        g = ifk.if5_sdf_vel_correct(&g, dims_raw, cfg).map_err(|e| e.to_string())?;
+    }
+    Ok(g)
+}
+
+fn eval_y_symmetry_errors(
+    phi_full: &[f64],
+    act_full: &[bool],
+    phi_half: &[f64],
+    act_half: &[bool],
+    nx: usize,
+    ny_full: usize,
+    ny_half: usize,
+    nz: usize,
+) -> (f64, f64) {
+    let j0 = ny_full / 2;
+    let mut denom = 0.0_f64;
+    let mut max_mir = 0.0_f64;
+    let mut max_hf = 0.0_f64;
+    for i in 0..nx {
+        for jh in 0..ny_half {
+            let jp = j0 + jh;
+            let jm = j0 - jh;
+            for k in 0..nz {
+                let id_p = (i * ny_full + jp) * nz + k;
+                let id_m = (i * ny_full + jm) * nz + k;
+                let id_h = (i * ny_half + jh) * nz + k;
+                if act_full[id_p] {
+                    denom = max_or_nan(denom, phi_full[id_p].abs());
+                    max_mir = max_or_nan(max_mir, (phi_full[id_p] - phi_full[id_m]).abs());
+                }
+                if act_half[id_h] {
+                    max_hf = max_or_nan(max_hf, (phi_half[id_h] - phi_full[id_p]).abs());
+                }
+            }
+        }
+    }
+    (max_mir / denom, max_hf / denom)
+}
+
 fn empty_far_brick() -> HwBrick {
     build_hw_brick(
         |x, y, z| ((x - 100.0).powi(2) + (y - 100.0).powi(2) + (z - 100.0).powi(2)).sqrt() - 0.1,
@@ -162,26 +264,7 @@ fn run_interfoam_proj_mms(
             let dims_raw = pack_if_dims(dims);
             let cfg = pack_if_cfg(dt, dx_ref, 0.0, 1.0, 0.78, 0.58);
             let (p_num, u_num, w_num) = if stretched {
-                let mut cells = Vec::with_capacity(n_tot);
-                for ix in 0..n {
-                    for iy in 0..ny {
-                        for iz in 0..n {
-                            let id = (ix * ny + iy) * n + iz;
-                            cells.push(make_stretched_sdf_cell(
-                                1.0,
-                                0.0,
-                                0.0,
-                                0.0,
-                                1.0,
-                                0.0,
-                                [u_star[id], 0.0, w_star[id]],
-                                0.0,
-                                [1.0, 1.0, 1.0],
-                                [dx_v[ix], dx_ref, dz_v[iz]],
-                            ));
-                        }
-                    }
-                }
+                let cells = pack_if_stretched_cells(dims, &dx_v, dx_ref, &dz_v, &u_star, &w_star, 1.0);
                 let g0 = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
                 let g1 = ifk
                     .if3_sdf_stretched_prgh_rhs_init(&g0, dims_raw, cfg)
@@ -200,20 +283,7 @@ fn run_interfoam_proj_mms(
                     c3.iter().map(|c| c._1._2._1.z as f64).collect::<Vec<_>>(),
                 )
             } else {
-                let mut cells = Vec::with_capacity(n_tot);
-                for id in 0..n_tot {
-                    cells.push(make_sdf_cell(
-                        1.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        1.0,
-                        0.0,
-                        [u_star[id], 0.0, w_star[id]],
-                        0.0,
-                        [1.0, 1.0, 1.0],
-                    ));
-                }
+                let cells = pack_if_uniform_cells(&u_star, &w_star, 1.0);
                 let g0 = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
                 let g1 = ifk
                     .if3_sdf_prgh_rhs_init(&g0, dims_raw, cfg)
@@ -511,26 +581,7 @@ fn run_interfoam_mom_mms(
             let run_les_once = |u_in: &[f64], w_in: &[f64], dt_op: f64| -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
                 let cfg = pack_if_cfg(dt_op, dx_ref, 0.0, 1.0, 0.78, 0.58);
                 if stretched {
-                    let mut cells = Vec::with_capacity(n_tot);
-                    for ix in 0..n {
-                        for iy in 0..ny {
-                            for iz in 0..n {
-                                let id = (ix * ny + iy) * n + iz;
-                                cells.push(make_stretched_sdf_cell(
-                                    1.0,
-                                    0.0,
-                                    0.0,
-                                    0.0,
-                                    10.0,
-                                    0.0,
-                                    [u_in[id], 0.0, w_in[id]],
-                                    0.0,
-                                    [1.0, 1.0, 1.0],
-                                    [dx_v[ix], dx_ref, dz_v[iz]],
-                                ));
-                            }
-                        }
-                    }
+                    let cells = pack_if_stretched_cells(dims, &dx_v, dx_ref, &dz_v, u_in, w_in, 10.0);
                     let g0 = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
                     let g1 = ifk
                         .if2_sdf_stretched_mom_les_predict(&g0, dims_raw, cfg)
@@ -542,20 +593,7 @@ fn run_interfoam_mom_mms(
                         c1.iter().map(|c| c._1._1._1._1.im as f64).collect(),
                     ))
                 } else {
-                    let mut cells = Vec::with_capacity(n_tot);
-                    for id in 0..n_tot {
-                        cells.push(make_sdf_cell(
-                            1.0,
-                            0.0,
-                            0.0,
-                            0.0,
-                            10.0,
-                            0.0,
-                            [u_in[id], 0.0, w_in[id]],
-                            0.0,
-                            [1.0, 1.0, 1.0],
-                        ));
-                    }
+                    let cells = pack_if_uniform_cells(u_in, w_in, 10.0);
                     let g0 = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
                     let g1 = ifk
                         .if2_sdf_mom_les_predict(&g0, dims_raw, cfg)
@@ -578,46 +616,14 @@ fn run_interfoam_mom_mms(
                 let cfg = pack_if_cfg(dt_op, dx_ref, 0.0, 1.0, 0.78, 0.58);
                 let kw_b = rt.buffer_from_slice(kw_in).map_err(|e| e.to_string())?;
                 if stretched {
-                    let mut cells = Vec::with_capacity(n_tot);
-                    for ix in 0..n {
-                        for iy in 0..ny {
-                            for iz in 0..n {
-                                let id = (ix * ny + iy) * n + iz;
-                                cells.push(make_stretched_sdf_cell(
-                                    1.0,
-                                    0.0,
-                                    0.0,
-                                    0.0,
-                                    y_wall,
-                                    0.0,
-                                    [u_in[id], 0.0, w_in[id]],
-                                    0.0,
-                                    [1.0, 1.0, 1.0],
-                                    [dx_v[ix], dx_ref, dz_v[iz]],
-                                ));
-                            }
-                        }
-                    }
+                    let cells = pack_if_stretched_cells(dims, &dx_v, dx_ref, &dz_v, u_in, w_in, y_wall);
                     let g0 = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
                     let (_, kw1) = ifk
                         .if2_sdf_stretched_mom_sst_predict(&g0, &kw_b, dims_raw, cfg)
                         .map_err(|e| e.to_string())?;
                     Ok(kw1.to_vec())
                 } else {
-                    let mut cells = Vec::with_capacity(n_tot);
-                    for id in 0..n_tot {
-                        cells.push(make_sdf_cell(
-                            1.0,
-                            0.0,
-                            0.0,
-                            0.0,
-                            y_wall,
-                            0.0,
-                            [u_in[id], 0.0, w_in[id]],
-                            0.0,
-                            [1.0, 1.0, 1.0],
-                        ));
-                    }
+                    let cells = pack_if_uniform_cells(u_in, w_in, y_wall);
                     let g0 = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
                     let (_, kw1) = ifk
                         .if2_sdf_mom_sst_predict(&g0, &kw_b, dims_raw, cfg)
@@ -944,36 +950,9 @@ fn run_interfoam_mom_mms(
     let run_tg = |n_steps: usize| -> Result<(Vec<f64>, Vec<f64>), String> {
         let dt_s = t_end / (n_steps as f64);
         let cfg = pack_if_cfg(dt_s, dx_tg, 0.0, 1.0, 0.78, 0.58);
-        let cells: Vec<ifg::Tuple2_7> = (0..n_tot_tg)
-            .map(|id| {
-                make_sdf_cell(
-                    1.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    10.0,
-                    0.0,
-                    [u_init[id], 0.0, w_init[id]],
-                    0.0,
-                    [1.0, 1.0, 1.0],
-                )
-            })
-            .collect();
-        let mut g = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
-        for _ in 0..n_steps {
-            g = ifk
-                .if2_sdf_mom_les_predict(&g, dims_raw_tg, cfg)
-                .map_err(|e| e.to_string())?;
-            g = ifk
-                .if3_sdf_prgh_rhs_init(&g, dims_raw_tg, cfg)
-                .map_err(|e| e.to_string())?;
-            g = ifk
-                .if4_sdf_prgh_poisson_pcg(&g, dims_raw_tg, cfg)
-                .map_err(|e| e.to_string())?;
-            g = ifk
-                .if5_sdf_vel_correct(&g, dims_raw_tg, cfg)
-                .map_err(|e| e.to_string())?;
-        }
+        let cells = pack_if_uniform_cells(&u_init, &w_init, 10.0);
+        let g = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
+        let g = step_if_les_proj_uniform(ifk, g, dims_raw_tg, cfg, n_steps)?;
         let c = g.to_vec();
         Ok((
             c.iter().map(|v| v._2._1.x as f64).collect(),
@@ -1713,32 +1692,16 @@ fn run_consistency_suite(
 
     let (phi_wf, act_wf) = solve_wavy_sym(&y_w_full)?;
     let (phi_wh, act_wh) = solve_wavy_sym(&y_w_half)?;
-    let j0_w = y_w_full.len() / 2;
-    let ny_wf = y_w_full.len();
-    let ny_wh = y_w_half.len();
-    let mut denom_w = 0.0_f64;
-    let mut max_w_mir = 0.0_f64;
-    let mut max_w_hf = 0.0_f64;
-    for i in 0..n_sym {
-        for jh in 0..ny_wh {
-            let jp = j0_w + jh;
-            let jm = j0_w - jh;
-            for k in 0..n_sym {
-                let id_p = (i * ny_wf + jp) * n_sym + k;
-                let id_m = (i * ny_wf + jm) * n_sym + k;
-                let id_h = (i * ny_wh + jh) * n_sym + k;
-                if act_wf[id_p] {
-                    denom_w = max_or_nan(denom_w, phi_wf[id_p].abs());
-                    max_w_mir = max_or_nan(max_w_mir, (phi_wf[id_p] - phi_wf[id_m]).abs());
-                }
-                if act_wh[id_h] {
-                    max_w_hf = max_or_nan(max_w_hf, (phi_wh[id_h] - phi_wf[id_p]).abs());
-                }
-            }
-        }
-    }
-    let hw_wavy_mirror = max_w_mir / denom_w;
-    let hw_wavy_half_vs_full = max_w_hf / denom_w;
+    let (hw_wavy_mirror, hw_wavy_half_vs_full) = eval_y_symmetry_errors(
+        &phi_wf,
+        &act_wf,
+        &phi_wh,
+        &act_wh,
+        n_sym,
+        y_w_full.len(),
+        y_w_half.len(),
+        n_sym,
+    );
 
     // 5a(ii): Immersed sphere cutting y=0
     let brick = bake_sphere_brick_hw(A_RAD, 0.005);
@@ -1792,31 +1755,16 @@ fn run_consistency_suite(
     };
     let (phi_full, act_full) = solve_sym_box(&y_full)?;
     let (phi_half, act_half) = solve_sym_box(&y_half)?;
-    let j0_s = y_full.len() / 2;
-    let ny_sf = y_full.len();
-    let mut denom_s = 0.0_f64;
-    let mut max_s_mir = 0.0_f64;
-    let mut max_s_hf = 0.0_f64;
-    for i in 0..nx_s {
-        for jh in 0..ny_sh {
-            let jp = j0_s + jh;
-            let jm = j0_s - jh;
-            for k in 0..nz_s {
-                let id_p = (i * ny_sf + jp) * nz_s + k;
-                let id_m = (i * ny_sf + jm) * nz_s + k;
-                let id_h = (i * ny_sh + jh) * nz_s + k;
-                if act_full[id_p] {
-                    denom_s = max_or_nan(denom_s, phi_full[id_p].abs());
-                    max_s_mir = max_or_nan(max_s_mir, (phi_full[id_p] - phi_full[id_m]).abs());
-                }
-                if act_half[id_h] {
-                    max_s_hf = max_or_nan(max_s_hf, (phi_half[id_h] - phi_full[id_p]).abs());
-                }
-            }
-        }
-    }
-    let hw_mirror_err = max_s_mir / denom_s;
-    let hw_half_vs_full = max_s_hf / denom_s;
+    let (hw_mirror_err, hw_half_vs_full) = eval_y_symmetry_errors(
+        &phi_full,
+        &act_full,
+        &phi_half,
+        &act_half,
+        nx_s,
+        y_full.len(),
+        ny_sh,
+        nz_s,
+    );
     let ok_hw_sym = hw_wavy_mirror < 1.0e-11
         && hw_wavy_half_vs_full < 1.0e-11
         && hw_mirror_err < 1.0e-11
@@ -2131,21 +2079,8 @@ fn run_consistency_suite(
         };
 
     // 5c: Reflection symmetry (6 coupled steps at u = 1.0 m/s)
-    let (mut g_sym, cfg_sym) = build_sphere_if(0.0, u_inf_i)?;
-    for _ in 0..6 {
-        g_sym = ifk
-            .if2_sdf_mom_les_predict(&g_sym, dims_raw_i, cfg_sym)
-            .map_err(|e| e.to_string())?;
-        g_sym = ifk
-            .if3_sdf_prgh_rhs_init(&g_sym, dims_raw_i, cfg_sym)
-            .map_err(|e| e.to_string())?;
-        g_sym = ifk
-            .if4_sdf_prgh_poisson_pcg(&g_sym, dims_raw_i, cfg_sym)
-            .map_err(|e| e.to_string())?;
-        g_sym = ifk
-            .if5_sdf_vel_correct(&g_sym, dims_raw_i, cfg_sym)
-            .map_err(|e| e.to_string())?;
-    }
+    let (g_sym0, cfg_sym) = build_sphere_if(0.0, u_inf_i)?;
+    let g_sym = step_if_les_proj_uniform(ifk, g_sym0, dims_raw_i, cfg_sym, 6)?;
     let c_sym = g_sym.to_vec();
     let mut u_scale = 1.0e-12_f64;
     let mut p_scale = 1.0e-12_f64;
@@ -2203,21 +2138,8 @@ fn run_consistency_suite(
         rest_fx_vals[oi] = (f_rest._2._2.re as f64).abs();
         buoy_vals[oi] = f_rest._2._2.im as f64;
 
-        let (mut c_run, t_run) = build_sphere_if(frac * dx_i, u_inf_i)?;
-        for _ in 0..6 {
-            c_run = ifk
-                .if2_sdf_mom_les_predict(&c_run, dims_raw_i, t_run)
-                .map_err(|e| e.to_string())?;
-            c_run = ifk
-                .if3_sdf_prgh_rhs_init(&c_run, dims_raw_i, t_run)
-                .map_err(|e| e.to_string())?;
-            c_run = ifk
-                .if4_sdf_prgh_poisson_pcg(&c_run, dims_raw_i, t_run)
-                .map_err(|e| e.to_string())?;
-            c_run = ifk
-                .if5_sdf_vel_correct(&c_run, dims_raw_i, t_run)
-                .map_err(|e| e.to_string())?;
-        }
+        let (c_run0, t_run) = build_sphere_if(frac * dx_i, u_inf_i)?;
+        let c_run = step_if_les_proj_uniform(ifk, c_run0, dims_raw_i, t_run, 6)?;
         let f_run = ifk
             .if6_sdf_two_phase_forces(&c_run, dims_raw_i, t_run)
             .map_err(|e| e.to_string())?;

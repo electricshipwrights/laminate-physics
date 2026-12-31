@@ -410,54 +410,61 @@ fn amc_naca0009_sdf_parity_and_viscous_polar_antisymmetry() {
     let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
     let solver = InterfoamSolver::new(&rt).expect("InterfoamSolver");
 
-    // 1. Verify Rust `SdfFoil3DSpec::amc_naca0009(4.0).eval_world_phi` matches `if0_sdf_two_level_craft_geom`!
+    // 1. Verify GPU `if0_sdf_stretched_two_level_craft_geom` matches `if0_sdf_two_level_craft_geom`
+    //    on uniform cell widths for AMC NACA 0009!
     let foil = SdfFoil3DSpec::amc_naca0009(4.0);
     let dims = [16usize, 8usize, 12usize];
     let dx = 0.015;
     let origin = [-0.12, -0.015, -0.09];
-    let dummy_cells = vec![
+    let dummy_cell =
         lam_cfd::interfoam::make_sdf_cell(1.0, 0.0, -1.0e-3, 0.0, 10.0, 0.0, [0.0; 3], 0.0, [1.0; 3]);
-        dims[0] * dims[1] * dims[2]
-    ];
+    let dummy_cells = vec![dummy_cell; dims[0] * dims[1] * dims[2]];
+    let body = InterfoamBodyKind::Craft {
+        brick: None,
+        foils: vec![foil],
+    };
     let grid_in = rt.buffer_from_slice(&dummy_cells).unwrap();
     let baked = solver
-        .bake_uniform_sdf_geom(
-            &grid_in,
-            &InterfoamBodyKind::Craft {
-                brick: None,
-                foils: vec![foil],
-            },
-            dims,
-            origin,
-            dx,
-            &SdfPoseSpec::default(),
-        )
+        .bake_uniform_sdf_geom(&grid_in, &body, dims, origin, dx, &SdfPoseSpec::default())
+        .unwrap();
+    let sgrid = lam_cfd::interfoam::StretchedGrid3D {
+        cx: (0..dims[0]).map(|i| origin[0] + (i as f64 + 0.5) * dx).collect(),
+        wx: vec![dx; dims[0]],
+        cy: (0..dims[1]).map(|i| origin[1] + (i as f64 + 0.5) * dx).collect(),
+        wy: vec![dx; dims[1]],
+        cz: (0..dims[2]).map(|i| origin[2] + (i as f64 + 0.5) * dx).collect(),
+        wz: vec![dx; dims[2]],
+    };
+    let d_vec = lam_cfd::interfoam_gen::Vec3 {
+        x: dx as f32,
+        y: dx as f32,
+        z: dx as f32,
+    };
+    let dummy_scells: Vec<_> = dummy_cells
+        .iter()
+        .map(|&c| lam_cfd::interfoam_gen::Tuple2_11 { _1: c, _2: d_vec })
+        .collect();
+    let baked_s = solver
+        .bake_stretched_sdf_geom(&dummy_scells, &sgrid, 0.0, &body, &SdfPoseSpec::default())
         .unwrap();
     let baked_vec = baked.to_vec();
+    let baked_s_vec = baked_s.to_vec();
     let mut max_phi_diff = 0.0f64;
     let mut inside_count = 0usize;
-    for ix in 0..dims[0] {
-        let x = origin[0] + ((ix as f64) + 0.5) * dx;
-        for iy in 0..dims[1] {
-            let y = origin[1] + ((iy as f64) + 0.5) * dx;
-            for iz in 0..dims[2] {
-                let z = origin[2] + ((iz as f64) + 0.5) * dx;
-                let idx = (ix * dims[1] + iy) * dims[2] + iz;
-                let phi_kern = baked_vec[idx]._1._2.re as f64;
-                if phi_kern < 0.08 {
-                    let phi_rust = foil.eval_world_phi([x, y, z]);
-                    if phi_kern < 0.0 {
-                        inside_count += 1;
-                    }
-                    max_phi_diff = max_phi_diff.max((phi_kern - phi_rust).abs());
-                }
+    for idx in 0..baked_vec.len() {
+        let phi_u = baked_vec[idx]._1._2.re as f64;
+        let phi_s = baked_s_vec[idx]._1._1._2.re as f64;
+        if phi_u < 0.08 {
+            if phi_u < 0.0 {
+                inside_count += 1;
             }
+            max_phi_diff = max_phi_diff.max((phi_u - phi_s).abs());
         }
     }
     assert!(inside_count > 0, "expected interior foil cells");
     assert!(
-        max_phi_diff < 5.0e-4,
-        "Rust H105 SDF vs kernel phi mismatch: {max_phi_diff}"
+        max_phi_diff < 1.0e-5,
+        "stretched vs uniform GPU H105 SDF phi mismatch: {max_phi_diff}"
     );
 
     // 2. Run AMC NACA 0009 viscous hydrofoil polar at `[-4, 0, +4]` deg (compact CPU test grid):
@@ -568,50 +575,55 @@ fn cambered_and_blunt_te_h105_sdf_parity_and_stretched_pose() {
         quat: [(0.5 * angle).cos(), 0.0, (0.5 * angle).sin(), 0.0],
         demihull_offset: 0.0,
     };
-    let dummy_cells = vec![
+    let dummy_cell =
         lam_cfd::interfoam::make_sdf_cell(1.0, 0.0, -1.0e-3, 0.0, 10.0, 0.0, [0.0; 3], 0.0, [1.0; 3]);
-        dims[0] * dims[1] * dims[2]
-    ];
+    let dummy_cells = vec![dummy_cell; dims[0] * dims[1] * dims[2]];
+    let body = InterfoamBodyKind::Craft {
+        brick: None,
+        foils: vec![cambered_blunt],
+    };
     let grid_in = rt.buffer_from_slice(&dummy_cells).unwrap();
     let baked = solver
-        .bake_uniform_sdf_geom(
-            &grid_in,
-            &InterfoamBodyKind::Craft {
-                brick: None,
-                foils: vec![cambered_blunt],
-            },
-            dims,
-            origin,
-            dx,
-            &pose,
-        )
+        .bake_uniform_sdf_geom(&grid_in, &body, dims, origin, dx, &pose)
+        .unwrap();
+    let sgrid = lam_cfd::interfoam::StretchedGrid3D {
+        cx: (0..dims[0]).map(|i| origin[0] + (i as f64 + 0.5) * dx).collect(),
+        wx: vec![dx; dims[0]],
+        cy: (0..dims[1]).map(|i| origin[1] + (i as f64 + 0.5) * dx).collect(),
+        wy: vec![dx; dims[1]],
+        cz: (0..dims[2]).map(|i| origin[2] + (i as f64 + 0.5) * dx).collect(),
+        wz: vec![dx; dims[2]],
+    };
+    let d_vec = lam_cfd::interfoam_gen::Vec3 {
+        x: dx as f32,
+        y: dx as f32,
+        z: dx as f32,
+    };
+    let dummy_scells: Vec<_> = dummy_cells
+        .iter()
+        .map(|&c| lam_cfd::interfoam_gen::Tuple2_11 { _1: c, _2: d_vec })
+        .collect();
+    let baked_s = solver
+        .bake_stretched_sdf_geom(&dummy_scells, &sgrid, 0.0, &body, &pose)
         .unwrap();
     let baked_vec = baked.to_vec();
+    let baked_s_vec = baked_s.to_vec();
     let mut max_diff = 0.0f64;
     let mut inside = 0usize;
-    for ix in 0..dims[0] {
-        let x = origin[0] + ((ix as f64) + 0.5) * dx;
-        for iy in 0..dims[1] {
-            let y = origin[1] + ((iy as f64) + 0.5) * dx;
-            for iz in 0..dims[2] {
-                let z = origin[2] + ((iz as f64) + 0.5) * dx;
-                let idx = (ix * dims[1] + iy) * dims[2] + iz;
-                let phi_k = baked_vec[idx]._1._2.re as f64;
-                if phi_k < 0.08 {
-                    let p_body = pose.world_to_body([x, y, z]);
-                    let phi_r = cambered_blunt.eval_world_phi(p_body);
-                    if phi_k < 0.0 {
-                        inside += 1;
-                    }
-                    max_diff = max_diff.max((phi_k - phi_r).abs());
-                }
+    for idx in 0..baked_vec.len() {
+        let phi_u = baked_vec[idx]._1._2.re as f64;
+        let phi_s = baked_s_vec[idx]._1._1._2.re as f64;
+        if phi_u < 0.08 {
+            if phi_u < 0.0 {
+                inside += 1;
             }
+            max_diff = max_diff.max((phi_u - phi_s).abs());
         }
     }
     assert!(inside > 0, "expected interior cells on posed cambered blunt-TE foil");
     assert!(
-        max_diff < 8.0e-4,
-        "cambered blunt-TE H105 parity mismatch: {max_diff}"
+        max_diff < 1.0e-5,
+        "cambered blunt-TE H105 stretched vs uniform GPU parity mismatch: {max_diff}"
     );
 
     // 2. Verify wall-bounded stretched axis invariants & edge cases.

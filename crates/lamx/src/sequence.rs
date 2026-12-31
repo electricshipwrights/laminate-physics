@@ -7,13 +7,24 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lam_artifacts::{SdfBrickArtifact, VolumeFieldArtifact, WaveFieldArtifact, WaveFieldMeta};
-use lam_render::{
-    FrameLayout, SdfRaymarchRenderer, SdfRenderOptions, SliceRenderOptions, VideoOutputConfig,
-    VideoSequenceSummary, VideoSequenceWriter, render_volume_slice_rgb, stack_frames_vertical,
+use lam_artifacts::{
+    SdfBrickArtifact, VolumeFieldArtifact, WaveFieldArtifact, WaveFieldMeta,
 };
+use lam_cfd::{
+    CavitationConfig, InterfoamBodyKind, InterfoamPressureSolver, InterfoamTurbulence,
+    InterfoamVofScheme, SdfFoil3DSpec, SdfPoseSpec, SdfTowingTankConfig,
+};
+use lam_render::{
+    FrameLayout, SdfRaymarchRenderer, SdfRenderOptions, SliceAxis, SliceRenderOptions,
+    VideoOutputConfig, VideoSequenceSummary, VideoSequenceWriter, render_volume_slice_rgb,
+    stack_frames_vertical,
+};
+use lam_seakeeping::WaveTankFrameSnapshot;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::serve::{LiveFrameInput, LiveServeSession};
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SequenceFrameEntry {
@@ -680,4 +691,320 @@ pub fn render_snapshot_sequence(
         writer.push_frame(w, h, rgb)?;
     }
     writer.finish()
+}
+
+/// Shared unsteady frame capture sink unifying video encoding, snapshot recording, and live-serve
+/// telemetry streaming across `seakeeping tank`, `interfoam dambreak`, and `interfoam tank`
+/// (both CLI and workflow modes).
+pub struct FrameCaptureSink<'a> {
+    layout: FrameLayout,
+    renderer: Option<&'a SdfRaymarchRenderer>,
+    brick: Option<&'a SdfBrickArtifact>,
+    sdf_opts: SdfRenderOptions,
+    slice_opts: SliceRenderOptions,
+    writer: Option<VideoSequenceWriter>,
+    recorder: Option<SnapshotRecorder>,
+    live: Option<&'a LiveServeSession>,
+}
+
+impl<'a> FrameCaptureSink<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        layout: FrameLayout,
+        renderer: Option<&'a SdfRaymarchRenderer>,
+        brick: Option<&'a SdfBrickArtifact>,
+        sdf_opts: SdfRenderOptions,
+        slice_opts: SliceRenderOptions,
+        vid_cfg: Option<VideoOutputConfig>,
+        snapshots_dir: Option<PathBuf>,
+        live: Option<&'a LiveServeSession>,
+    ) -> Result<Self, String> {
+        let writer = match vid_cfg {
+            Some(cfg) if cfg.any_enabled() => Some(VideoSequenceWriter::new(cfg)?),
+            _ => None,
+        };
+        let recorder = match snapshots_dir {
+            Some(dir) => Some(SnapshotRecorder::new(dir)?),
+            None => None,
+        };
+        Ok(Self {
+            layout,
+            renderer,
+            brick,
+            sdf_opts,
+            slice_opts,
+            writer,
+            recorder,
+            live,
+        })
+    }
+
+    pub fn push_tank_frame(&mut self, snap: &WaveTankFrameSnapshot) -> Result<(), String> {
+        if let Some(rec) = self.recorder.as_mut() {
+            rec.record_with_telemetry(
+                snap.step,
+                snap.t_s,
+                0.0,
+                snap.cg,
+                snap.pitch_rad,
+                Some(snap.fx_n),
+                Some(snap.fz_n),
+                Some(snap.my_nm),
+                Some(snap.max_co),
+                &snap.field,
+                Some(&snap.wave),
+            )?;
+        }
+        if let Some(ls) = self.live {
+            ls.push_frame(LiveFrameInput {
+                step: snap.step,
+                t_s: snap.t_s,
+                z_ref: 0.0,
+                cg: snap.cg,
+                pitch_rad: snap.pitch_rad,
+                fx_n: Some(snap.fx_n),
+                fz_n: Some(snap.fz_n),
+                my_nm: Some(snap.my_nm),
+                max_co: Some(snap.max_co),
+                field: Some(snap.field.clone()),
+                wave: Some(snap.wave.clone()),
+            });
+        }
+        if let Some(wr) = self.writer.as_mut() {
+            let (w, h, rgb) = render_frame_rgb(
+                self.layout,
+                self.renderer,
+                self.brick,
+                &self.sdf_opts,
+                &self.slice_opts,
+                Some(&snap.field),
+                Some(&snap.wave),
+                snap.cg,
+                snap.pitch_rad,
+            )?;
+            wr.push_frame(w, h, rgb)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_field_frame(
+        &mut self,
+        step: usize,
+        t_s: f64,
+        z_ref: f64,
+        cg: [f64; 3],
+        pitch_rad: f64,
+        field: &VolumeFieldArtifact,
+        wave: Option<&WaveFieldArtifact>,
+    ) -> Result<(), String> {
+        if let Some(rec) = self.recorder.as_mut() {
+            rec.record(step, t_s, z_ref, cg, pitch_rad, field, wave)?;
+        }
+        if let Some(ls) = self.live {
+            ls.push_frame(LiveFrameInput {
+                step,
+                t_s,
+                z_ref,
+                cg,
+                pitch_rad,
+                fx_n: None,
+                fz_n: None,
+                my_nm: None,
+                max_co: None,
+                field: Some(field.clone()),
+                wave: wave.cloned(),
+            });
+        }
+        if let Some(wr) = self.writer.as_mut() {
+            let (w, h, rgb) = render_frame_rgb(
+                self.layout,
+                self.renderer,
+                self.brick,
+                &self.sdf_opts,
+                &self.slice_opts,
+                Some(field),
+                wave,
+                cg,
+                pitch_rad,
+            )?;
+            wr.push_frame(w, h, rgb)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(
+        self,
+    ) -> Result<(Option<VideoSequenceSummary>, Option<SnapshotDirSummary>), String> {
+        let vid_sum = match self.writer {
+            Some(wr) => Some(wr.finish()?),
+            None => None,
+        };
+        let snap_sum = match self.recorder {
+            Some(rec) => Some(rec.finish()?),
+            None => None,
+        };
+        Ok((vid_sum, snap_sum))
+    }
+}
+
+/// Shared InterFoam towing-tank body + configuration builder used by both CLI (`lamx interfoam tank`)
+/// and workflow (`interfoam.tank`) modes.
+#[allow(clippy::too_many_arguments)]
+pub fn build_interfoam_tank_spec(
+    brick: Option<SdfBrickArtifact>,
+    preset: &str,
+    alpha_deg: f64,
+    dx: f64,
+    dt: Option<f64>,
+    u_inf: f64,
+    z_ref: f64,
+    stretched: bool,
+    turbulence: InterfoamTurbulence,
+    use_pcg: bool,
+    vof_scheme: InterfoamVofScheme,
+    cav_sigma: Option<f64>,
+    steps: usize,
+) -> Result<(InterfoamBodyKind, Option<SdfBrickArtifact>, SdfTowingTankConfig), String> {
+    let pressure_solver = if use_pcg {
+        InterfoamPressureSolver::MgPcg8
+    } else {
+        InterfoamPressureSolver::Mg5
+    };
+    let cavitation = cav_sigma.map(|s| CavitationConfig {
+        sigma: s,
+        c_v: 1.0,
+        c_c: 1.0,
+        n0: 1.0e11,
+        alpha_nuc: 5.0e-4,
+    });
+    let (body, brick_for_render, mut cfg) = if let Some(art) = brick {
+        let c = SdfTowingTankConfig::auto_for_brick(&art, dx, u_inf, stretched, steps);
+        (InterfoamBodyKind::Brick(art.clone()), Some(art), c)
+    } else {
+        let (foils, dims, grid_origin, pose) = match preset.to_ascii_lowercase().as_str() {
+            "h105-tstrut" | "h105" => {
+                let nx = ((2.4 / dx).ceil() as usize).clamp(24, 128);
+                let ny = ((1.2 / dx).ceil() as usize).clamp(12, 64);
+                let nz = ((1.4 / dx).ceil() as usize).clamp(16, 64);
+                let n_below = ((0.65 * (nz as f64)).round() as usize)
+                    .clamp(3, nz.saturating_sub(2).max(3));
+                let z0 = z_ref - (n_below as f64) * dx;
+                (
+                    SdfFoil3DSpec::h105_with_tstrut(alpha_deg),
+                    [nx, ny, nz],
+                    [-0.2, -0.5 * (ny as f64) * dx, z0],
+                    SdfPoseSpec::default(),
+                )
+            }
+            "amc-naca0009" | "amc0009" => {
+                let nx = ((0.96 / dx).ceil() as usize).clamp(24, 128);
+                let ny = ((0.60 / dx).ceil() as usize).clamp(12, 64);
+                let nz = ((0.60 / dx).ceil() as usize).clamp(16, 64);
+                let x0 = -0.35 * (nx as f64) * dx;
+                let y0 = -dx; // root at y = 0 flush with iy = 0 wall face
+                let closed_submerged =
+                    matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
+                let n_below = if closed_submerged {
+                    nz / 2
+                } else {
+                    ((0.65 * (nz as f64)).round() as usize).clamp(3, nz.saturating_sub(2).max(3))
+                };
+                let z0 = z_ref - (n_below as f64) * dx;
+                let mut pose = SdfPoseSpec::default();
+                if !closed_submerged && z_ref < 0.12 {
+                    // Keep foil cleanly submerged below free surface `z_ref` and above tank floor.
+                    let submerge = (0.24_f64).min(0.45 * (n_below as f64) * dx);
+                    pose.cg[2] = z_ref - submerge;
+                }
+                (
+                    vec![SdfFoil3DSpec::amc_naca0009(alpha_deg)],
+                    [nx, ny, nz],
+                    [x0, y0, z0],
+                    pose,
+                )
+            }
+            other => return Err(format!("unknown craft preset `{other}`")),
+        };
+        let c = SdfTowingTankConfig {
+            dims,
+            grid_origin,
+            dx,
+            dt: dt.unwrap_or_else(|| (0.25 * dx / u_inf.abs().max(1.0)).min(0.01)),
+            z_ref,
+            u_inf,
+            pose,
+            stretched,
+            turbulence,
+            pressure_solver,
+            vof_scheme,
+            cavitation,
+            steps,
+            diag_every: (steps / 4).max(1),
+        };
+        (
+            InterfoamBodyKind::Craft {
+                brick: None,
+                foils,
+            },
+            None,
+            c,
+        )
+    };
+    if let Some(d) = dt {
+        cfg.dt = d;
+    }
+    cfg.z_ref = z_ref;
+    cfg.turbulence = turbulence;
+    cfg.vof_scheme = vof_scheme;
+    cfg.pressure_solver = pressure_solver;
+    cfg.cavitation = cavitation;
+    Ok((body, brick_for_render, cfg))
+}
+
+pub fn make_seakeeping_tank_render_opts(
+    video_width: u32,
+    video_height: u32,
+    ssaa: u32,
+    wave_amp_scale: f64,
+    wave_ref: Option<f64>,
+    slice_field: String,
+) -> (SdfRenderOptions, SliceRenderOptions) {
+    let sdf_opts = SdfRenderOptions {
+        width: video_width,
+        height: video_height,
+        ssaa,
+        show_water: true,
+        show_lines: true,
+        wave_amp_scale,
+        wave_max_amp_ref: wave_ref,
+        lock_camera_to_rest_pose: true,
+        ..SdfRenderOptions::default()
+    };
+    let slice_opts = SliceRenderOptions {
+        field: slice_field,
+        axis: SliceAxis::Y,
+        coord: Some(0.0),
+        width: video_width,
+        ..SliceRenderOptions::default()
+    };
+    (sdf_opts, slice_opts)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_volume_field_if_requested(
+    want_field: bool,
+    vf: &VolumeFieldArtifact,
+    precomputed_wave: Option<&WaveFieldArtifact>,
+    z_ref: f64,
+    vtr: Option<&Path>,
+    field_out: Option<&Path>,
+    wave_out: Option<&Path>,
+    iso_stl: Option<&Path>,
+) -> Result<Option<Value>, String> {
+    if !want_field {
+        return Ok(None);
+    }
+    crate::export_volume_field(vf, precomputed_wave, z_ref, vtr, field_out, wave_out, iso_stl)
+        .map(Some)
 }

@@ -1477,7 +1477,7 @@ impl VbsHullSolver {
         Ok(hits_buf.to_vec())
     }
 
-    fn prepare_operators(&self, spec: &VbsHullSpec) -> Result<PreparedVbsOps, String> {
+    pub fn prepare_operators(&self, spec: &VbsHullSpec) -> Result<PreparedVbsOps, String> {
         let rt = self.runtime();
         let n = spec.nu * spec.nv;
         let nc = spec.constraints.len();
@@ -1855,20 +1855,20 @@ impl VbsHullSolver {
     }
 }
 
-struct PreparedVbsOps {
-    dof_idx: Buffer<i32>,
-    u_knots: Buffer<f64>,
-    v_knots: Buffer<f64>,
-    sys_x: Buffer<f64>,
-    sys_y: Buffer<f64>,
-    sys_z: Buffer<f64>,
-    zero_nn: Buffer<f64>,
-    c_proj_w: Buffer<f64>,
-    targets: Buffer<hull_cad_gen::Vec3_F64>,
-    zero_ctrl: Buffer<hull_cad_gen::Vec3_F64>,
-    pin_mask: [Buffer<f64>; 3],
-    pin_shift: [Buffer<f64>; 3],
-    l_ref: f64,
+pub struct PreparedVbsOps {
+    pub dof_idx: Buffer<i32>,
+    pub u_knots: Buffer<f64>,
+    pub v_knots: Buffer<f64>,
+    pub sys_x: Buffer<f64>,
+    pub sys_y: Buffer<f64>,
+    pub sys_z: Buffer<f64>,
+    pub zero_nn: Buffer<f64>,
+    pub c_proj_w: Buffer<f64>,
+    pub targets: Buffer<hull_cad_gen::Vec3_F64>,
+    pub zero_ctrl: Buffer<hull_cad_gen::Vec3_F64>,
+    pub pin_mask: [Buffer<f64>; 3],
+    pub pin_shift: [Buffer<f64>; 3],
+    pub l_ref: f64,
 }
 
 fn non_empty_spans(knots: &[f64]) -> Vec<i32> {
@@ -1879,7 +1879,7 @@ fn non_empty_spans(knots: &[f64]) -> Vec<i32> {
         .collect()
 }
 
-fn find_knot_span(knots: &[f64], n_ctrl: usize, u_asked: f64) -> usize {
+pub fn find_knot_span(knots: &[f64], n_ctrl: usize, u_asked: f64) -> usize {
     let last = n_ctrl - 1;
     let u_min = knots[3];
     let u_max = knots[n_ctrl];

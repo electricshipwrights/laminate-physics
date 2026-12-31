@@ -19,10 +19,9 @@ use crate::forward_common::{
     ForwardGridGpu, ForwardSurfaceGpu, cpl_dims_tup, cpl_v3, cutcell_hw_to_cpl,
     cutcell_hw_to_rk4, cutcell_hw_to_surf, cutcell_hw_to_vlm, default_gmg_max_it,
     default_gmg_rtol, default_radius_factor, default_true, euler_zyx_to_quat, eval_wls_split,
-    hw_dims_tup, hw_sdf_pose, quat_deriv, quat_normalize, quat_to_euler_zyx_deg_unyawed,
-    quat_to_rot, quat_yaw_unyawed, rk4_dims_tup, rk4_sdf_pose, rk4_v3, solve_small_linear,
-    surf_dims_tup, surf_quat, surf_v3, unpack_cutcell_for_solve, unyaw_quat, vlm_dims_tup,
-    vlm_quat, vlm_v3,
+    hw_sdf_pose, quat_deriv, quat_normalize, quat_to_euler_zyx_deg_unyawed, quat_to_rot,
+    quat_yaw_unyawed, rk4_dims_tup, rk4_sdf_pose, rk4_v3, solve_small_linear, surf_dims_tup,
+    surf_quat, surf_v3, unyaw_quat, vlm_eval_forces_f32, vlm_quat, vlm_transform_f32, vlm_v3,
 };
 use crate::grid::{HullBrickMetrics, TankGridSpec, build_wsig, relaxation_coeff};
 use crate::hullwave_coupled_gen as cpl;
@@ -1087,27 +1086,10 @@ impl<'a> CoupledWorkspace<'a> {
         let s = self.state;
         let beta = rt.buffer_from_slice(&self.eta).map_err(|e| e.to_string())?;
         if self.use_surface_wls && self.surf.nt > 0 {
-            let btris = self.surf.btris.as_ref().unwrap();
-            let bshape_nt2 = self.surf.bshape_nt2.as_ref().unwrap();
             let xg_s = surf_v3(s.x_g);
             let bwet = self
-                .solver
-                .surf_k
-                .hw_surf_clip_f32(
-                    btris,
-                    &beta,
-                    &self.g.bx,
-                    &self.g.by,
-                    bshape_nt2,
-                    xg_s,
-                    surf_v3(self.pivot),
-                    surf_quat(s.q),
-                    surf::Tuple2 {
-                        _1: self.nx as i32,
-                        _2: self.ny as i32,
-                    },
-                )
-                .map_err(|e| e.to_string())?;
+                .surf
+                .clip_f32(&self.solver.surf_k, &self.g, &beta, s.x_g, self.pivot, s.q)?;
             let hyd = self
                 .solver
                 .surf_k
@@ -1115,26 +1097,10 @@ impl<'a> CoupledWorkspace<'a> {
                 .map_err(|e| e.to_string())?;
             return Ok(hyd.force.z as f64);
         }
-        let bcut_hw = self
-            .solver
-            .hw_k
-            .hw1_cutcell_assemble_f32(
-                &self.g.bx,
-                &self.g.by,
-                &self.g.bsig,
-                &beta,
-                &self.g.bgrid_shape,
-                self.h_depth as f32,
-                hw_dims_tup(self.nx, self.ny, self.nz),
-                &self.g.bpool,
-                &self.g.bslots,
-                &self.g.bcoarse,
-                self.g.hw_bdims,
-                self.g.hw_bgeom,
-                self.hw_pose(&s),
-            )
-            .map_err(|e| e.to_string())?;
-        let cut_rk4 = cutcell_hw_to_rk4(&bcut_hw.to_vec());
+        let cut_hw_vec = self
+            .g
+            .assemble_cutcell_f32(&self.solver.hw_k, &beta, self.h_depth, self.hw_pose(&s))?;
+        let cut_rk4 = cutcell_hw_to_rk4(&cut_hw_vec);
         let bcut_rk4 = rt.buffer_from_slice(&cut_rk4).map_err(|e| e.to_string())?;
         let z3 = rk4::Vec3 {
             x: 0.0,
@@ -1434,25 +1400,8 @@ impl<'a> CoupledWorkspace<'a> {
             let be = rt.buffer_from_slice(&self.eta).map_err(|e| e.to_string())?;
             let bp = rt.buffer_from_slice(&self.phi_s).map_err(|e| e.to_string())?;
             let bwp = self
-                .solver
-                .rk4_k
-                .hw_fs_waterplane_fill_f32(
-                    &be,
-                    &bp,
-                    &self.g.bx,
-                    &self.g.by,
-                    rk4::Tuple2 {
-                        _1: self.nx as i32,
-                        _2: self.ny as i32,
-                    },
-                    &self.g.bpool,
-                    &self.g.bslots,
-                    &self.g.bcoarse,
-                    self.g.rk4_bdims,
-                    self.g.rk4_bgeom,
-                    rk4_pose,
-                )
-                .map_err(|e| e.to_string())?;
+                .g
+                .waterplane_fill_f32(&self.solver.rk4_k, &be, &bp, rk4_pose)?;
             let wp_vec = bwp.to_vec();
             for i in 0..self.nf {
                 self.eta[i] = wp_vec[i].eta;
@@ -1470,30 +1419,13 @@ impl<'a> CoupledWorkspace<'a> {
         let bphi_s = rt.buffer_from_slice(&self.phi_s).map_err(|e| e.to_string())?;
 
         // 2. Assemble 15-pt cut-cell operator + build 5-level GMG hierarchy
-        let bcut_hw = self
-            .solver
-            .hw_k
-            .hw1_cutcell_assemble_f32(
-                &self.g.bx,
-                &self.g.by,
-                &self.g.bsig,
-                &beta,
-                &self.g.bgrid_shape,
-                self.h_depth as f32,
-                hw_dims_tup(self.nx, self.ny, self.nz),
-                &self.g.bpool,
-                &self.g.bslots,
-                &self.g.bcoarse,
-                self.g.hw_bdims,
-                self.g.hw_bgeom,
-                self.hw_pose(&s),
-            )
-            .map_err(|e| e.to_string())?;
-        let cut_hw_vec = bcut_hw.to_vec();
-        let (op_vec, mg0_vec) = unpack_cutcell_for_solve(&cut_hw_vec);
-        let bop = rt.buffer_from_slice(&op_vec).map_err(|e| e.to_string())?;
-        let bmg0 = rt.buffer_from_slice(&mg0_vec).map_err(|e| e.to_string())?;
-        let mgs = self.g.coarsen_gmg_levels(&self.solver.hw_k, &bmg0)?;
+        let (cut_hw_vec, bop, mgs) = self.g.assemble_cutcell_and_gmg(
+            rt,
+            &self.solver.hw_k,
+            &beta,
+            self.h_depth,
+            self.hw_pose(&s),
+        )?;
 
         let cut_rk4_vec = cutcell_hw_to_rk4(&cut_hw_vec);
         let cut_cpl_vec = cutcell_hw_to_cpl(&cut_hw_vec);
@@ -1504,26 +1436,9 @@ impl<'a> CoupledWorkspace<'a> {
 
         // 3. Clip surface triangles once per stage if M6 surface WLS enabled
         let bwet_opt = if self.use_surface_wls && self.surf.nt > 0 {
-            let btris = self.surf.btris.as_ref().unwrap();
-            let bshape_nt2 = self.surf.bshape_nt2.as_ref().unwrap();
             Some(
-                self.solver
-                    .surf_k
-                    .hw_surf_clip_f32(
-                        btris,
-                        &beta,
-                        &self.g.bx,
-                        &self.g.by,
-                        bshape_nt2,
-                        surf_v3(s.x_g),
-                        surf_v3(self.pivot),
-                        surf_quat(s.q),
-                        surf::Tuple2 {
-                            _1: self.nx as i32,
-                            _2: self.ny as i32,
-                        },
-                    )
-                    .map_err(|e| e.to_string())?,
+                self.surf
+                    .clip_f32(&self.solver.surf_k, &self.g, &beta, s.x_g, self.pivot, s.q)?,
             )
         } else {
             None
@@ -1532,7 +1447,6 @@ impl<'a> CoupledWorkspace<'a> {
         let dims_cpl = cpl_dims_tup(self.nx, self.ny, self.nz);
         let dims_rk4 = rk4_dims_tup(self.nx, self.ny, self.nz);
         let dims_surf = surf_dims_tup(self.nx, self.ny, self.nz);
-        let dims_vlm = vlm_dims_tup(self.nx, self.ny, self.nz);
         let use_cross_i = if self.use_cross { 1 } else { 0 };
         let u_body_arr = [u_spd + s.v_g[0], s.v_g[1], s.v_g[2]];
 
@@ -1546,17 +1460,14 @@ impl<'a> CoupledWorkspace<'a> {
 
         if self.has_vlm {
             let bpanels = self.bvlm_panels.as_ref().unwrap();
-            let q_vlm = unyaw_quat(s.q, self.yaw180);
-            let vlm_pivot = if self.yaw180 {
-                [-self.pivot[0], -self.pivot[1], self.pivot[2]]
-            } else {
-                self.pivot
-            };
-            let bwp = self
-                .solver
-                .vlm_k
-                .hw_vlm_transform_f32(bpanels, vlm_v3(s.x_g), vlm_v3(vlm_pivot), vlm_quat(q_vlm))
-                .map_err(|e| e.to_string())?;
+            let bwp = vlm_transform_f32(
+                &self.solver.vlm_k,
+                bpanels,
+                s.x_g,
+                self.pivot,
+                s.q,
+                self.yaw180,
+            )?;
             let wp_vec = bwp.to_vec();
             let pts: Vec<vlm::Vec3> = wp_vec.iter().map(|p| p.xc).collect();
             let bpts = rt.buffer_from_slice(&pts).map_err(|e| e.to_string())?;
@@ -1568,22 +1479,15 @@ impl<'a> CoupledWorkspace<'a> {
             let mut buext = if self.vlm_phi_valid {
                 let bphi_prev = rt.buffer_from_slice(&self.phi_warm).map_err(|e| e.to_string())?;
                 let bps_prev = rt.buffer_from_slice(&self.phi_s_r_warm).map_err(|e| e.to_string())?;
-                self.solver
-                    .vlm_k
-                    .hw_vlm_interp_grid_vel_cut_f32(
-                        &bpts,
-                        &bphi_prev,
-                        &bps_prev,
-                        1,
-                        &bcut_vlm,
-                        &beta,
-                        &self.g.bx,
-                        &self.g.by,
-                        &self.g.bsig,
-                        self.h_depth as f32,
-                        dims_vlm,
-                    )
-                    .map_err(|e| e.to_string())?
+                self.g.vlm_interp_grid_vel_cut_f32(
+                    &self.solver.vlm_k,
+                    &bpts,
+                    &bphi_prev,
+                    &bps_prev,
+                    &bcut_vlm,
+                    &beta,
+                    self.h_depth,
+                )?
             } else {
                 let mut uext = vec![
                     vlm::Vec3 {
@@ -1678,23 +1582,15 @@ impl<'a> CoupledWorkspace<'a> {
                 // Always refresh external grid velocity u_r after the phi_r solve so
                 // hw_vlm_forces_f32 uses converged u_r rather than stale (it - 1) velocity.
                 let bphi_cur = rt.buffer_from_slice(&self.phi_warm).map_err(|e| e.to_string())?;
-                buext = self
-                    .solver
-                    .vlm_k
-                    .hw_vlm_interp_grid_vel_cut_f32(
-                        &bpts,
-                        &bphi_cur,
-                        &bps_r,
-                        1,
-                        &bcut_vlm,
-                        &beta,
-                        &self.g.bx,
-                        &self.g.by,
-                        &self.g.bsig,
-                        self.h_depth as f32,
-                        dims_vlm,
-                    )
-                    .map_err(|e| e.to_string())?;
+                buext = self.g.vlm_interp_grid_vel_cut_f32(
+                    &self.solver.vlm_k,
+                    &bpts,
+                    &bphi_cur,
+                    &bps_r,
+                    &bcut_vlm,
+                    &beta,
+                    self.h_depth,
+                )?;
                 bgam_final = Some(bgam);
             }
             let bgam = bgam_final.unwrap();
@@ -1849,54 +1745,23 @@ impl<'a> CoupledWorkspace<'a> {
         }
 
         // 6. Zakharov free-surface RHS (with exact VLM top-4 sub-surface injection when VLM enabled)
-        let bphi_for_fs = if self.has_vlm {
-            let mut ph_tmp = self.phi_warm.clone();
-            let nz = self.nz;
-            for ij in 0..self.nf {
-                let pv = vlm_fs_vec[ij].phi;
-                let wv = vlm_fs_vec[ij].vel.z;
-                let dcol = (self.h_depth as f32) + self.eta[ij];
-                let base = ij * nz;
-                for k in 1..=4.min(nz - 1) {
-                    let iz = nz - 1 - k;
-                    ph_tmp[base + iz] += pv + dcol * self.g.sig_f32[iz] * wv;
-                }
-            }
-            rt.buffer_from_slice(&ph_tmp).map_err(|e| e.to_string())?
-        } else {
-            rt.buffer_from_slice(&self.phi_warm).map_err(|e| e.to_string())?
-        };
-        let bfs_out = self
-            .solver
-            .rk4_k
-            .hw_fs_rhs_f32(
-                &bphi_for_fs,
-                &bcut_rk4,
-                &bwp_rk4,
-                &self.g.bnu,
-                &beta_t,
-                &bphi_t,
-                &self.g.bx,
-                &self.g.by,
-                &self.g.bsig,
-                &self.g.bsx_idx,
-                &self.g.bsx_d1,
-                &self.g.bsx_d4,
-                &self.g.bsy_idx,
-                &self.g.bsy_d1,
-                &self.g.bsy_d4,
-                self.g.wsig[0],
-                self.g.wsig[1],
-                self.g.wsig[2],
-                self.g.wsig[3],
-                self.g.wsig[4],
-                self.h_depth as f32,
-                self.grav as f32,
-                u_spd as f32,
-                self.upwind as f32,
-                dims_rk4,
-            )
-            .map_err(|e| e.to_string())?;
+        let bfs_out = self.g.eval_fs_rhs_f32(
+            rt,
+            &self.solver.rk4_k,
+            &self.phi_warm,
+            None,
+            &self.eta,
+            None,
+            if self.has_vlm { Some(&vlm_fs_vec) } else { None },
+            &bcut_rk4,
+            &bwp_rk4,
+            &beta_t,
+            &bphi_t,
+            self.h_depth,
+            self.grav,
+            u_spd,
+            self.upwind,
+        )?;
         let fs_vec = bfs_out.to_vec();
         let mut k_eta = vec![0.0f32; self.nf];
         let mut k_phi_s = vec![0.0f32; self.nf];
@@ -2194,17 +2059,7 @@ impl<'a> CoupledWorkspace<'a> {
                     dims_surf,
                 )
                 .map_err(|e| e.to_string())?;
-            let wet_vec = bwet.to_vec();
-            let mut nwet = 0usize;
-            let mut nok = 0usize;
-            for k in 0..self.surf.nt2 {
-                if wet_vec[k].area > 1.0e-14 {
-                    nwet += 1;
-                    if wls_vec[k].ok != 0 {
-                        nok += 1;
-                    }
-                }
-            }
+            let (nwet, nok) = self.surf.count_wet_ok(bwet, &wls_vec);
             self.last_n_wet = nwet;
             self.last_n_ok = nok;
             [
@@ -2257,23 +2112,18 @@ impl<'a> CoupledWorkspace<'a> {
                 &buext_vlm,
                 &self.bvlm_zero_gdot,
             ) {
-                let fv = self
-                    .solver
-                    .vlm_k
-                    .hw_vlm_forces_f32(
-                        bwp,
-                        bg,
-                        bgdot_zero,
-                        bwk,
-                        bue,
-                        vlm_v3(s.x_g),
-                        vlm_v3(u_body_arr),
-                        vlm_v3(s.omega),
-                        self.rho as f32,
-                        0,
-                        0.0,
-                    )
-                    .map_err(|e| e.to_string())?;
+                let fv = vlm_eval_forces_f32(
+                    &self.solver.vlm_k,
+                    bwp,
+                    bg,
+                    bgdot_zero,
+                    bwk,
+                    bue,
+                    s.x_g,
+                    u_body_arr,
+                    s.omega,
+                    self.rho,
+                )?;
                 self.last_foil_f = [
                     fv.force.x as f64,
                     fv.force.y as f64,

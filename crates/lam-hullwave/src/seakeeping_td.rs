@@ -13,6 +13,10 @@ use lam_rt::{Buffer, Runtime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::forward_common::{
+    euler_zyx_to_quat, pack_brick_meta_f32, pack_brick_meta_f64, pack_wsig5,
+    quat_to_euler_zyx_deg_unyawed,
+};
 use crate::grid::{
     TankGridSpec, pack_fs_cells_td_f32, pack_fs_cells_td_f64, pack_grid_cells_td_f32,
     pack_grid_cells_td_f64,
@@ -296,47 +300,16 @@ pub struct TdSeakeepingGradResult {
     pub d_coarse: Vec<f64>,
 }
 
-fn euler_zyx_to_quat(rpy: [f64; 3]) -> [f64; 4] {
-    let (sr, cr) = (0.5 * rpy[0]).sin_cos();
-    let (sp, cp) = (0.5 * rpy[1]).sin_cos();
-    let (sy, cy) = (0.5 * rpy[2]).sin_cos();
-    [
-        cr * cp * cy + sr * sp * sy,
-        sr * cp * cy - cr * sp * sy,
-        cr * sp * cy + sr * cp * sy,
-        cr * cp * sy - sr * sp * cy,
-    ]
-}
-
 fn quat_to_euler_zyx_deg(q: [f64; 4]) -> [f64; 3] {
-    let (qw, qx, qy, qz) = (q[0], q[1], q[2], q[3]);
-    let sinr_cosp = 2.0 * (qw * qx + qy * qz);
-    let cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy);
-    let sinp = (2.0 * (qw * qy - qz * qx)).clamp(-1.0, 1.0);
-    let siny_cosp = 2.0 * (qw * qz + qx * qy);
-    let cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz);
-    [
-        sinr_cosp.atan2(cosr_cosp).to_degrees(),
-        sinp.asin().to_degrees(),
-        siny_cosp.atan2(cosy_cosp).to_degrees(),
-    ]
+    quat_to_euler_zyx_deg_unyawed(q, false)
 }
 
 fn pack_wsig_f64(w: [f64; 5]) -> td::Tuple2 {
-    td::Tuple2::new(
-        w[0],
-        td::Tuple2_2::new(w[1], td::Tuple2_3::new(w[2], td::Tuple2_4::new(w[3], w[4]))),
-    )
+    pack_wsig5!(td, Tuple2, Tuple2_2, Tuple2_3, Tuple2_4, w)
 }
 
 fn pack_wsig_f32(w: [f32; 5]) -> td::Tuple2_7 {
-    td::Tuple2_7::new(
-        w[0],
-        td::Tuple2_8::new(
-            w[1],
-            td::Tuple2_9::new(w[2], td::Tuple2_10::new(w[3], w[4])),
-        ),
-    )
+    pack_wsig5!(td, Tuple2_7, Tuple2_8, Tuple2_9, Tuple2_10, w)
 }
 
 fn pack_dims3(nx: usize, ny: usize, nz: usize) -> td::Tuple2_5 {
@@ -344,74 +317,15 @@ fn pack_dims3(nx: usize, ny: usize, nz: usize) -> td::Tuple2_5 {
 }
 
 fn brick_dims_td(brick: &SdfBrickArtifact) -> td::SdfTwoLevelDims {
-    let m = &brick.meta;
-    td::SdfTwoLevelDims {
-        nx: m.dims[0] as i32,
-        ny: m.dims[1] as i32,
-        nz: m.dims[2] as i32,
-        blockSize: m.block_size as i32,
-        bdx: m.block_dims[0] as i32,
-        bdy: m.block_dims[1] as i32,
-        bdz: m.block_dims[2] as i32,
-        cnx: m.coarse.dims[0] as i32,
-        cny: m.coarse.dims[1] as i32,
-        cnz: m.coarse.dims[2] as i32,
-        symAxis: m.sym_axis,
-    }
+    pack_brick_meta_f64!(td, &brick.meta).0
 }
 
 fn brick_geom_td_f64(brick: &SdfBrickArtifact) -> td::SdfTwoLevelGeom_lay_F64 {
-    let m = &brick.meta;
-    td::SdfTwoLevelGeom_lay_F64 {
-        fineOrigin: td::Vec3_F64 {
-            x: m.origin[0],
-            y: m.origin[1],
-            z: m.origin[2],
-        },
-        fineSpacing: td::Vec3_F64 {
-            x: m.spacing[0],
-            y: m.spacing[1],
-            z: m.spacing[2],
-        },
-        coarseOrigin: td::Vec3_F64 {
-            x: m.coarse.origin[0],
-            y: m.coarse.origin[1],
-            z: m.coarse.origin[2],
-        },
-        coarseSpacing: td::Vec3_F64 {
-            x: m.coarse.spacing[0],
-            y: m.coarse.spacing[1],
-            z: m.coarse.spacing[2],
-        },
-        symValue: m.sym_value,
-    }
+    pack_brick_meta_f64!(td, &brick.meta).1
 }
 
 fn brick_geom_td_f32(brick: &SdfBrickArtifact) -> td::SdfTwoLevelGeom_lay_F32 {
-    let m = &brick.meta;
-    td::SdfTwoLevelGeom_lay_F32 {
-        fineOrigin: td::Vec3 {
-            x: m.origin[0] as f32,
-            y: m.origin[1] as f32,
-            z: m.origin[2] as f32,
-        },
-        fineSpacing: td::Vec3 {
-            x: m.spacing[0] as f32,
-            y: m.spacing[1] as f32,
-            z: m.spacing[2] as f32,
-        },
-        coarseOrigin: td::Vec3 {
-            x: m.coarse.origin[0] as f32,
-            y: m.coarse.origin[1] as f32,
-            z: m.coarse.origin[2] as f32,
-        },
-        coarseSpacing: td::Vec3 {
-            x: m.coarse.spacing[0] as f32,
-            y: m.coarse.spacing[1] as f32,
-            z: m.coarse.spacing[2] as f32,
-        },
-        symValue: m.sym_value as f32,
-    }
+    pack_brick_meta_f32!(td, &brick.meta).1
 }
 
 fn resolve_inertia(brick: &SdfBrickArtifact, mass: f64, ib: [f64; 3]) -> [f64; 3] {
