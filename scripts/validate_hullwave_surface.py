@@ -32,8 +32,8 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from hullwave_metal_common import HW_METAL_PREAMBLE_M, build_hw_metal_dylib
 from lam_cli import find_lam_bin
-from lam_sim import _clang_cmd
 from validate_hullwave_m1 import (
     bake_sphere_brick,
     bake_wigley_brick,
@@ -58,96 +58,44 @@ from validate_hullwave_steady import (
 )
 
 
-DRIVER_SURFACE_M = r"""
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#import <QuartzCore/QuartzCore.h>
-#include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-extern int k_asm_init(void*);
-extern int k_asm_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_mg_init(void*);
-extern int k_mg_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_sol_init(void*);
-extern int k_sol_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_wp_init(void*);
-extern int k_wp_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_rhs_init(void*);
-extern int k_rhs_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_fs_init(void*);
-extern int k_fs_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_frc_init(void*);
-extern int k_frc_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_sres_init(void*);
-extern int k_sres_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_kelv_init(void*);
-extern int k_kelv_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_wpf_init(void*);
-extern int k_wpf_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_mrhs_init(void*);
-extern int k_mrhs_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_wrhs_init(void*);
-extern int k_wrhs_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_itgt_init(void*);
-extern int k_itgt_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_iwrhs_init(void*);
-extern int k_iwrhs_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_p0rhs_init(void*);
-extern int k_p0rhs_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_mw_init(void*);
-extern int k_mw_run(void*, void*, const int32_t*, void**, const double*, double*);
-
-extern int k_clip_init(void*);
-extern int k_clip_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_hyd_init(void*);
-extern int k_hyd_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_sq_init(void*);
-extern int k_sq_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_cq_init(void*);
-extern int k_cq_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_wls_init(void*);
-extern int k_wls_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_sfrc_init(void*);
-extern int k_sfrc_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_sp0q_init(void*);
-extern int k_sp0q_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_sfrcw_init(void*);
-extern int k_sfrcw_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_smw_init(void*);
-extern int k_smw_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_smq_init(void*);
-extern int k_smq_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_smww_init(void*);
-extern int k_smww_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_wp0_init(void*);
-extern int k_wp0_run(void*, void*, const int32_t*, void**, const double*, double*);
-
-extern int k_vlm_xf_init(void*);
-extern int k_vlm_xf_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_vlm_gam_init(void*);
-extern int k_vlm_gam_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_vlm_am_init(void*);
-extern int k_vlm_am_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_vlm_frc_init(void*);
-extern int k_vlm_frc_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_vlm_efs_init(void*);
-extern int k_vlm_efs_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_vlm_ep_init(void*);
-extern int k_vlm_ep_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_vlm_crhs_init(void*);
-extern int k_vlm_crhs_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_vlm_igv_init(void*);
-extern int k_vlm_igv_run(void*, void*, const int32_t*, void**, const double*, double*);
-extern int k_vlm_wk_init(void*);
-extern int k_vlm_wk_run(void*, void*, const int32_t*, void**, const double*, double*);
-
-static id<MTLDevice> g_dev = nil;
-static id<MTLCommandQueue> g_queue = nil;
-static int g_inited = 0;
+DRIVER_SURFACE_M = "#define HW_CUSTOM_UNPACK_CUTCELL 1\n" + HW_METAL_PREAMBLE_M + r"""
+HW_DECL_KERNEL(k_asm);
+HW_DECL_KERNEL(k_mg);
+HW_DECL_KERNEL(k_sol);
+HW_DECL_KERNEL(k_wp);
+HW_DECL_KERNEL(k_rhs);
+HW_DECL_KERNEL(k_fs);
+HW_DECL_KERNEL(k_frc);
+HW_DECL_KERNEL(k_sres);
+HW_DECL_KERNEL(k_kelv);
+HW_DECL_KERNEL(k_wpf);
+HW_DECL_KERNEL(k_mrhs);
+HW_DECL_KERNEL(k_wrhs);
+HW_DECL_KERNEL(k_itgt);
+HW_DECL_KERNEL(k_iwrhs);
+HW_DECL_KERNEL(k_p0rhs);
+HW_DECL_KERNEL(k_mw);
+HW_DECL_KERNEL(k_clip);
+HW_DECL_KERNEL(k_hyd);
+HW_DECL_KERNEL(k_sq);
+HW_DECL_KERNEL(k_cq);
+HW_DECL_KERNEL(k_wls);
+HW_DECL_KERNEL(k_sfrc);
+HW_DECL_KERNEL(k_sp0q);
+HW_DECL_KERNEL(k_sfrcw);
+HW_DECL_KERNEL(k_smw);
+HW_DECL_KERNEL(k_smq);
+HW_DECL_KERNEL(k_smww);
+HW_DECL_KERNEL(k_wp0);
+HW_DECL_KERNEL(k_vlm_xf);
+HW_DECL_KERNEL(k_vlm_gam);
+HW_DECL_KERNEL(k_vlm_am);
+HW_DECL_KERNEL(k_vlm_frc);
+HW_DECL_KERNEL(k_vlm_efs);
+HW_DECL_KERNEL(k_vlm_ep);
+HW_DECL_KERNEL(k_vlm_crhs);
+HW_DECL_KERNEL(k_vlm_igv);
+HW_DECL_KERNEL(k_vlm_wk);
 
 int hw_surf_init(void) {
     if (g_inited) return 0;
@@ -200,10 +148,6 @@ int hw_surf_init(void) {
     }
 }
 
-static id<MTLBuffer> mk_buf(size_t nbytes) {
-    return [g_dev newBufferWithLength:(nbytes > 0 ? nbytes : 4u) options:MTLResourceStorageModeShared];
-}
-
 static id<MTLBuffer> mk_buf_copy(const void* data, size_t nbytes) {
     id<MTLBuffer> b = mk_buf(nbytes);
     if (data && nbytes > 0) memcpy([b contents], data, nbytes);
@@ -224,15 +168,6 @@ static void unpack_cutcell_for_solve(const float* cd, float* op, float* mg0, int
         m[6] = (act > 0.5f && d > 1e-14f) ? d : 1.0f;
         m[7] = (act > 0.5f && d > 1e-14f) ? (1.0f / d) : 0.0f;
         m[8] = act;
-    }
-}
-
-static void extract_wp_fields(const void* wp_ptr, float* eta_out, float* phiS_out, int32_t NF) {
-    const uint8_t* p = (const uint8_t*)wp_ptr;
-    for (int32_t i = 0; i < NF; i++) {
-        const float* fp = (const float*)(p + (size_t)i * 20u);
-        eta_out[i]  = fp[0];
-        phiS_out[i] = fp[1];
     }
 }
 
@@ -832,94 +767,95 @@ static int ss_run_pcg(HwSurfSteadyCtx* c, const double xG[3], double U, id<MTLBu
     return 0;
 }
 
-static int ss_wls_eval_split(
-    HwSurfSteadyCtx* c, int32_t nq, id<MTLBuffer> bq, id<MTLBuffer> bwls_out,
-    const double xG[3], const double q[4]
-) {
-    void* dp = (__bridge void*)g_dev;
-    void* qp = (__bridge void*)g_queue;
-    int rc = 0;
-    int32_t n_act = 0;
-    if (c->has_vlm && nq > 0) {
-        if (nq > c->vlm_qcap) {
-            c->vlm_qcap = nq;
-            c->bvlm_qpts = mk_buf((size_t)nq * 3u * 4u);
-            c->bvlm_qfld = mk_buf((size_t)nq * 10u * 4u);
-            free(c->vlm_qmap);
-            c->vlm_qmap = (int32_t*)malloc((size_t)nq * sizeof(int32_t));
-        }
-        float* q_p = (float*)[bq contents];
-        float* pt_p = (float*)[c->bvlm_qpts contents];
-        for (int32_t k = 0; k < nq; k++) {
-            if (q_p[k * 8 + 7] > 0.5f) {
-                pt_p[n_act * 3 + 0] = q_p[k * 8 + 0];
-                pt_p[n_act * 3 + 1] = q_p[k * 8 + 1];
-                pt_p[n_act * 3 + 2] = q_p[k * 8 + 2];
-                c->vlm_qmap[n_act] = k;
-                n_act++;
-            }
-        }
-        if (n_act > 0) {
-            int32_t d_ep[3] = { c->NB, c->NW, n_act };
-            void* b_ep[5] = {
-                (__bridge void*)c->bvlm_wpanels, (__bridge void*)c->bvlm_gamma,
-                (__bridge void*)c->bvlm_wake, (__bridge void*)c->bvlm_qpts,
-                (__bridge void*)c->bvlm_qfld
-            };
-            if ((rc = k_vlm_ep_run(dp, qp, d_ep, b_ep, NULL, NULL))) return rc;
-            const float* fld = (const float*)[c->bvlm_qfld contents];
-            for (int32_t m = 0; m < n_act; m++) {
-                int32_t k = c->vlm_qmap[m];
-                float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5];
-                float uvn = fld[m * 10 + 1] * nx + fld[m * 10 + 2] * ny + fld[m * 10 + 3] * nz;
-                q_p[k * 8 + 6] -= uvn;
-            }
-        }
-    }
-
-    int32_t d_wls[8] = { nq, nq * 15, nq * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-    double sc_wls[16] = {
-        c->h, c->radiusFactor,
-        xG[0], xG[1], xG[2],
-        c->pivot[0], c->pivot[1], c->pivot[2],
-        q[0], q[1], q[2], q[3],
-        c->wls_demi_off,
-        (double)c->Nx, (double)c->Ny, (double)c->Nz
-    };
-    void* b_wls[11] = {
-        (__bridge void*)bq, (__bridge void*)c->bphi, (__bridge void*)c->bcut,
-        (__bridge void*)c->beta, (__bridge void*)(c->has_vlm ? c->bphiS_r : c->bphiS), (__bridge void*)c->bx,
-        (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bshape_r,
-        (__bridge void*)c->bshape_a, (__bridge void*)bwls_out
-    };
-    if ((rc = k_wls_run(dp, qp, d_wls, b_wls, sc_wls, NULL))) return rc;
-
-    if (c->has_vlm && n_act > 0) {
-        const float* fld = (const float*)[c->bvlm_qfld contents];
-        const float* q_p = (const float*)[bq contents];
-        float* wl = (float*)[bwls_out contents];
-        for (int32_t m = 0; m < n_act; m++) {
-            int32_t k = c->vlm_qmap[m];
-            float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5];
-            float hxx = fld[m * 10 + 4], hyy = fld[m * 10 + 5], hzz = fld[m * 10 + 6];
-            float hxy = fld[m * 10 + 7], hxz = fld[m * 10 + 8], hyz = fld[m * 10 + 9];
-            wl[k * 14 + 0] += fld[m * 10 + 0];
-            wl[k * 14 + 1] += fld[m * 10 + 1];
-            wl[k * 14 + 2] += fld[m * 10 + 2];
-            wl[k * 14 + 3] += fld[m * 10 + 3];
-            wl[k * 14 + 4] += hxx * nx + hxy * ny + hxz * nz;
-            wl[k * 14 + 5] += hxy * nx + hyy * ny + hyz * nz;
-            wl[k * 14 + 6] += hxz * nx + hyz * ny + hzz * nz;
-            wl[k * 14 + 7] += hxx;
-            wl[k * 14 + 8] += hyy;
-            wl[k * 14 + 9] += hzz;
-            wl[k * 14 + 10] += hxy;
-            wl[k * 14 + 11] += hxz;
-            wl[k * 14 + 12] += hyz;
-        }
-    }
-    return 0;
+#define DEFINE_WLS_EVAL_SPLIT(FN_NAME, CTX_TYPE) \
+static int FN_NAME( \
+    CTX_TYPE* c, int32_t nq, id<MTLBuffer> bq, id<MTLBuffer> bwls_out, \
+    const double xG[3], const double q[4] \
+) { \
+    void* dp = (__bridge void*)g_dev; \
+    void* qp = (__bridge void*)g_queue; \
+    int rc = 0; \
+    int32_t n_act = 0; \
+    if (c->has_vlm && nq > 0) { \
+        if (nq > c->vlm_qcap) { \
+            c->vlm_qcap = nq; \
+            c->bvlm_qpts = mk_buf((size_t)nq * 3u * 4u); \
+            c->bvlm_qfld = mk_buf((size_t)nq * 10u * 4u); \
+            free(c->vlm_qmap); \
+            c->vlm_qmap = (int32_t*)malloc((size_t)nq * sizeof(int32_t)); \
+        } \
+        float* q_p = (float*)[bq contents]; \
+        float* pt_p = (float*)[c->bvlm_qpts contents]; \
+        for (int32_t k = 0; k < nq; k++) { \
+            if (q_p[k * 8 + 7] > 0.5f) { \
+                pt_p[n_act * 3 + 0] = q_p[k * 8 + 0]; \
+                pt_p[n_act * 3 + 1] = q_p[k * 8 + 1]; \
+                pt_p[n_act * 3 + 2] = q_p[k * 8 + 2]; \
+                c->vlm_qmap[n_act] = k; \
+                n_act++; \
+            } \
+        } \
+        if (n_act > 0) { \
+            int32_t d_ep[3] = { c->NB, c->NW, n_act }; \
+            void* b_ep[5] = { \
+                (__bridge void*)c->bvlm_wpanels, (__bridge void*)c->bvlm_gamma, \
+                (__bridge void*)c->bvlm_wake, (__bridge void*)c->bvlm_qpts, \
+                (__bridge void*)c->bvlm_qfld \
+            }; \
+            if ((rc = k_vlm_ep_run(dp, qp, d_ep, b_ep, NULL, NULL))) return rc; \
+            const float* fld = (const float*)[c->bvlm_qfld contents]; \
+            for (int32_t m = 0; m < n_act; m++) { \
+                int32_t k = c->vlm_qmap[m]; \
+                float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5]; \
+                float uvn = fld[m * 10 + 1] * nx + fld[m * 10 + 2] * ny + fld[m * 10 + 3] * nz; \
+                q_p[k * 8 + 6] -= uvn; \
+            } \
+        } \
+    } \
+    int32_t d_wls[8] = { nq, nq * 15, nq * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF }; \
+    double sc_wls[16] = { \
+        c->h, c->radiusFactor, \
+        xG[0], xG[1], xG[2], \
+        c->pivot[0], c->pivot[1], c->pivot[2], \
+        q[0], q[1], q[2], q[3], \
+        c->wls_demi_off, \
+        (double)c->Nx, (double)c->Ny, (double)c->Nz \
+    }; \
+    void* b_wls[11] = { \
+        (__bridge void*)bq, (__bridge void*)c->bphi, (__bridge void*)c->bcut, \
+        (__bridge void*)c->beta, (__bridge void*)(c->has_vlm ? c->bphiS_r : c->bphiS), (__bridge void*)c->bx, \
+        (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bshape_r, \
+        (__bridge void*)c->bshape_a, (__bridge void*)bwls_out \
+    }; \
+    if ((rc = k_wls_run(dp, qp, d_wls, b_wls, sc_wls, NULL))) return rc; \
+    if (c->has_vlm && n_act > 0) { \
+        const float* fld = (const float*)[c->bvlm_qfld contents]; \
+        const float* q_p = (const float*)[bq contents]; \
+        float* wl = (float*)[bwls_out contents]; \
+        for (int32_t m = 0; m < n_act; m++) { \
+            int32_t k = c->vlm_qmap[m]; \
+            float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5]; \
+            float hxx = fld[m * 10 + 4], hyy = fld[m * 10 + 5], hzz = fld[m * 10 + 6]; \
+            float hxy = fld[m * 10 + 7], hxz = fld[m * 10 + 8], hyz = fld[m * 10 + 9]; \
+            wl[k * 14 + 0] += fld[m * 10 + 0]; \
+            wl[k * 14 + 1] += fld[m * 10 + 1]; \
+            wl[k * 14 + 2] += fld[m * 10 + 2]; \
+            wl[k * 14 + 3] += fld[m * 10 + 3]; \
+            wl[k * 14 + 4] += hxx * nx + hxy * ny + hxz * nz; \
+            wl[k * 14 + 5] += hxy * nx + hyy * ny + hyz * nz; \
+            wl[k * 14 + 6] += hxz * nx + hyz * ny + hzz * nz; \
+            wl[k * 14 + 7] += hxx; \
+            wl[k * 14 + 8] += hyy; \
+            wl[k * 14 + 9] += hzz; \
+            wl[k * 14 + 10] += hxy; \
+            wl[k * 14 + 11] += hxz; \
+            wl[k * 14 + 12] += hyz; \
+        } \
+    } \
+    return 0; \
 }
+
+DEFINE_WLS_EVAL_SPLIT(ss_wls_eval_split, HwSurfSteadyCtx)
 
 int hw_ss_eval_and_precond(
     void* ptr,
@@ -2183,98 +2119,7 @@ void hw_sc_set_state(void* ptr, const float* eta, const float* phiS, const doubl
 }
 
 // Dynamically consistent potential-split WLS evaluation (`phi_total = phi_r + phi_v`):
-// When `c->has_vlm`, evaluates `hw_vlm_eval_points_grad_f32` at all active query points, subtracts
-// `u_v . n` from each query's Neumann BC `gn` before fitting `phi_r` with `k_wls_run`, and adds
-// `(phi_v, u_v, H_v, H_v * n)` back into `(phiVal, gradPhi, hessDiag, hessOff, hessN)` so hull
-// Bernoulli pressure & `psi_0` m-terms see the full foil-induced velocity and gradient field.
-static int sc_wls_eval_split(
-    HwSurfCoupledCtx* c, int32_t nq, id<MTLBuffer> bq, id<MTLBuffer> bwls_out,
-    const double xG[3], const double q[4]
-) {
-    void* dp = (__bridge void*)g_dev;
-    void* qp = (__bridge void*)g_queue;
-    int rc = 0;
-    int32_t n_act = 0;
-    if (c->has_vlm && nq > 0) {
-        if (nq > c->vlm_qcap) {
-            c->vlm_qcap = nq;
-            c->bvlm_qpts = mk_buf((size_t)nq * 3u * 4u);
-            c->bvlm_qfld = mk_buf((size_t)nq * 10u * 4u);
-            free(c->vlm_qmap);
-            c->vlm_qmap = (int32_t*)malloc((size_t)nq * sizeof(int32_t));
-        }
-        float* q_p = (float*)[bq contents];
-        float* pt_p = (float*)[c->bvlm_qpts contents];
-        for (int32_t k = 0; k < nq; k++) {
-            if (q_p[k * 8 + 7] > 0.5f) {
-                pt_p[n_act * 3 + 0] = q_p[k * 8 + 0];
-                pt_p[n_act * 3 + 1] = q_p[k * 8 + 1];
-                pt_p[n_act * 3 + 2] = q_p[k * 8 + 2];
-                c->vlm_qmap[n_act] = k;
-                n_act++;
-            }
-        }
-        if (n_act > 0) {
-            int32_t d_ep[3] = { c->NB, c->NW, n_act };
-            void* b_ep[5] = {
-                (__bridge void*)c->bvlm_wpanels, (__bridge void*)c->bvlm_gamma,
-                (__bridge void*)c->bvlm_wake, (__bridge void*)c->bvlm_qpts,
-                (__bridge void*)c->bvlm_qfld
-            };
-            if ((rc = k_vlm_ep_run(dp, qp, d_ep, b_ep, NULL, NULL))) return rc;
-            const float* fld = (const float*)[c->bvlm_qfld contents];
-            for (int32_t m = 0; m < n_act; m++) {
-                int32_t k = c->vlm_qmap[m];
-                float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5];
-                float uvn = fld[m * 10 + 1] * nx + fld[m * 10 + 2] * ny + fld[m * 10 + 3] * nz;
-                q_p[k * 8 + 6] -= uvn;
-            }
-        }
-    }
-
-    int32_t d_wls[8] = { nq, nq * 15, nq * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-    double sc_wls[16] = {
-        c->h, c->radiusFactor,
-        xG[0], xG[1], xG[2],
-        c->pivot[0], c->pivot[1], c->pivot[2],
-        q[0], q[1], q[2], q[3],
-        c->wls_demi_off,
-        (double)c->Nx, (double)c->Ny, (double)c->Nz
-    };
-    void* b_wls[11] = {
-        (__bridge void*)bq, (__bridge void*)c->bphi, (__bridge void*)c->bcut,
-        (__bridge void*)c->beta, (__bridge void*)(c->has_vlm ? c->bphiS_r : c->bphiS), (__bridge void*)c->bx,
-        (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bshape_r,
-        (__bridge void*)c->bshape_a, (__bridge void*)bwls_out
-    };
-    if ((rc = k_wls_run(dp, qp, d_wls, b_wls, sc_wls, NULL))) return rc;
-
-    if (c->has_vlm && n_act > 0) {
-        const float* fld = (const float*)[c->bvlm_qfld contents];
-        const float* q_p = (const float*)[bq contents];
-        float* wl = (float*)[bwls_out contents];
-        for (int32_t m = 0; m < n_act; m++) {
-            int32_t k = c->vlm_qmap[m];
-            float nx = q_p[k * 8 + 3], ny = q_p[k * 8 + 4], nz = q_p[k * 8 + 5];
-            float hxx = fld[m * 10 + 4], hyy = fld[m * 10 + 5], hzz = fld[m * 10 + 6];
-            float hxy = fld[m * 10 + 7], hxz = fld[m * 10 + 8], hyz = fld[m * 10 + 9];
-            wl[k * 14 + 0] += fld[m * 10 + 0];
-            wl[k * 14 + 1] += fld[m * 10 + 1];
-            wl[k * 14 + 2] += fld[m * 10 + 2];
-            wl[k * 14 + 3] += fld[m * 10 + 3];
-            wl[k * 14 + 4] += hxx * nx + hxy * ny + hxz * nz;
-            wl[k * 14 + 5] += hxy * nx + hyy * ny + hyz * nz;
-            wl[k * 14 + 6] += hxz * nx + hyz * ny + hzz * nz;
-            wl[k * 14 + 7] += hxx;
-            wl[k * 14 + 8] += hyy;
-            wl[k * 14 + 9] += hzz;
-            wl[k * 14 + 10] += hxy;
-            wl[k * 14 + 11] += hxz;
-            wl[k * 14 + 12] += hyz;
-        }
-    }
-    return 0;
-}
+DEFINE_WLS_EVAL_SPLIT(sc_wls_eval_split, HwSurfCoupledCtx)
 
 void hw_sc_superpose_wave(void* ptr, double t, double s_frame) {
     HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
@@ -3182,101 +3027,58 @@ void hw_sc_get_diag(void* ptr, double* A36, double* F0_6, double* accel6, int32_
 
 
 def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
-    os.makedirs(build_dir, exist_ok=True)
-    dylib_path = os.path.join(build_dir, "libhw_surface_metal.dylib")
-    src_files = [
-        os.path.join(ROOT, "lam_hullwave", "hullwave_common.lay"),
-        os.path.join(ROOT, "lam_hullwave", "hullwave.lay"),
-        os.path.join(ROOT, "lam_hullwave", "hullwave_rk4.lay"),
-        os.path.join(ROOT, "lam_hullwave", "hullwave_coupled.lay"),
-        os.path.join(ROOT, "lam_hullwave", "hullwave_steady.lay"),
-        os.path.join(ROOT, "lam_hullwave", "hullwave_surface.lay"),
-        os.path.join(ROOT, "lam_hullwave", "hullwave_vlm.lay"),
-        os.path.abspath(__file__),
+    common_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_common.lay")
+    m1_lay = os.path.join(ROOT, "lam_hullwave", "hullwave.lay")
+    m2_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_rk4.lay")
+    m3_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_coupled.lay")
+    m4_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_steady.lay")
+    m6_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_surface.lay")
+    m7_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_vlm.lay")
+    specs = [
+        (m1_lay, "hw1_cutcell_assemble_f32", "k_asm"),
+        (m1_lay, "hw_mg_coarsen_f32", "k_mg"),
+        (m1_lay, "hw1_cutcell_solve_f32", "k_sol"),
+        (m2_lay, "hw_fs_waterplane_fill_f32", "k_wp"),
+        (m2_lay, "hw1_cutcell_rhs_f32", "k_rhs"),
+        (m2_lay, "hw_fs_rhs_f32", "k_fs"),
+        (m2_lay, "hw1_cutcell_forces_f32", "k_frc"),
+        (m4_lay, "hw_steady_residual_f32", "k_sres"),
+        (m4_lay, "hw_kelvin_precond_apply_f32", "k_kelv"),
+        (m4_lay, "hw_wp_fill_from_mask_f32", "k_wpf"),
+        (m3_lay, "hw1_cutcell_modal_rhs_f32", "k_mrhs"),
+        (m3_lay, "hw1_cutcell_wave_rhs_f32", "k_wrhs"),
+        (m3_lay, "hw_irreg_wave_target_f32", "k_itgt"),
+        (m3_lay, "hw1_cutcell_irreg_wave_rhs_f32", "k_iwrhs"),
+        (m3_lay, "hw1_cutcell_psi0_rhs_f32", "k_p0rhs"),
+        (m3_lay, "hw1_cutcell_modal_wrench_f32", "k_mw"),
+        (m6_lay, "hw_surf_clip_f32", "k_clip"),
+        (m6_lay, "hw_surf_hydrostatics_f32", "k_hyd"),
+        (m6_lay, "hw_surf_wls_queries_f32", "k_sq"),
+        (m6_lay, "hw_cutcell_wls_queries_f32", "k_cq"),
+        (m6_lay, "hw_wls_eval_f32", "k_wls"),
+        (m6_lay, "hw_surf_forces_f32", "k_sfrc"),
+        (m6_lay, "hw_surf_psi0_wls_queries_f32", "k_sp0q"),
+        (m6_lay, "hw_surf_forces_wls_psi0_f32", "k_sfrcw"),
+        (m6_lay, "hw_surf_modal_wrench_f32", "k_smw"),
+        (m6_lay, "hw_surf_modal_wls_queries_f32", "k_smq"),
+        (m6_lay, "hw_surf_modal_wrench_wls_f32", "k_smww"),
+        (m6_lay, "hw_wls_psi0_rhs_f32", "k_wp0"),
+        (m7_lay, "hw_vlm_transform_f32", "k_vlm_xf"),
+        (m7_lay, "hw_vlm_solve_gamma_f32", "k_vlm_gam"),
+        (m7_lay, "hw_vlm_modal_added_mass_f32", "k_vlm_am"),
+        (m7_lay, "hw_vlm_forces_f32", "k_vlm_frc"),
+        (m7_lay, "hw_vlm_eval_fs_f32", "k_vlm_efs"),
+        (m7_lay, "hw_vlm_eval_points_grad_f32", "k_vlm_ep"),
+        (m7_lay, "hw_vlm_cutcell_rhs_f32", "k_vlm_crhs"),
+        (m7_lay, "hw_vlm_interp_grid_vel_cut_f32", "k_vlm_igv"),
+        (m7_lay, "hw_vlm_wake_step_f32", "k_vlm_wk"),
     ]
-    drv_m = os.path.join(build_dir, "driver_surface.m")
-    drv_changed = True
-    if os.path.exists(drv_m):
-        with open(drv_m, "r", encoding="utf-8") as f_old:
-            drv_changed = f_old.read() != DRIVER_SURFACE_M
-    newest_src = max(os.path.getmtime(p) for p in src_files)
-    if drv_changed or not os.path.exists(dylib_path) or os.path.getmtime(dylib_path) < newest_src:
-        t0 = time.perf_counter()
-        m1_lay = os.path.join(ROOT, "lam_hullwave", "hullwave.lay")
-        m2_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_rk4.lay")
-        m3_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_coupled.lay")
-        m4_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_steady.lay")
-        m6_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_surface.lay")
-        m7_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_vlm.lay")
-        specs = [
-            (m1_lay, "hw1_cutcell_assemble_f32", "k_asm"),
-            (m1_lay, "hw_mg_coarsen_f32", "k_mg"),
-            (m1_lay, "hw1_cutcell_solve_f32", "k_sol"),
-            (m2_lay, "hw_fs_waterplane_fill_f32", "k_wp"),
-            (m2_lay, "hw1_cutcell_rhs_f32", "k_rhs"),
-            (m2_lay, "hw_fs_rhs_f32", "k_fs"),
-            (m2_lay, "hw1_cutcell_forces_f32", "k_frc"),
-            (m4_lay, "hw_steady_residual_f32", "k_sres"),
-            (m4_lay, "hw_kelvin_precond_apply_f32", "k_kelv"),
-            (m4_lay, "hw_wp_fill_from_mask_f32", "k_wpf"),
-            (m3_lay, "hw1_cutcell_modal_rhs_f32", "k_mrhs"),
-            (m3_lay, "hw1_cutcell_wave_rhs_f32", "k_wrhs"),
-            (m3_lay, "hw_irreg_wave_target_f32", "k_itgt"),
-            (m3_lay, "hw1_cutcell_irreg_wave_rhs_f32", "k_iwrhs"),
-            (m3_lay, "hw1_cutcell_psi0_rhs_f32", "k_p0rhs"),
-            (m3_lay, "hw1_cutcell_modal_wrench_f32", "k_mw"),
-            (m6_lay, "hw_surf_clip_f32", "k_clip"),
-            (m6_lay, "hw_surf_hydrostatics_f32", "k_hyd"),
-            (m6_lay, "hw_surf_wls_queries_f32", "k_sq"),
-            (m6_lay, "hw_cutcell_wls_queries_f32", "k_cq"),
-            (m6_lay, "hw_wls_eval_f32", "k_wls"),
-            (m6_lay, "hw_surf_forces_f32", "k_sfrc"),
-            (m6_lay, "hw_surf_psi0_wls_queries_f32", "k_sp0q"),
-            (m6_lay, "hw_surf_forces_wls_psi0_f32", "k_sfrcw"),
-            (m6_lay, "hw_surf_modal_wrench_f32", "k_smw"),
-            (m6_lay, "hw_surf_modal_wls_queries_f32", "k_smq"),
-            (m6_lay, "hw_surf_modal_wrench_wls_f32", "k_smww"),
-            (m6_lay, "hw_wls_psi0_rhs_f32", "k_wp0"),
-            (m7_lay, "hw_vlm_transform_f32", "k_vlm_xf"),
-            (m7_lay, "hw_vlm_solve_gamma_f32", "k_vlm_gam"),
-            (m7_lay, "hw_vlm_modal_added_mass_f32", "k_vlm_am"),
-            (m7_lay, "hw_vlm_forces_f32", "k_vlm_frc"),
-            (m7_lay, "hw_vlm_eval_fs_f32", "k_vlm_efs"),
-            (m7_lay, "hw_vlm_eval_points_grad_f32", "k_vlm_ep"),
-            (m7_lay, "hw_vlm_cutcell_rhs_f32", "k_vlm_crhs"),
-            (m7_lay, "hw_vlm_interp_grid_vel_cut_f32", "k_vlm_igv"),
-            (m7_lay, "hw_vlm_wake_step_f32", "k_vlm_wk"),
-        ]
-        objs = []
-        for lay_p, entry, tag in specs:
-            kdir = os.path.join(build_dir, tag)
-            os.makedirs(kdir, exist_ok=True)
-            o_path = os.path.join(kdir, f"{tag}.o")
-            if not os.path.exists(o_path) or os.path.getmtime(o_path) < os.path.getmtime(lay_p):
-                subprocess.run([lam_bin, "compile", "-corpus", lay_p, "-entry", entry, "-out", kdir],
-                               check=True, stdout=subprocess.DEVNULL)
-                m_path = _make_kernel_unit_m(kdir, entry, tag)
-                subprocess.run(
-                    _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", "-fPIC", "-c", m_path, "-o", o_path],
-                    check=True,
-                )
-            objs.append(o_path)
-
-        drv_m = os.path.join(build_dir, "driver_surface.m")
-        with open(drv_m, "w", encoding="utf-8") as f:
-            f.write(DRIVER_SURFACE_M)
-        drv_o = os.path.join(build_dir, "driver_surface.o")
-        subprocess.run(
-            _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", "-fPIC", "-c", drv_m, "-o", drv_o],
-            check=True,
-        )
-        objs.append(drv_o)
-        subprocess.run(
-            _clang_cmd() + ["-dynamiclib", "-O3", "-fobjc-arc", *objs, "-o", dylib_path,
-                            "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm"],
-            check=True,
-        )
-        print(f"Built unified Metal Surface+WLS library in {time.perf_counter() - t0:.2f}s -> {dylib_path}")
+    dylib_path = build_hw_metal_dylib(
+        lam_bin, build_dir, "libhw_surface_metal.dylib", "driver_surface.m", DRIVER_SURFACE_M, specs,
+        [common_lay, m1_lay, m2_lay, m3_lay, m4_lay, m6_lay, m7_lay, os.path.abspath(__file__)],
+        "unified Metal Surface+WLS library", _make_kernel_unit_m,
+        check_driver_diff=True,
+    )
 
     lib = ctypes.CDLL(dylib_path)
     c_f32p = ctypes.POINTER(ctypes.c_float)
