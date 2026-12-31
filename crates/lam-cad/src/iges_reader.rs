@@ -24,8 +24,6 @@ struct Entry {
     level: i64,
     matrix: i64,
     blank: i32,
-    #[allow(dead_code)]
-    subordinate: i32,
     use_flag: i32,
     form: i64,
     label: String,
@@ -131,7 +129,6 @@ impl<'a> IgesReader<'a> {
                 level: field(self.bytes, a, 4).parse::<i64>().unwrap_or(0),
                 matrix: field(self.bytes, a, 6).parse::<i64>().unwrap_or(0),
                 blank: 0,
-                subordinate: 0,
                 use_flag: 0,
                 form: field(self.bytes, b, 4).parse::<i64>().unwrap_or(0),
                 label: field(self.bytes, b, 7),
@@ -144,7 +141,6 @@ impl<'a> IgesReader<'a> {
                     digits[pad + idx] = (ch - b'0') as i32;
                 }
                 e.blank = digits[0] * 10 + digits[1];
-                e.subordinate = digits[2] * 10 + digits[3];
                 e.use_flag = digits[4] * 10 + digits[5];
             }
             let seq = (k + 1) as i64; // directory sequence number of the entry's first line
@@ -277,34 +273,35 @@ impl<'a> IgesReader<'a> {
         x as i64
     }
 
+    #[inline]
+    fn strided_count(p: &[f64], count_idx: usize, start: usize, stride: usize) -> Option<usize> {
+        let n = Self::to_int(*p.get(count_idx)?);
+        if n < 0 || (p.len() as i64) < (start as i64) + (stride as i64) * n {
+            return None;
+        }
+        Some(n as usize)
+    }
+
     fn parse_number(t: &[u8]) -> Option<f64> {
         let mut stack = [0u8; 64];
         let mut heap = Vec::new();
+        let filtered = t
+            .iter()
+            .copied()
+            .filter(|&c| c != b' ')
+            .map(|c| if c == b'D' || c == b'd' { b'E' } else { c });
         let slice: &[u8] = if t.len() <= stack.len() {
             let mut n = 0usize;
-            for &c in t {
-                if c != b' ' {
-                    stack[n] = if c == b'D' || c == b'd' { b'E' } else { c };
-                    n += 1;
-                }
+            for b in filtered {
+                stack[n] = b;
+                n += 1;
             }
             &stack[..n]
         } else {
-            heap.reserve(t.len());
-            for &c in t {
-                if c != b' ' {
-                    heap.push(if c == b'D' || c == b'd' { b'E' } else { c });
-                }
-            }
+            heap.extend(filtered);
             &heap
         };
-        if slice.is_empty() {
-            return None;
-        }
         let s = std::str::from_utf8(slice).ok()?.trim_ascii();
-        if s.is_empty() {
-            return None;
-        }
         let v: f64 = s.parse().ok()?;
         v.is_finite().then_some(v)
     }
@@ -441,13 +438,9 @@ impl<'a> IgesReader<'a> {
                 Ok(vec![whole(Analytic::circle(f, r, a0, a1)?)])
             }
             102 => {
-                let Some(n) = p.first().map(|&v| Self::to_int(v)) else {
+                let Some(n) = Self::strided_count(p, 0, 1, 1) else {
                     return Ok(Vec::new());
                 };
-                if n < 0 || (p.len() as i64) < n + 1 {
-                    return Ok(Vec::new());
-                }
-                let n = n as usize;
                 let mut out = Vec::new();
                 for k in 0..n {
                     out.extend(self.curve(Self::to_int(p[1 + k]), depth + 1));
@@ -531,16 +524,11 @@ impl<'a> IgesReader<'a> {
                         ));
                     }
                 }
-                let mut clean: Vec<V3> = Vec::with_capacity(pts.len());
-                for q in pts {
-                    if clean.last() != Some(&q) {
-                        clean.push(q);
-                    }
-                }
-                if clean.len() < 2 {
+                pts.dedup();
+                if pts.len() < 2 {
                     return Ok(Vec::new());
                 }
-                Ok(vec![whole(Analytic::polyline(clean, None, 3)?)])
+                Ok(vec![whole(Analytic::polyline(pts, None, 3)?)])
             }
             110 => {
                 if p.len() < 6 {
@@ -651,16 +639,11 @@ impl<'a> IgesReader<'a> {
             }
             pts.push(pc.end());
         }
-        let mut clean: Vec<V3> = Vec::with_capacity(pts.len());
-        for q in pts {
-            if clean.last() != Some(&q) {
-                clean.push(q);
-            }
-        }
+        pts.dedup();
         self.model.warn(
             "a composite or partial curve used as a surface profile was replaced by a polyline",
         );
-        Analytic::polyline(clean, None, 3).ok()
+        Analytic::polyline(pts, None, 3).ok()
     }
 
     fn edges(pieces: &[Piece], reversed: bool, dim2: bool) -> Vec<CadEdge> {
@@ -707,6 +690,17 @@ impl<'a> IgesReader<'a> {
         let v = V3::new(p[0], p[1], p[2]);
         let m = self.transform(seq);
         Some(if t == 116 { m.point(v) } else { m.vector(v) })
+    }
+
+    fn opt_point(&mut self, p: &[f64], idx: usize) -> Option<V3> {
+        let &v = p.get(idx)?;
+        (v != 0.0).then(|| self.point(Self::to_int(v)))?
+    }
+
+    fn axis_frame(&mut self, p: &[f64], ref_idx: usize) -> Option<Frame> {
+        let o = self.point(Self::to_int(*p.first()?))?;
+        let ax = self.point(Self::to_int(*p.get(1)?))?;
+        Some(Frame::from_axis(o, ax, self.opt_point(p, ref_idx)))
     }
 
     /// `boundary`: model-space samples of the face boundary, to size unbounded surfaces.
@@ -864,61 +858,28 @@ impl<'a> IgesReader<'a> {
                 Analytic::bounded_plane(f, &local_boundary, 0.05)?
             }
             190 => {
-                if p.len() < 2 {
-                    return Ok(None);
-                }
-                let Some(o) = self.point(Self::to_int(p[0])) else {
+                let Some(f) = self.axis_frame(p, 2) else {
                     return Ok(None);
                 };
-                let Some(n) = self.point(Self::to_int(p[1])) else {
-                    return Ok(None);
-                };
-                let r = if p.len() >= 3 && p[2] != 0.0 {
-                    self.point(Self::to_int(p[2]))
-                } else {
-                    None
-                };
-                Analytic::bounded_plane(Frame::from_axis(o, n, r), boundary, 0.05)?
+                Analytic::bounded_plane(f, boundary, 0.05)?
             }
             192 => {
                 if p.len() < 3 {
                     return Ok(None);
                 }
-                let Some(o) = self.point(Self::to_int(p[0])) else {
+                let Some(f) = self.axis_frame(p, 3) else {
                     return Ok(None);
                 };
-                let Some(ax) = self.point(Self::to_int(p[1])) else {
-                    return Ok(None);
-                };
-                let r = if p.len() >= 4 && p[3] != 0.0 {
-                    self.point(Self::to_int(p[3]))
-                } else {
-                    None
-                };
-                Analytic::bounded_cylinder(Frame::from_axis(o, ax, r), p[2], boundary, 0.05)?
+                Analytic::bounded_cylinder(f, p[2], boundary, 0.05)?
             }
             194 => {
                 if p.len() < 4 {
                     return Ok(None);
                 }
-                let Some(o) = self.point(Self::to_int(p[0])) else {
+                let Some(f) = self.axis_frame(p, 4) else {
                     return Ok(None);
                 };
-                let Some(ax) = self.point(Self::to_int(p[1])) else {
-                    return Ok(None);
-                };
-                let r = if p.len() >= 5 && p[4] != 0.0 {
-                    self.point(Self::to_int(p[4]))
-                } else {
-                    None
-                };
-                Analytic::bounded_cone(
-                    Frame::from_axis(o, ax, r),
-                    p[2],
-                    p[3] * PI / 180.0,
-                    boundary,
-                    0.05,
-                )?
+                Analytic::bounded_cone(f, p[2], p[3] * PI / 180.0, boundary, 0.05)?
             }
             196 => {
                 if p.len() < 2 {
@@ -927,37 +888,17 @@ impl<'a> IgesReader<'a> {
                 let Some(o) = self.point(Self::to_int(p[0])) else {
                     return Ok(None);
                 };
-                let ax = if p.len() >= 3 && p[2] != 0.0 {
-                    self.point(Self::to_int(p[2]))
-                } else {
-                    None
-                };
-                let r = if p.len() >= 4 && p[3] != 0.0 {
-                    self.point(Self::to_int(p[3]))
-                } else {
-                    None
-                };
-                Analytic::sphere(
-                    Frame::from_axis(o, ax.unwrap_or(V3::new(0.0, 0.0, 1.0)), r),
-                    p[1],
-                )?
+                let ax = self.opt_point(p, 2).unwrap_or(V3::new(0.0, 0.0, 1.0));
+                Analytic::sphere(Frame::from_axis(o, ax, self.opt_point(p, 3)), p[1])?
             }
             198 => {
                 if p.len() < 4 {
                     return Ok(None);
                 }
-                let Some(o) = self.point(Self::to_int(p[0])) else {
+                let Some(f) = self.axis_frame(p, 4) else {
                     return Ok(None);
                 };
-                let Some(ax) = self.point(Self::to_int(p[1])) else {
-                    return Ok(None);
-                };
-                let r = if p.len() >= 5 && p[4] != 0.0 {
-                    self.point(Self::to_int(p[4]))
-                } else {
-                    None
-                };
-                Analytic::torus(Frame::from_axis(o, ax, r), p[2], p[3])?
+                Analytic::torus(f, p[2], p[3])?
             }
             _ => {
                 self.model.skip(format!("IGES {entity_type} surface"));
@@ -1045,7 +986,6 @@ impl<'a> IgesReader<'a> {
         }
         let s_ptr = Self::to_int(p[0]);
         let n1 = Self::to_int(p[1]);
-        let n2 = Self::to_int(p[2]);
         let outer_ptr = Self::to_int(p[3]);
         let s_type = self.entity_type(s_ptr);
         let mut loops: Vec<Vec<CadEdge>> = Vec::new();
@@ -1054,8 +994,7 @@ impl<'a> IgesReader<'a> {
         if n1 != 0 && outer_ptr != 0 {
             pointers.push(outer_ptr);
         }
-        if n2 > 0 && (p.len() as i64) >= 4 + n2 {
-            let n2 = n2 as usize;
+        if let Some(n2) = Self::strided_count(&p, 2, 4, 1) {
             pointers.extend((0..n2).map(|k| Self::to_int(p[4 + k])));
         }
         for ptr in pointers {
@@ -1081,11 +1020,9 @@ impl<'a> IgesReader<'a> {
             return;
         }
         let s_ptr = Self::to_int(p[1]);
-        let n = Self::to_int(p[2]);
-        if n < 0 || (p.len() as i64) < 3 + n {
+        let Some(n) = Self::strided_count(&p, 2, 3, 1) else {
             return;
-        }
-        let n = n as usize;
+        };
         let mut loops: Vec<Vec<CadEdge>> = Vec::new();
         let mut boundary: Vec<V3> = Vec::new();
         for k in 0..n {
@@ -1140,11 +1077,9 @@ impl<'a> IgesReader<'a> {
             return;
         }
         let s_ptr = Self::to_int(p[0]);
-        let n = Self::to_int(p[1]);
-        if n < 0 || (p.len() as i64) < 3 + n {
+        let Some(n) = Self::strided_count(&p, 1, 3, 1) else {
             return;
-        }
-        let n = n as usize;
+        };
         let mut loops: Vec<Vec<CadEdge>> = Vec::new();
         let mut boundary: Vec<V3> = Vec::new();
         for k in 0..n {
@@ -1223,13 +1158,9 @@ impl<'a> IgesReader<'a> {
         if self.entity_type(seq) != 514 {
             return;
         }
-        let Some(n) = p.first().map(|&v| Self::to_int(v)) else {
+        let Some(n) = Self::strided_count(&p, 0, 1, 2) else {
             return;
         };
-        if n < 0 || (p.len() as i64) < 1 + 2 * n {
-            return;
-        }
-        let n = n as usize;
         let closed = self.entries.get(&seq).is_some_and(|e| e.form == 1);
         let m = placement.composed(self.transform(seq));
         for k in 0..n {
@@ -1249,58 +1180,46 @@ impl<'a> IgesReader<'a> {
         for idx in 0..self.order.len() {
             let seq = self.order[idx];
             let t = self.entity_type(seq);
-            if t == 308 {
+            if !matches!(t, 308 | 144 | 143 | 510 | 514 | 186 | 140) {
+                continue;
+            }
+            let p = self.params(seq);
+            match t {
                 // Subfigure definition: depth, name, member count, members.
-                let p = self.params(seq);
-                if p.len() >= 3 {
-                    let n = Self::to_int(p[2]);
-                    if n >= 0 && (p.len() as i64) >= 3 + n {
-                        for k in 0..(n as usize) {
-                            in_subfigure.insert(Self::to_int(p[3 + k]));
+                308 => {
+                    if let Some(n) = Self::strided_count(&p, 2, 3, 1) {
+                        in_subfigure.extend((0..n).map(|k| Self::to_int(p[3 + k])));
+                    }
+                }
+                144 | 510 => {
+                    if let Some(&s) = p.first() {
+                        used.insert(Self::to_int(s));
+                    }
+                }
+                143 => {
+                    if let Some(&s) = p.get(1) {
+                        used.insert(Self::to_int(s));
+                    }
+                }
+                140 => {
+                    if let Some(&s) = p.get(4) {
+                        used.insert(Self::to_int(s));
+                    }
+                }
+                514 => {
+                    if let Some(n) = Self::strided_count(&p, 0, 1, 2) {
+                        faces_in_shells.extend((0..n).map(|k| Self::to_int(p[1 + 2 * k])));
+                    }
+                }
+                186 => {
+                    if p.len() >= 3 {
+                        shells_in_solids.insert(Self::to_int(p[0]));
+                        if let Some(n) = Self::strided_count(&p, 2, 3, 2) {
+                            shells_in_solids.extend((0..n).map(|k| Self::to_int(p[3 + 2 * k])));
                         }
                     }
                 }
-            } else if t == 144 {
-                let p = self.params(seq);
-                if let Some(&s) = p.first() {
-                    used.insert(Self::to_int(s));
-                }
-            } else if t == 143 {
-                let p = self.params(seq);
-                if p.len() >= 2 {
-                    used.insert(Self::to_int(p[1]));
-                }
-            } else if t == 510 {
-                let p = self.params(seq);
-                if let Some(&s) = p.first() {
-                    used.insert(Self::to_int(s));
-                }
-            } else if t == 514 {
-                let p = self.params(seq);
-                if let Some(&first) = p.first() {
-                    let n = Self::to_int(first);
-                    if n >= 0 && (p.len() as i64) >= 1 + 2 * n {
-                        for k in 0..(n as usize) {
-                            faces_in_shells.insert(Self::to_int(p[1 + 2 * k]));
-                        }
-                    }
-                }
-            } else if t == 186 {
-                let p = self.params(seq);
-                if p.len() >= 3 {
-                    shells_in_solids.insert(Self::to_int(p[0]));
-                    let n = Self::to_int(p[2]);
-                    if n >= 0 && (p.len() as i64) >= 3 + 2 * n {
-                        for k in 0..(n as usize) {
-                            shells_in_solids.insert(Self::to_int(p[3 + 2 * k]));
-                        }
-                    }
-                }
-            } else if t == 140 {
-                let p = self.params(seq);
-                if p.len() >= 5 {
-                    used.insert(Self::to_int(p[4]));
-                }
+                _ => {}
             }
         }
 
@@ -1355,18 +1274,15 @@ impl<'a> IgesReader<'a> {
                     }
                     let m = self.transform(seq);
                     self.shell(Self::to_int(p[0]), Self::to_int(p[1]) == 0, body, m);
-                    if p.len() >= 3 {
-                        let n = Self::to_int(p[2]);
-                        if n >= 0 && (p.len() as i64) >= 3 + 2 * n {
-                            // Void shells bound the solid from inside: their outward is the solid's inward.
-                            for k in 0..(n as usize) {
-                                self.shell(
-                                    Self::to_int(p[3 + 2 * k]),
-                                    Self::to_int(p[4 + 2 * k]) != 0,
-                                    body,
-                                    m,
-                                );
-                            }
+                    if let Some(n) = Self::strided_count(&p, 2, 3, 2) {
+                        // Void shells bound the solid from inside: their outward is the solid's inward.
+                        for k in 0..n {
+                            self.shell(
+                                Self::to_int(p[3 + 2 * k]),
+                                Self::to_int(p[4 + 2 * k]) != 0,
+                                body,
+                                m,
+                            );
                         }
                     }
                     body = body.saturating_add(1);
