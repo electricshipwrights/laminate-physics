@@ -846,8 +846,14 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
     import glob
     import shutil
     import irregular_sea
-    from seakeeping_helpers import CELL_FLOATS, CORPUS, SK_STRETCHED_STAGES, TAIL_FLOATS, write_stretched_hull_bin
-    from validate_stretched_grid import _compile_stretched_sk0_module
+    from seakeeping_helpers import (
+        CELL_FLOATS,
+        CORPUS,
+        SK_STRETCHED_STAGES,
+        TAIL_FLOATS,
+        _compile_stretched_sk0_module,
+        write_stretched_hull_bin,
+    )
 
     def write_craft_bin(path, brick, foils=None, demi_off=0.0):
         write_stretched_hull_bin(path, brick, demi_off=demi_off)

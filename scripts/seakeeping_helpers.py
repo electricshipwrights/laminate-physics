@@ -935,3 +935,109 @@ int main(int argc, char** argv) {{
     }}
 }}
 """
+
+
+def _compile_stretched_sk0_module(lam_bin: str, n_cells: int, kdir: str) -> dict:
+    """Compile `sk0_sdf_stretched_two_level_hull` into a Metal module object for 2-DOF FSI."""
+    import subprocess
+    from lam_sim import (
+        _clang_cmd,
+        _patch_metal_driver_for_batching,
+        count_leaves,
+        emit_embedded_msl_source,
+        emit_read_val,
+        parse_c_abi,
+        parse_metal_abi,
+    )
+
+    os.makedirs(kdir, exist_ok=True)
+    subprocess.run(
+        [
+            lam_bin, "compile",
+            "-corpus", CORPUS,
+            "-entry", "sk0_sdf_stretched_two_level_hull",
+            "-dims", f"N={n_cells},P=1024,S=64,C=420",
+            "-out", kdir,
+        ],
+        check=True,
+    )
+    m_abi, m_driver = parse_metal_abi(kdir)
+    c_abi = parse_c_abi(kdir)
+    meta_leaves = sum(count_leaves(p.c_type, c_abi.structs) for p in c_abi.inputs[4:7])
+    patched = _patch_metal_driver_for_batching(m_driver, m_abi.fn_name)
+    n_psos = max(1, len(m_abi.pso_names))
+    m_mod = [
+        patched,
+        *emit_embedded_msl_source(m_abi.metal_path, var_prefix="_lam_msl_sk0s"),
+        f"static id<MTLComputePipelineState> _sk0s_psos[{n_psos}];",
+        "static int32_t _sk0s_P = 0, _sk0s_S = 0, _sk0s_C = 0;",
+        "static id<MTLBuffer> _sk0s_pool = nil;",
+        "static id<MTLBuffer> _sk0s_slots = nil;",
+        "static id<MTLBuffer> _sk0s_coarse = nil;",
+        f"static {m_abi.inputs[4].c_type} _sk0s_bdims;",
+        f"static {m_abi.inputs[5].c_type} _sk0s_bgeom;",
+        f"static {m_abi.inputs[6].c_type} _sk0s_demi;",
+        "",
+        "void lam_mod_sk0s_m_init(id<MTLDevice> dev) {",
+        "    NSError* err = nil;",
+        "    NSString* mslSrc = _lam_msl_sk0s_source();",
+        "    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
+        "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
+        "    if (@available(macOS 15.0, *)) { opts.mathMode = MTLMathModeSafe; opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise; }",
+        "    else { opts.fastMathEnabled = NO; }",
+        "#else",
+        "    opts.fastMathEnabled = NO;",
+        "#endif",
+        "    id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];",
+        '    if (!lib) { fprintf(stderr, "Metal lib error: %s\\n", [[err localizedDescription] UTF8String]); exit(5); }',
+    ]
+    for pi, sn in enumerate(m_abi.pso_names):
+        m_mod.append(f'    _sk0s_psos[{pi}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{sn}"] error:&err];')
+        m_mod.append(f"    if (!_sk0s_psos[{pi}]) exit(6);")
+    m_mod.extend([
+        "}",
+        "void lam_mod_sk0s_m_load(id<MTLDevice> dev, const char* path) {",
+        '    FILE* f = fopen(path, "rb");',
+        '    if (!f) { fprintf(stderr, "cannot open hull.bin %s\\n", path); exit(11); }',
+        "    int32_t hdr[3] = {0, 0, 0};",
+        "    if (fread(hdr, sizeof(int32_t), 3, f) != 3) exit(12);",
+        "    _sk0s_P = hdr[0]; _sk0s_S = hdr[1]; _sk0s_C = hdr[2];",
+        f"    size_t body_n = (size_t)_sk0s_P + (size_t)_sk0s_S + (size_t)_sk0s_C + {meta_leaves}u;",
+        "    float* raw = (float*)malloc(body_n * sizeof(float));",
+        "    if (!raw || fread(raw, sizeof(float), body_n, f) != body_n) exit(13);",
+        "    fclose(f);",
+        "    _sk0s_pool = [dev newBufferWithLength:(size_t)(_sk0s_P > 0 ? _sk0s_P : 1) * sizeof(float) options:MTLResourceStorageModeShared];",
+        "    _sk0s_slots = [dev newBufferWithLength:(size_t)(_sk0s_S > 0 ? _sk0s_S : 1) * sizeof(int32_t) options:MTLResourceStorageModeShared];",
+        "    _sk0s_coarse = [dev newBufferWithLength:(size_t)(_sk0s_C > 0 ? _sk0s_C : 1) * sizeof(float) options:MTLResourceStorageModeShared];",
+        "    const float* _rp = raw;",
+        "    memcpy([_sk0s_pool contents], _rp, (size_t)_sk0s_P * sizeof(float)); _rp += _sk0s_P;",
+        "    int32_t* sp = (int32_t*)[_sk0s_slots contents];",
+        "    for (int32_t i = 0; i < _sk0s_S; i++) sp[i] = (int32_t)lroundf(*_rp++);",
+        "    memcpy([_sk0s_coarse contents], _rp, (size_t)_sk0s_C * sizeof(float)); _rp += _sk0s_C;",
+        "    memset(&_sk0s_bdims, 0, sizeof(_sk0s_bdims));",
+        *emit_read_val(m_abi.inputs[4].c_type, "_sk0s_bdims", "_rp", m_abi.structs, "    "),
+        "    memset(&_sk0s_bgeom, 0, sizeof(_sk0s_bgeom));",
+        *emit_read_val(m_abi.inputs[5].c_type, "_sk0s_bgeom", "_rp", m_abi.structs, "    "),
+        "    memset(&_sk0s_demi, 0, sizeof(_sk0s_demi));",
+        *emit_read_val(m_abi.inputs[6].c_type, "_sk0s_demi", "_rp", m_abi.structs, "    "),
+        "    free(raw);",
+        "}",
+        "void lam_mod_sk0s_m_encode(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out) {",
+        "    const float* _tp = tail_in + 3;",
+        f"    {m_abi.inputs[7].c_type} _cfg; memset(&_cfg, 0, sizeof(_cfg));",
+        *emit_read_val(m_abi.inputs[7].c_type, "_cfg", "_tp", m_abi.structs, "    "),
+        "    uint32_t _flt = 0u;",
+        f"    {m_abi.fn_name}_metal_encode(dev, q, cb, enc, flt, _sk0s_psos, dim_N, _sk0s_P, _sk0s_S, _sk0s_C, state_in, _sk0s_pool, _sk0s_slots, _sk0s_coarse, _sk0s_bdims, _sk0s_bgeom, _sk0s_demi, _cfg, state_out, &_flt);",
+        "    if (fault_out) *fault_out |= _flt;",
+        "}",
+    ])
+    m_src = os.path.join(kdir, "mod_sk0s.m")
+    m_obj = os.path.join(kdir, "mod_sk0s.o")
+    with open(m_src, "w", encoding="utf-8") as f:
+        f.write("\n".join(m_mod) + "\n")
+    subprocess.run(
+        _clang_cmd() + ["-O3", "-fobjc-arc", "-c", "-o", m_obj, m_src],
+        check=True,
+    )
+    return {"m_obj": m_obj}
+

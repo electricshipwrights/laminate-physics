@@ -48,7 +48,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "if6_sdf_stretched_two_phase_forces",
         ],
         verification_scripts: &[
-            "scripts/validate_stretched_grid.py",
+            "crates/lam-validate/src/stretched_grid.rs",
             "crates/lam-validate/src/mms_consistency.rs",
             "crates/lam-validate/src/solution_verification.rs",
         ],
@@ -68,7 +68,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "sk6_stretched_forces_moments_hybrid",
         ],
         verification_scripts: &[
-            "scripts/validate_stretched_grid.py",
+            "crates/lam-validate/src/stretched_grid.rs",
             "crates/lam-validate/src/solution_verification.rs",
         ],
         regression_tests: &["lam_seakeeping/problems.json"],

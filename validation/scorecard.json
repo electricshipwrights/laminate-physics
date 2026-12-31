@@ -11025,7 +11025,7 @@
     "status": "ok",
     "wall_s": 322.6
    },
-   "script": "scripts/validate_stretched_grid.py",
+   "script": "lamx validate run stretched_grid",
    "solver": "multi",
    "status_lines": {
     "fail": 0,
