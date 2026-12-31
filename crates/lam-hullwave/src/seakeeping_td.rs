@@ -1075,6 +1075,73 @@ impl HullwaveTdSolver {
         }
     }
 
+    /// Runs `hw_grad_td_evolve_f64` with explicit IEEE `f64` `pool` and `coarse` SDF slices
+    /// (avoiding `f32` quantization during finite-difference directional-derivative verification).
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_evolve_f64_buffers(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        pool_f64: &[f64],
+        coarse_f64: &[f64],
+        rigid: &TdRigidSpec,
+        waves: &[TdWaveSpec],
+        cfg: &TdSeakeepingConfig,
+    ) -> Result<TdSeakeepingResult, String> {
+        let (mass, ib) = self.resolve_mass_and_inertia(tank, brick, rigid, cfg)?;
+        let p = TdPreparedF64::build(self.runtime(), tank, brick, rigid, waves, cfg, mass, ib, false)?;
+        let pool_buf = self
+            .runtime()
+            .buffer_from_slice(pool_f64)
+            .map_err(|e| e.to_string())?;
+        let coarse_buf = self
+            .runtime()
+            .buffer_from_slice(coarse_f64)
+            .map_err(|e| e.to_string())?;
+        let out = self
+            .kernels
+            .hw_grad_td_evolve_f64(
+                &p.grid_buf,
+                &p.fs_buf,
+                &p.u0_buf,
+                p.rig0,
+                0.0,
+                p.wsig,
+                p.dims,
+                cfg.dt,
+                cfg.steps as i32,
+                cfg.avg_start_step as i32,
+                p.phys,
+                p.pcg_tol,
+                &p.waves_buf,
+                p.rcfg,
+                &pool_buf,
+                &p.slots,
+                &coarse_buf,
+                p.bdims,
+                p.bgeom,
+                p.pivot,
+                rigid.demihull_offset,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(self.build_result(
+            "f64",
+            tank,
+            cfg,
+            rigid.dof_mask,
+            mass,
+            [out.cg.x, out.cg.y, out.cg.z],
+            [out.rpy.x, out.rpy.y, out.rpy.z],
+            [out.vel.x, out.vel.y, out.vel.z],
+            [out.omega.x, out.omega.y, out.omega.z],
+            [out.meanForce.x, out.meanForce.y, out.meanForce.z],
+            [out.meanMoment.x, out.meanMoment.y, out.meanMoment.z],
+            [out.meanMotSq.x, out.meanMotSq.y, out.meanMotSq.z],
+            [out.meanAccSq.x, out.meanAccSq.y, out.meanAccSq.z],
+            out.limitHits,
+        ))
+    }
+
     /// Evaluates the Revolve `@grad` reverse-mode VJP wrt the two-level `SDFBrick` (`pool`, `coarse`).
     ///
     /// Note: when `rigid.mass_kg <= 0.0`, the initial calm-water cut-cell buoyancy mass (and

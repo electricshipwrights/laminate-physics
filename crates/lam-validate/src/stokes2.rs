@@ -12,7 +12,7 @@ use lam_rt::Runtime;
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
 use serde_json::{Value, json};
 
-use crate::{CheckLine, ValidateOptions};
+use crate::{CheckLine, ValidateOptions, max_or_nan};
 
 const GRAV: f64 = 9.81;
 
@@ -213,25 +213,34 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                 .map_err(|e| e.to_string())?;
             let eta_k = fs_out.as_slice()[0].re;
             let phi_k = fs_out.as_slice()[0].im;
-            max_fs_err = max_fs_err
-                .max((eta_k - eta_dd).abs())
-                .max((phi_k - phi_dd).abs());
+            max_fs_err = max_or_nan(
+                max_fs_err,
+                max_or_nan((eta_k - eta_dd).abs(), (phi_k - phi_dd).abs()),
+            );
 
             for z_rel in [-h, -0.5 * h, 0.0, 0.5 * eta_dd.max(0.0)] {
                 let vel = probe_wheeler_vel(&rt, &k_c, amp, wk, omega, h, z_rel, psi)?;
                 let (uh_dd, uz_dd) = stokes2_wheeler_vel(amp, wk, omega, h, z_rel, psi);
-                max_vel_err = max_vel_err
-                    .max((vel[0] - uh_dd).abs())
-                    .max((vel[2] - uz_dd).abs())
-                    .max(vel[1].abs());
+                max_vel_err = max_or_nan(
+                    max_vel_err,
+                    max_or_nan(
+                        (vel[0] - uh_dd).abs(),
+                        max_or_nan((vel[2] - uz_dd).abs(), vel[1].abs()),
+                    ),
+                );
                 if (z_rel + h).abs() < 1.0e-12 {
-                    max_bot_w = max_bot_w.max(vel[2].abs());
+                    max_bot_w = max_or_nan(max_bot_w, vel[2].abs());
                 }
             }
         }
     }
     checks.push(CheckLine::check(
-        max_fs_err < 1.0e-13 && max_vel_err < 1.0e-13 && max_bot_w < 1.0e-14,
+        max_fs_err.is_finite()
+            && max_vel_err.is_finite()
+            && max_bot_w.is_finite()
+            && max_fs_err < 1.0e-13
+            && max_vel_err < 1.0e-13
+            && max_bot_w < 1.0e-14,
         format!("S1a Dean-Dalrymple parity (kh in [0.8..10]): fs_err={max_fs_err:.2e}, vel_err={max_vel_err:.2e}, seabed |w|={max_bot_w:.2e}"),
     ));
 
@@ -250,10 +259,14 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             hwc::Tuple2_2::new(1, 1),
         )
         .map_err(|e| e.to_string())?;
+    let fs_k0_val = fs_k0.as_slice()[0];
     let s1b_ok = (v_above[0] - v_cr[0]).abs() < 1.0e-14
         && v_below[2].abs() < 1.0e-14
         && v_k0[0].abs() < 1.0e-14
-        && (fs_k0.as_slice()[0].im - (GRAV * 0.1 / 1.0) * 0.7_f64.sin()).abs() < 1.0e-13;
+        && v_k0[1].abs() < 1.0e-14
+        && v_k0[2].abs() < 1.0e-14
+        && (fs_k0_val.re - 0.1 * 0.7_f64.cos()).abs() < 1.0e-13
+        && (fs_k0_val.im - (GRAV * 0.1 / 1.0) * 0.7_f64.sin()).abs() < 1.0e-13;
     checks.push(CheckLine::check(
         s1b_ok,
         format!(
@@ -410,11 +423,15 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         .map_err(|e| e.to_string())?;
     let eta_t: Vec<f64> = st2_tgt.as_slice().iter().map(|c| c.re).collect();
     let phi_t: Vec<f64> = st2_tgt.as_slice().iter().map(|c| c.im).collect();
-    let crest = eta_t.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let trough = eta_t.iter().copied().fold(f64::INFINITY, f64::min);
+    let eta_finite = eta_t.iter().all(|v| v.is_finite()) && phi_t.iter().all(|v| v.is_finite());
+    let crest = eta_t.iter().copied().fold(f64::NEG_INFINITY, max_or_nan);
+    let trough = -eta_t
+        .iter()
+        .map(|&v| -v)
+        .fold(f64::NEG_INFINITY, max_or_nan);
     let asym = crest / trough.abs().max(1.0e-12);
     checks.push(CheckLine::check(
-        asym > 1.12,
+        eta_finite && asym.is_finite() && asym > 1.12,
         format!("S2a Stokes-2 crest/trough asymmetry (kA=0.15): crest={crest:+.4} m, trough={trough:+.4} m, ratio={asym:.3} (>1.12)"),
     ));
 
@@ -462,15 +479,19 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let mut deep_err = 0.0_f64;
     let mut deep_finite = true;
     for (c32, c64) in st2_deep_f32.as_slice().iter().zip(st2_deep_f64.as_slice().iter()) {
-        if !c32.re.is_finite() || !c32.im.is_finite() {
+        if !c32.re.is_finite() || !c32.im.is_finite() || !c64.re.is_finite() || !c64.im.is_finite() {
             deep_finite = false;
         }
-        deep_err = deep_err
-            .max((c32.re as f64 - c64.re).abs())
-            .max((c32.im as f64 - c64.im).abs());
+        deep_err = max_or_nan(
+            deep_err,
+            max_or_nan(
+                (c32.re as f64 - c64.re).abs(),
+                (c32.im as f64 - c64.im).abs(),
+            ),
+        );
     }
     checks.push(CheckLine::check(
-        deep_finite && deep_err < 1.0e-5,
+        deep_finite && deep_err.is_finite() && deep_err < 1.0e-5,
         format!("S2b Deep-water kh=50 F32 vs F64 parity: max_abs_err={deep_err:.3e} (<1e-5, finite={deep_finite})"),
     ));
 
@@ -618,11 +639,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             .iter()
             .zip(rs.as_slice().iter())
             .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
+            .fold(0.0_f64, max_or_nan);
         zero_diffs.push(max_d);
     }
     checks.push(CheckLine::check(
-        zero_diffs[0] == 0.0 && zero_diffs[1] == 0.0,
+        zero_diffs[0].is_finite() && zero_diffs[1].is_finite() && zero_diffs[0] == 0.0 && zero_diffs[1] == 0.0,
         format!(
             "S2c Zero-amplitude & zero-fade 0-ULP RHS parity (Stokes2 vs Airy): fade0={:.2e}, amp0={:.2e}",
             zero_diffs[0], zero_diffs[1]

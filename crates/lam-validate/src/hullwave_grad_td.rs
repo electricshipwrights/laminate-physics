@@ -4,7 +4,7 @@
 
 use std::f64::consts::PI;
 
-use lam_artifacts::{MeshArtifact, SdfBrickArtifact};
+use lam_artifacts::MeshArtifact;
 use lam_hullwave::{
     HullwaveTdSolver, TankGridSpec, TdObjectiveWeights, TdRigidSpec, TdSeakeepingConfig, TdWaveSpec,
 };
@@ -12,7 +12,7 @@ use lam_rt::Runtime;
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
 use serde_json::{Value, json};
 
-use crate::{CheckLine, ValidateOptions};
+use crate::{CheckLine, ValidateOptions, max_or_nan};
 
 const GRAV: f64 = 9.81;
 const RHO: f64 = 1000.0;
@@ -123,15 +123,11 @@ fn build_wigley4_tank(delta: f64, h_depth: f64) -> TankGridSpec {
     }
 }
 
-fn morph_brick(base: &SdfBrickArtifact, dp: &[f64], dc: &[f64], scale: f64) -> SdfBrickArtifact {
-    let mut b = base.clone();
-    for (p, &d) in b.pool.iter_mut().zip(dp.iter()) {
-        *p = (*p as f64 + scale * d) as f32;
-    }
-    for (c, &d) in b.coarse.iter_mut().zip(dc.iter()) {
-        *c = (*c as f64 + scale * d) as f32;
-    }
-    b
+fn add_scaled(base: &[f32], dir: &[f64], scale: f64) -> Vec<f64> {
+    base.iter()
+        .zip(dir.iter())
+        .map(|(&b, &d)| (b as f64) + scale * d)
+        .collect()
 }
 
 pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), String> {
@@ -234,10 +230,13 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     };
     let (_, tbl_dec) = td_solver.rollout_timeseries(&tank, &brick, &rigid_heave, &[], &cfg_dec)?;
     let zs_dec: Vec<f64> = tbl_dec.rows.iter().map(|r| r[3]).collect();
-    let z_peak1 = zs_dec.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let z_peak1 = zs_dec.iter().copied().fold(f64::NEG_INFINITY, max_or_nan);
     let tail = &zs_dec[zs_dec.len().saturating_sub(20)..];
     let z_tail_rms = (tail.iter().map(|z| z * z).sum::<f64>() / (tail.len() as f64)).sqrt();
-    let t2_ok = z_peak1 > 0.005 && z_tail_rms < 0.020;
+    let t2_ok = z_peak1.is_finite()
+        && z_tail_rms.is_finite()
+        && z_peak1 > 0.005
+        && z_tail_rms < 0.020;
     checks.push(CheckLine::check(
         t2_ok,
         format!(
@@ -256,8 +255,10 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let amp_w = 0.02_f64;
     let t_fade = te;
     let t_tot = t_fade + 4.0 * te;
-    let nsteps = (t_tot / (te / 40.0)).round() as usize;
+    let nsteps = (t_tot / (te / 45.0)).round() as usize;
     let dt_w = t_tot / (nsteps as f64);
+    let t_win0 = t_tot - 2.0 * te;
+    let avg_start = ((t_win0 / dt_w).floor() as usize).min(nsteps.saturating_sub(1));
 
     let rigid_2dof = TdRigidSpec {
         mass_kg: mass,
@@ -280,35 +281,40 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         t_fade,
         dt: dt_w,
         steps: nsteps,
-        avg_start_step: nsteps / 2,
+        avg_start_step: avg_start,
         pcg_tol: 1.0e-7,
         pcg_max_it: 50,
         use_f32: false,
         superpose_waves: true,
     };
-    let (res_wave, tbl_wave) =
+    let (_res_wave, tbl_wave) =
         td_solver.rollout_timeseries(&tank, &brick, &rigid_2dof, &wave_head, &cfg_wave)?;
-    let t_win0 = t_tot - 2.0 * te;
     let mut ts = Vec::new();
     let mut zs = Vec::new();
     let mut ths = Vec::new();
+    let mut rxs = Vec::new();
     for r in &tbl_wave.rows {
         if r[0] >= t_win0 {
             ts.push(r[0]);
             zs.push(r[3]);
             ths.push(r[5].to_radians());
+            rxs.push(-r[7]);
         }
     }
     let (z_mean, z_amp) = harmonic_amp(&ts, &zs, we)?;
     let (th_mean, th_amp) = harmonic_amp(&ts, &ths, we)?;
+    let r_mean = rxs.iter().sum::<f64>() / (rxs.len().max(1) as f64);
     let rao_z = z_amp / amp_w;
     let rao_th = th_amp / (k_w * amp_w);
-    let t3_ok = (0.45..=1.00).contains(&rao_z) && (0.75..=1.50).contains(&rao_th);
+    let t3_ok = rao_z.is_finite()
+        && rao_th.is_finite()
+        && r_mean.is_finite()
+        && (0.45..=1.00).contains(&rao_z)
+        && (0.75..=1.50).contains(&rao_th);
     checks.push(CheckLine::check(
         t3_ok,
         format!(
-            "T3 Wigley IV head waves (lam/L=1.25, {nsteps} steps): heave RAO={rao_z:.3} ([0.45,1.00]), pitch RAO={rao_th:.3} ([0.75,1.50]), R_mean={:.3} N",
-            res_wave.mean_surge_resistance_n
+            "T3 Wigley IV head waves (lam/L=1.25, {nsteps} steps): heave RAO={rao_z:.3} ([0.45,1.00]), pitch RAO={rao_th:.3} ([0.75,1.50]), R_mean={r_mean:.3} N"
         ),
     ));
 
@@ -385,39 +391,42 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let dp: Vec<f64> = grad_res.d_pool.iter().map(|&v| v * inv_gn).collect();
     let dc: Vec<f64> = grad_res.d_coarse.iter().map(|&v| v * inv_gn).collect();
 
-    let eval_obj = |br: &SdfBrickArtifact| -> Result<f64, String> {
-        let ev = td_solver.eval_evolve(&tank_s, br, &rigid_s, &waves_s, &cfg_s)?;
+    let eval_obj_f64 = |pool_v: &[f64], coarse_v: &[f64]| -> Result<f64, String> {
+        let ev = td_solver.eval_evolve_f64_buffers(
+            &tank_s, &brick_s, pool_v, coarse_v, &rigid_s, &waves_s, &cfg_s,
+        )?;
         Ok(weights_s.w_mean_fx * ev.mean_force_n[0]
             + weights_s.w_mean_heave_sq * ev.mean_mot_sq[0]
             + weights_s.w_mean_pitch_sq * ev.mean_mot_sq[2]
             + weights_s.w_mean_az_sq * ev.mean_acc_sq[2])
     };
-    // Perturb in f32-safe step size (`5e-4` is ~4000x f32 ULP on O(0.1) SDF values)
-    // Wait: `morph_brick` stores f32 in `SdfBrickArtifact`, so check directional derivative
-    // directly using `eval_evolve_grad` on `f32`-representable step `eps_fd = 1e-4` and descent step `1e-3`.
-    let eps_fd = 2.0e-4_f64;
-    let br_p = morph_brick(&brick_s, &dp, &dc, eps_fd);
-    let br_m = morph_brick(&brick_s, &dp, &dc, -eps_fd);
-    // Exact directional dot product with the actual quantized (br_p - br_m) perturbation!
-    let mut actual_dot = 0.0_f64;
-    for ((&pp, &pm), &gp) in br_p.pool.iter().zip(br_m.pool.iter()).zip(grad_res.d_pool.iter()) {
-        actual_dot += ((pp as f64) - (pm as f64)) * gp;
-    }
-    for ((&cp, &cm), &gc) in br_p.coarse.iter().zip(br_m.coarse.iter()).zip(grad_res.d_coarse.iter()) {
-        actual_dot += ((cp as f64) - (cm as f64)) * gc;
-    }
-    let jp = eval_obj(&br_p)?;
-    let jm = eval_obj(&br_m)?;
-    let dj_fd = jp - jm;
-    let rel_dir = (dj_fd - actual_dot).abs() / actual_dot.abs().max(1.0e-12);
+    let eps_fd = 1.0e-6_f64;
+    let jp = eval_obj_f64(
+        &add_scaled(&brick_s.pool, &dp, eps_fd),
+        &add_scaled(&brick_s.coarse, &dc, eps_fd),
+    )?;
+    let jm = eval_obj_f64(
+        &add_scaled(&brick_s.pool, &dp, -eps_fd),
+        &add_scaled(&brick_s.coarse, &dc, -eps_fd),
+    )?;
+    let fd_dir = (jp - jm) / (2.0 * eps_fd);
+    let rel_dir = (g_norm - fd_dir).abs() / fd_dir.abs().max(1.0e-12);
 
-    let br_desc = morph_brick(&brick_s, &dp, &dc, -1.0e-3);
-    let j_step = eval_obj(&br_desc)?;
-    let t4_ok = g_norm > 1.0e-6 && rel_dir < 1.0e-3 && j_step < j0;
+    let j_step = eval_obj_f64(
+        &add_scaled(&brick_s.pool, &dp, -1.0e-3),
+        &add_scaled(&brick_s.coarse, &dc, -1.0e-3),
+    )?;
+    let t4_ok = g_norm.is_finite()
+        && fd_dir.is_finite()
+        && rel_dir.is_finite()
+        && j_step.is_finite()
+        && g_norm > 1.0e-6
+        && rel_dir < 1.0e-5
+        && j_step < j0;
     checks.push(CheckLine::check(
         t4_ok,
         format!(
-            "T4 Revolve @grad VJP directional FD & descent: J={j0:.4} -> {j_step:.4} (delta={:+.4}), ||g_sdf||={g_norm:.4}, rel_err={rel_dir:.2e} (<1e-3)",
+            "T4 Revolve @grad VJP directional FD & descent: J={j0:.4} -> {j_step:.4} (delta={:+.4}), ||g_sdf||={g_norm:.4}, rel_err={rel_dir:.2e} (<1e-5)",
             j_step - j0
         ),
     ));
@@ -432,7 +441,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             "pitch_rao": rao_th,
             "mean_sinkage_m": z_mean,
             "mean_trim_deg": th_mean.to_degrees(),
-            "mean_surge_resistance_n": res_wave.mean_surge_resistance_n,
+            "mean_surge_resistance_n": r_mean,
         },
         "t4_revolve_grad": {
             "j0": j0,

@@ -50,11 +50,14 @@ lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/strip.json
 lamx validate run self_propulsion --bench-gpu --json-out /tmp/self_prop.json
 lamx validate run hullwave_grad
+lamx validate run hullwave_grad_td
 lamx validate run hullwave_vlm
 lamx validate run hullwave_vlm_grad
 lamx validate run hull_cad --bench-gpu
 lamx validate run prop_cad --bench-gpu
 lamx validate run m1 --bench-gpu
+lamx validate run vof_swirl --bench-gpu --json-out lam_vof/convergence_results.json
+lamx validate run stokes2
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1
@@ -435,7 +438,12 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
             fs::create_dir_all(parent)
                 .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
         }
-        let body = serde_json::to_string_pretty(&json_result).map_err(|e| e.to_string())?;
+        let body = if id == "vof_swirl" {
+            // Keep large 128x128 slice matrices compact (matching lam_vof/convergence_results.json).
+            serde_json::to_string(&json_result).map_err(|e| e.to_string())?
+        } else {
+            serde_json::to_string_pretty(&json_result).map_err(|e| e.to_string())?
+        };
         fs::write(out_path, format!("{body}\n"))
             .map_err(|e| format!("write {}: {e}", out_path.display()))?;
     }

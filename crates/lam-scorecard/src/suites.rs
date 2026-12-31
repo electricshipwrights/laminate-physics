@@ -1017,7 +1017,7 @@ pub const SUITES: &[Suite] = &[
         measurement_level: "",
         applications: &[],
         role: "",
-        extra_sources: &[],
+        extra_sources: &["lam_sdf_brick/sdf_mesh_bake.lay"],
         rust_suite: Some("hullwave_grad"),
     },
     Suite {
@@ -1039,7 +1039,7 @@ pub const SUITES: &[Suite] = &[
         measurement_level: "",
         applications: &[],
         role: "",
-        extra_sources: &[],
+        extra_sources: &["lam_sdf_brick/sdf_mesh_bake.lay"],
         rust_suite: Some("hullwave_grad_td"),
     },
     Suite {
@@ -1160,7 +1160,7 @@ pub const SUITES: &[Suite] = &[
         solver: "vof",
         script: None,
         args: &["--bench-gpu"],
-        no_metal_args: None,
+        no_metal_args: Some(&[]),
         json_flag: "",
         result_path: "lam_vof/convergence_results.json",
         bricks: &[],
