@@ -1000,255 +1000,145 @@ impl KelvinTables {
     }
 
     pub fn pack_fs_cells_0dof(&self, spec: &TankGridSpec) -> Vec<g0::HwgFsCell_lay_F64> {
-        let (nx, ny, _) = spec.dims();
+        pack_fs_cells_from_tables!(
+            g0, HwgFsCell_lay_F64, Complex_F64, f64,
+            spec, &self.wx1, &self.wx4, &self.wy1, &self.wy4, Some(&self.s_w), &self.nu
+        )
+    }
+
+    pub fn pack_fs_cells_2dof(&self, spec: &TankGridSpec) -> Vec<g2::HwgFsCell_lay_F64> {
+        pack_fs_cells_from_tables!(
+            g2, HwgFsCell_lay_F64, Complex_F64, f64,
+            spec, &self.wx1, &self.wx4, &self.wy1, &self.wy4, Some(&self.s_w), &self.nu
+        )
+    }
+}
+
+macro_rules! pack_fs_cells_from_tables {
+    ($m:ident, $cell:ident, $cplx:ident, $ty:ty, $spec:expr, $wx1:expr, $wx4:expr, $wy1:expr, $wy4:expr, $sw_opt:expr, $nu:expr) => {{
+        let (nx, ny, _) = $spec.dims();
+        let sw_slice: Option<&[f64]> = $sw_opt;
         let mut out = Vec::with_capacity(nx * ny);
         for ix in 0..nx {
+            let wx1 = $wx1[ix];
+            let wx4 = $wx4[ix];
             for iy in 0..ny {
                 let idx = ix * ny + iy;
-                let wx1 = self.wx1[ix];
-                let wx4 = self.wx4[ix];
-                let wy1 = self.wy1[iy];
-                let wy4 = self.wy4[iy];
-                out.push(g0::HwgFsCell_lay_F64 {
-                    pos: g0::Complex_F64 {
-                        re: spec.x[ix],
-                        im: spec.y[iy],
+                let wy1 = $wy1[iy];
+                let wy4 = $wy4[iy];
+                let sw = sw_slice.map_or(1.0, |s| s[idx]);
+                out.push($m::$cell {
+                    pos: $m::$cplx {
+                        re: $spec.x[ix] as $ty,
+                        im: $spec.y[iy] as $ty,
                     },
-                    sW: self.s_w[idx],
-                    nu: self.nu[idx],
-                    d1Xm2: wx1[0],
-                    d1Xm1: wx1[1],
-                    d1X0: wx1[2],
-                    d1Xp1: wx1[3],
-                    d1Xp2: wx1[4],
-                    d4Xm2: wx4[0],
-                    d4Xm1: wx4[1],
-                    d4X0: wx4[2],
-                    d4Xp1: wx4[3],
-                    d4Xp2: wx4[4],
-                    d1Ym2: wy1[0],
-                    d1Ym1: wy1[1],
-                    d1Y0: wy1[2],
-                    d1Yp1: wy1[3],
-                    d1Yp2: wy1[4],
-                    d4Ym2: wy4[0],
-                    d4Ym1: wy4[1],
-                    d4Y0: wy4[2],
-                    d4Yp1: wy4[3],
-                    d4Yp2: wy4[4],
+                    sW: sw as $ty,
+                    nu: $nu[idx] as $ty,
+                    d1Xm2: wx1[0] as $ty,
+                    d1Xm1: wx1[1] as $ty,
+                    d1X0: wx1[2] as $ty,
+                    d1Xp1: wx1[3] as $ty,
+                    d1Xp2: wx1[4] as $ty,
+                    d4Xm2: wx4[0] as $ty,
+                    d4Xm1: wx4[1] as $ty,
+                    d4X0: wx4[2] as $ty,
+                    d4Xp1: wx4[3] as $ty,
+                    d4Xp2: wx4[4] as $ty,
+                    d1Ym2: wy1[0] as $ty,
+                    d1Ym1: wy1[1] as $ty,
+                    d1Y0: wy1[2] as $ty,
+                    d1Yp1: wy1[3] as $ty,
+                    d1Yp2: wy1[4] as $ty,
+                    d4Ym2: wy4[0] as $ty,
+                    d4Ym1: wy4[1] as $ty,
+                    d4Y0: wy4[2] as $ty,
+                    d4Yp1: wy4[3] as $ty,
+                    d4Yp2: wy4[4] as $ty,
                 });
             }
         }
         out
-    }
+    }};
+}
+use pack_fs_cells_from_tables;
 
-    pub fn pack_fs_cells_2dof(&self, spec: &TankGridSpec) -> Vec<g2::HwgFsCell_lay_F64> {
-        self.pack_fs_cells_0dof(spec)
-            .into_iter()
-            .map(|c| g2::HwgFsCell_lay_F64 {
-                pos: g2::Complex_F64 {
-                    re: c.pos.re,
-                    im: c.pos.im,
-                },
-                sW: c.sW,
-                nu: c.nu,
-                d1Xm2: c.d1Xm2,
-                d1Xm1: c.d1Xm1,
-                d1X0: c.d1X0,
-                d1Xp1: c.d1Xp1,
-                d1Xp2: c.d1Xp2,
-                d4Xm2: c.d4Xm2,
-                d4Xm1: c.d4Xm1,
-                d4X0: c.d4X0,
-                d4Xp1: c.d4Xp1,
-                d4Xp2: c.d4Xp2,
-                d1Ym2: c.d1Ym2,
-                d1Ym1: c.d1Ym1,
-                d1Y0: c.d1Y0,
-                d1Yp1: c.d1Yp1,
-                d1Yp2: c.d1Yp2,
-                d4Ym2: c.d4Ym2,
-                d4Ym1: c.d4Ym1,
-                d4Y0: c.d4Y0,
-                d4Yp1: c.d4Yp1,
-                d4Yp2: c.d4Yp2,
-            })
-            .collect()
-    }
+fn axis_cell_metrics(coords: &[f64], i: usize) -> (f64, f64, f64, f64, f64, f64) {
+    let n = coords.len();
+    let cm = if i > 0 { 0.5 * (coords[i - 1] + coords[i]) } else { coords[0] };
+    let cp = if i + 1 < n { 0.5 * (coords[i] + coords[i + 1]) } else { coords[n - 1] };
+    let w = cp - cm;
+    let dm = if i > 0 { coords[i] - coords[i - 1] } else { coords[1] - coords[0] };
+    let dp = if i + 1 < n { coords[i + 1] - coords[i] } else { coords[n - 1] - coords[n - 2] };
+    let dspan = if i > 0 && i + 1 < n {
+        coords[i + 1] - coords[i - 1]
+    } else if i == 0 {
+        dp
+    } else {
+        dm
+    };
+    (cm, cp, w, dm, dp, dspan)
+}
+
+macro_rules! pack_grid_cells_impl {
+    ($m:ident, $cell:ident, $v3:ident, $cplx:ident, $ty:ty, $spec:expr) => {{
+        let (nx, ny, nz) = $spec.dims();
+        let mut out = Vec::with_capacity(nx * ny * nz);
+        let mk3 = |x: f64, y: f64, z: f64| $m::$v3 {
+            x: x as $ty,
+            y: y as $ty,
+            z: z as $ty,
+        };
+        for ix in 0..nx {
+            let (_, _, wx, dxm, dxp, dxspan) = axis_cell_metrics(&$spec.x, ix);
+            for iy in 0..ny {
+                let (_, _, wy, dym, dyp, dyspan) = axis_cell_metrics(&$spec.y, iy);
+                for iz in 0..nz {
+                    let (sm, sp, ws, dsm, dsp, dsspan) = axis_cell_metrics(&$spec.sig, iz);
+                    let dz_phys = ws * $spec.h_depth;
+                    out.push($m::$cell {
+                        pos: mk3($spec.x[ix], $spec.y[iy], $spec.sig[iz]),
+                        wCell: mk3(wx, wy, ws),
+                        dFace: mk3(dxm, dym, dsm),
+                        dPlus: mk3(dxp, dyp, dsp),
+                        dSpan: mk3(dxspan, dyspan, dsspan),
+                        sMid: $m::$cplx {
+                            re: sm as $ty,
+                            im: sp as $ty,
+                        },
+                        bMask: mk3(
+                            if iz + 1 == nz { 1.0 } else { 0.0 },
+                            if iz + 2 == nz { 1.0 } else { 0.0 },
+                            if ix > 0 && ix + 1 < nx { 1.0 } else { 0.0 },
+                        ),
+                        eMask: mk3(
+                            if ix > 0 { 1.0 } else { 0.0 },
+                            if ix + 1 < nx { 1.0 } else { 0.0 },
+                            if iy > 0 { 1.0 } else { 0.0 },
+                        ),
+                        fMask: mk3(
+                            if iy + 1 < ny { 1.0 } else { 0.0 },
+                            if iz > 0 { 1.0 } else { 0.0 },
+                            if iz + 1 < nz { 1.0 } else { 0.0 },
+                        ),
+                        epsF: mk3(
+                            $spec.eps_scale * wx,
+                            $spec.eps_scale * wy,
+                            $spec.eps_scale * dz_phys,
+                        ),
+                    });
+                }
+            }
+        }
+        out
+    }};
 }
 
 pub fn pack_grid_cells_0dof(spec: &TankGridSpec) -> Vec<g0::HwgGridCell_lay_F64> {
-    let (nx, ny, nz) = spec.dims();
-    let mut out = Vec::with_capacity(nx * ny * nz);
-    for ix in 0..nx {
-        let xm = if ix > 0 {
-            0.5 * (spec.x[ix - 1] + spec.x[ix])
-        } else {
-            spec.x[0]
-        };
-        let xp = if ix + 1 < nx {
-            0.5 * (spec.x[ix] + spec.x[ix + 1])
-        } else {
-            spec.x[nx - 1]
-        };
-        let wx = xp - xm;
-        let dxm = if ix > 0 {
-            spec.x[ix] - spec.x[ix - 1]
-        } else {
-            spec.x[1] - spec.x[0]
-        };
-        let dxp = if ix + 1 < nx {
-            spec.x[ix + 1] - spec.x[ix]
-        } else {
-            spec.x[nx - 1] - spec.x[nx - 2]
-        };
-        let dxspan = if ix > 0 && ix + 1 < nx {
-            spec.x[ix + 1] - spec.x[ix - 1]
-        } else if ix == 0 {
-            dxp
-        } else {
-            dxm
-        };
-
-        for iy in 0..ny {
-            let ym = if iy > 0 {
-                0.5 * (spec.y[iy - 1] + spec.y[iy])
-            } else {
-                spec.y[0]
-            };
-            let yp = if iy + 1 < ny {
-                0.5 * (spec.y[iy] + spec.y[iy + 1])
-            } else {
-                spec.y[ny - 1]
-            };
-            let wy = yp - ym;
-            let dym = if iy > 0 {
-                spec.y[iy] - spec.y[iy - 1]
-            } else {
-                spec.y[1] - spec.y[0]
-            };
-            let dyp = if iy + 1 < ny {
-                spec.y[iy + 1] - spec.y[iy]
-            } else {
-                spec.y[ny - 1] - spec.y[ny - 2]
-            };
-            let dyspan = if iy > 0 && iy + 1 < ny {
-                spec.y[iy + 1] - spec.y[iy - 1]
-            } else if iy == 0 {
-                dyp
-            } else {
-                dym
-            };
-
-            for iz in 0..nz {
-                let sm = if iz > 0 {
-                    0.5 * (spec.sig[iz - 1] + spec.sig[iz])
-                } else {
-                    spec.sig[0]
-                };
-                let sp = if iz + 1 < nz {
-                    0.5 * (spec.sig[iz] + spec.sig[iz + 1])
-                } else {
-                    spec.sig[nz - 1]
-                };
-                let ws = sp - sm;
-                let dsm = if iz > 0 {
-                    spec.sig[iz] - spec.sig[iz - 1]
-                } else {
-                    spec.sig[1] - spec.sig[0]
-                };
-                let dsp = if iz + 1 < nz {
-                    spec.sig[iz + 1] - spec.sig[iz]
-                } else {
-                    spec.sig[nz - 1] - spec.sig[nz - 2]
-                };
-                let dsspan = if iz > 0 && iz + 1 < nz {
-                    spec.sig[iz + 1] - spec.sig[iz - 1]
-                } else if iz == 0 {
-                    dsp
-                } else {
-                    dsm
-                };
-                let dz_phys = ws * spec.h_depth;
-
-                out.push(g0::HwgGridCell_lay_F64 {
-                    pos: g0::Vec3_F64 {
-                        x: spec.x[ix],
-                        y: spec.y[iy],
-                        z: spec.sig[iz],
-                    },
-                    wCell: g0::Vec3_F64 {
-                        x: wx,
-                        y: wy,
-                        z: ws,
-                    },
-                    dFace: g0::Vec3_F64 {
-                        x: dxm,
-                        y: dym,
-                        z: dsm,
-                    },
-                    dPlus: g0::Vec3_F64 {
-                        x: dxp,
-                        y: dyp,
-                        z: dsp,
-                    },
-                    dSpan: g0::Vec3_F64 {
-                        x: dxspan,
-                        y: dyspan,
-                        z: dsspan,
-                    },
-                    sMid: g0::Complex_F64 { re: sm, im: sp },
-                    bMask: g0::Vec3_F64 {
-                        x: if iz + 1 == nz { 1.0 } else { 0.0 },
-                        y: if iz + 2 == nz { 1.0 } else { 0.0 },
-                        z: if ix > 0 && ix + 1 < nx { 1.0 } else { 0.0 },
-                    },
-                    eMask: g0::Vec3_F64 {
-                        x: if ix > 0 { 1.0 } else { 0.0 },
-                        y: if ix + 1 < nx { 1.0 } else { 0.0 },
-                        z: if iy > 0 { 1.0 } else { 0.0 },
-                    },
-                    fMask: g0::Vec3_F64 {
-                        x: if iy + 1 < ny { 1.0 } else { 0.0 },
-                        y: if iz > 0 { 1.0 } else { 0.0 },
-                        z: if iz + 1 < nz { 1.0 } else { 0.0 },
-                    },
-                    epsF: g0::Vec3_F64 {
-                        x: spec.eps_scale * wx,
-                        y: spec.eps_scale * wy,
-                        z: spec.eps_scale * dz_phys,
-                    },
-                });
-            }
-        }
-    }
-    out
+    pack_grid_cells_impl!(g0, HwgGridCell_lay_F64, Vec3_F64, Complex_F64, f64, spec)
 }
 
 pub fn pack_grid_cells_2dof(spec: &TankGridSpec) -> Vec<g2::HwgGridCell_lay_F64> {
-    let v3 = |p: g0::Vec3_F64| g2::Vec3_F64 {
-        x: p.x,
-        y: p.y,
-        z: p.z,
-    };
-    pack_grid_cells_0dof(spec)
-        .into_iter()
-        .map(|c| g2::HwgGridCell_lay_F64 {
-            pos: v3(c.pos),
-            wCell: v3(c.wCell),
-            dFace: v3(c.dFace),
-            dPlus: v3(c.dPlus),
-            dSpan: v3(c.dSpan),
-            sMid: g2::Complex_F64 {
-                re: c.sMid.re,
-                im: c.sMid.im,
-            },
-            bMask: v3(c.bMask),
-            eMask: v3(c.eMask),
-            fMask: v3(c.fMask),
-            epsF: v3(c.epsF),
-        })
-        .collect()
+    pack_grid_cells_impl!(g2, HwgGridCell_lay_F64, Vec3_F64, Complex_F64, f64, spec)
 }
 
 /// Device-allocated `f64` SDFBrick buffers & metadata converted safely from [`SdfBrickArtifact`].
@@ -1260,6 +1150,39 @@ pub struct BrickBuffersF64 {
     pub geom0: g0::SdfTwoLevelGeom_lay_F64,
     pub dims2: g2::SdfTwoLevelDims,
     pub geom2: g2::SdfTwoLevelGeom_lay_F64,
+}
+
+macro_rules! pack_sdf_two_level {
+    ($m:ident, $meta:expr) => {{
+        let m = $meta;
+        let v3 = |a: [f64; 3]| $m::Vec3_F64 {
+            x: a[0],
+            y: a[1],
+            z: a[2],
+        };
+        (
+            $m::SdfTwoLevelDims {
+                nx: m.dims[0] as i32,
+                ny: m.dims[1] as i32,
+                nz: m.dims[2] as i32,
+                blockSize: m.block_size as i32,
+                bdx: m.block_dims[0] as i32,
+                bdy: m.block_dims[1] as i32,
+                bdz: m.block_dims[2] as i32,
+                cnx: m.coarse.dims[0] as i32,
+                cny: m.coarse.dims[1] as i32,
+                cnz: m.coarse.dims[2] as i32,
+                symAxis: m.sym_axis,
+            },
+            $m::SdfTwoLevelGeom_lay_F64 {
+                fineOrigin: v3(m.origin),
+                fineSpacing: v3(m.spacing),
+                coarseOrigin: v3(m.coarse.origin),
+                coarseSpacing: v3(m.coarse.spacing),
+                symValue: m.sym_value,
+            },
+        )
+    }};
 }
 
 impl BrickBuffersF64 {
@@ -1285,79 +1208,8 @@ impl BrickBuffersF64 {
         let pool = rt.buffer_from_slice(pool_f64).map_err(|e| e.to_string())?;
         let slots = rt.buffer_from_slice(slots_i32).map_err(|e| e.to_string())?;
         let coarse = rt.buffer_from_slice(coarse_f64).map_err(|e| e.to_string())?;
-
-        let dims0 = g0::SdfTwoLevelDims {
-            nx: m.dims[0] as i32,
-            ny: m.dims[1] as i32,
-            nz: m.dims[2] as i32,
-            blockSize: m.block_size as i32,
-            bdx: m.block_dims[0] as i32,
-            bdy: m.block_dims[1] as i32,
-            bdz: m.block_dims[2] as i32,
-            cnx: m.coarse.dims[0] as i32,
-            cny: m.coarse.dims[1] as i32,
-            cnz: m.coarse.dims[2] as i32,
-            symAxis: m.sym_axis,
-        };
-        let geom0 = g0::SdfTwoLevelGeom_lay_F64 {
-            fineOrigin: g0::Vec3_F64 {
-                x: m.origin[0],
-                y: m.origin[1],
-                z: m.origin[2],
-            },
-            fineSpacing: g0::Vec3_F64 {
-                x: m.spacing[0],
-                y: m.spacing[1],
-                z: m.spacing[2],
-            },
-            coarseOrigin: g0::Vec3_F64 {
-                x: m.coarse.origin[0],
-                y: m.coarse.origin[1],
-                z: m.coarse.origin[2],
-            },
-            coarseSpacing: g0::Vec3_F64 {
-                x: m.coarse.spacing[0],
-                y: m.coarse.spacing[1],
-                z: m.coarse.spacing[2],
-            },
-            symValue: m.sym_value,
-        };
-        let dims2 = g2::SdfTwoLevelDims {
-            nx: dims0.nx,
-            ny: dims0.ny,
-            nz: dims0.nz,
-            blockSize: dims0.blockSize,
-            bdx: dims0.bdx,
-            bdy: dims0.bdy,
-            bdz: dims0.bdz,
-            cnx: dims0.cnx,
-            cny: dims0.cny,
-            cnz: dims0.cnz,
-            symAxis: dims0.symAxis,
-        };
-        let geom2 = g2::SdfTwoLevelGeom_lay_F64 {
-            fineOrigin: g2::Vec3_F64 {
-                x: m.origin[0],
-                y: m.origin[1],
-                z: m.origin[2],
-            },
-            fineSpacing: g2::Vec3_F64 {
-                x: m.spacing[0],
-                y: m.spacing[1],
-                z: m.spacing[2],
-            },
-            coarseOrigin: g2::Vec3_F64 {
-                x: m.coarse.origin[0],
-                y: m.coarse.origin[1],
-                z: m.coarse.origin[2],
-            },
-            coarseSpacing: g2::Vec3_F64 {
-                x: m.coarse.spacing[0],
-                y: m.coarse.spacing[1],
-                z: m.coarse.spacing[2],
-            },
-            symValue: m.sym_value,
-        };
+        let (dims0, geom0) = pack_sdf_two_level!(g0, m);
+        let (dims2, geom2) = pack_sdf_two_level!(g2, m);
         Ok(Self {
             pool,
             slots,
@@ -1372,65 +1224,18 @@ impl BrickBuffersF64 {
 
 /// Packs 3D `HwgGridCell` array for time-domain `hullwave_grad_td` (F64).
 pub fn pack_grid_cells_td_f64(spec: &TankGridSpec) -> Vec<gtd::HwgGridCell_lay_F64> {
-    let v3 = |p: g0::Vec3_F64| gtd::Vec3_F64 {
-        x: p.x,
-        y: p.y,
-        z: p.z,
-    };
-    pack_grid_cells_0dof(spec)
-        .into_iter()
-        .map(|c| gtd::HwgGridCell_lay_F64 {
-            pos: v3(c.pos),
-            wCell: v3(c.wCell),
-            dFace: v3(c.dFace),
-            dPlus: v3(c.dPlus),
-            dSpan: v3(c.dSpan),
-            sMid: gtd::Complex_F64 {
-                re: c.sMid.re,
-                im: c.sMid.im,
-            },
-            bMask: v3(c.bMask),
-            eMask: v3(c.eMask),
-            fMask: v3(c.fMask),
-            epsF: v3(c.epsF),
-        })
-        .collect()
+    pack_grid_cells_impl!(gtd, HwgGridCell_lay_F64, Vec3_F64, Complex_F64, f64, spec)
 }
 
 /// Packs 3D `HwgGridCell` array for time-domain `hullwave_grad_td` (native F32).
 pub fn pack_grid_cells_td_f32(spec: &TankGridSpec) -> Vec<gtd::HwgGridCell_lay_F32> {
-    let v3 = |p: g0::Vec3_F64| gtd::Vec3 {
-        x: p.x as f32,
-        y: p.y as f32,
-        z: p.z as f32,
-    };
-    pack_grid_cells_0dof(spec)
-        .into_iter()
-        .map(|c| gtd::HwgGridCell_lay_F32 {
-            pos: v3(c.pos),
-            wCell: v3(c.wCell),
-            dFace: v3(c.dFace),
-            dPlus: v3(c.dPlus),
-            dSpan: v3(c.dSpan),
-            sMid: gtd::Complex {
-                re: c.sMid.re as f32,
-                im: c.sMid.im as f32,
-            },
-            bMask: v3(c.bMask),
-            eMask: v3(c.eMask),
-            fMask: v3(c.fMask),
-            epsF: v3(c.epsF),
-        })
-        .collect()
+    pack_grid_cells_impl!(gtd, HwgGridCell_lay_F32, Vec3, Complex, f32, spec)
 }
 
-/// Packs 2D free-surface Fornberg stencil & sponge `HwgFsCell` table for time-domain `hullwave_grad_td`
-/// (skips steady Kelvin DtN matrix inversion). Returns `(fs_cells_f64, wsig)`.
-pub fn pack_fs_cells_td_f64(
+fn td_fs_tables(
     spec: &TankGridSpec,
-) -> Result<(Vec<gtd::HwgFsCell_lay_F64>, [f64; 5]), String> {
+) -> Result<(Vec<[f64; 5]>, Vec<[f64; 5]>, Vec<[f64; 5]>, Vec<[f64; 5]>, Vec<f64>, [f64; 5]), String> {
     spec.validate()?;
-    let (nx, ny, _) = spec.dims();
     let (wx1, wx4, _, _) = build_shift3d_stencil_1d(&spec.x)?;
     let (wy1, wy4, _, _) = build_shift3d_stencil_1d(&spec.y)?;
     let wsig = build_wsig(&spec.sig)?;
@@ -1443,85 +1248,31 @@ pub fn pack_fs_cells_td_f64(
         spec.sponge_ymin,
         spec.sponge_ymax,
     );
-    let mut out = Vec::with_capacity(nx * ny);
-    for ix in 0..nx {
-        for iy in 0..ny {
-            let idx = ix * ny + iy;
-            out.push(gtd::HwgFsCell_lay_F64 {
-                pos: gtd::Complex_F64 {
-                    re: spec.x[ix],
-                    im: spec.y[iy],
-                },
-                sW: 1.0,
-                nu: nu[idx],
-                d1Xm2: wx1[ix][0],
-                d1Xm1: wx1[ix][1],
-                d1X0: wx1[ix][2],
-                d1Xp1: wx1[ix][3],
-                d1Xp2: wx1[ix][4],
-                d4Xm2: wx4[ix][0],
-                d4Xm1: wx4[ix][1],
-                d4X0: wx4[ix][2],
-                d4Xp1: wx4[ix][3],
-                d4Xp2: wx4[ix][4],
-                d1Ym2: wy1[iy][0],
-                d1Ym1: wy1[iy][1],
-                d1Y0: wy1[iy][2],
-                d1Yp1: wy1[iy][3],
-                d1Yp2: wy1[iy][4],
-                d4Ym2: wy4[iy][0],
-                d4Ym1: wy4[iy][1],
-                d4Y0: wy4[iy][2],
-                d4Yp1: wy4[iy][3],
-                d4Yp2: wy4[iy][4],
-            });
-        }
-    }
-    Ok((out, wsig))
+    Ok((wx1, wx4, wy1, wy4, nu, wsig))
+}
+
+/// Packs 2D free-surface Fornberg stencil & sponge `HwgFsCell` table for time-domain `hullwave_grad_td`
+/// (skips steady Kelvin DtN matrix inversion). Returns `(fs_cells_f64, wsig)`.
+pub fn pack_fs_cells_td_f64(
+    spec: &TankGridSpec,
+) -> Result<(Vec<gtd::HwgFsCell_lay_F64>, [f64; 5]), String> {
+    let (wx1, wx4, wy1, wy4, nu, wsig) = td_fs_tables(spec)?;
+    let cells = pack_fs_cells_from_tables!(
+        gtd, HwgFsCell_lay_F64, Complex_F64, f64,
+        spec, &wx1, &wx4, &wy1, &wy4, None, &nu
+    );
+    Ok((cells, wsig))
 }
 
 /// Native-F32 counterpart of [`pack_fs_cells_td_f64`].
 pub fn pack_fs_cells_td_f32(
     spec: &TankGridSpec,
 ) -> Result<(Vec<gtd::HwgFsCell_lay_F32>, [f32; 5]), String> {
-    let (cells64, wsig64) = pack_fs_cells_td_f64(spec)?;
-    let cells32 = cells64
-        .into_iter()
-        .map(|c| gtd::HwgFsCell_lay_F32 {
-            pos: gtd::Complex {
-                re: c.pos.re as f32,
-                im: c.pos.im as f32,
-            },
-            sW: c.sW as f32,
-            nu: c.nu as f32,
-            d1Xm2: c.d1Xm2 as f32,
-            d1Xm1: c.d1Xm1 as f32,
-            d1X0: c.d1X0 as f32,
-            d1Xp1: c.d1Xp1 as f32,
-            d1Xp2: c.d1Xp2 as f32,
-            d4Xm2: c.d4Xm2 as f32,
-            d4Xm1: c.d4Xm1 as f32,
-            d4X0: c.d4X0 as f32,
-            d4Xp1: c.d4Xp1 as f32,
-            d4Xp2: c.d4Xp2 as f32,
-            d1Ym2: c.d1Ym2 as f32,
-            d1Ym1: c.d1Ym1 as f32,
-            d1Y0: c.d1Y0 as f32,
-            d1Yp1: c.d1Yp1 as f32,
-            d1Yp2: c.d1Yp2 as f32,
-            d4Ym2: c.d4Ym2 as f32,
-            d4Ym1: c.d4Ym1 as f32,
-            d4Y0: c.d4Y0 as f32,
-            d4Yp1: c.d4Yp1 as f32,
-            d4Yp2: c.d4Yp2 as f32,
-        })
-        .collect();
-    let wsig32 = [
-        wsig64[0] as f32,
-        wsig64[1] as f32,
-        wsig64[2] as f32,
-        wsig64[3] as f32,
-        wsig64[4] as f32,
-    ];
-    Ok((cells32, wsig32))
+    let (wx1, wx4, wy1, wy4, nu, wsig64) = td_fs_tables(spec)?;
+    let cells = pack_fs_cells_from_tables!(
+        gtd, HwgFsCell_lay_F32, Complex, f32,
+        spec, &wx1, &wx4, &wy1, &wy4, None, &nu
+    );
+    let wsig32 = wsig64.map(|v| v as f32);
+    Ok((cells, wsig32))
 }

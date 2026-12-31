@@ -455,6 +455,604 @@ fn build_initial_u0_f64(
     out
 }
 
+macro_rules! impl_td_precision {
+    (
+        $prec_str:literal,
+        $scalar:ty,
+        $vec3:ident,
+        $cplx:ident,
+        $quat:ident,
+        $grid_cell:ty,
+        $fs_cell:ty,
+        $wave_comp:ty,
+        $rig_ty:ident,
+        $phys_ty:ident,
+        $rcfg_ty:ident,
+        $wsig_ty:ty,
+        $bgeom_ty:ty,
+        $cot_ty:ident,
+        $prep_ty:ident,
+        $pack_grid:ident,
+        $pack_fs:ident,
+        $pack_wsig:ident,
+        $brick_geom:ident,
+        $to_comp:ident,
+        $step_fn:ident,
+        $evolve_fn:ident,
+        $vjp_fn:ident,
+        $probe_fn:ident,
+        $evolve_wrap:ident,
+        $grad_wrap:ident,
+        $rollout_wrap:ident,
+        $tol_adjust:expr
+    ) => {
+        struct $prep_ty {
+            grid_buf: Buffer<$grid_cell>,
+            fs_buf: Buffer<$fs_cell>,
+            u0_buf: Buffer<td::$cplx>,
+            waves_buf: Buffer<$wave_comp>,
+            pool: Buffer<$scalar>,
+            slots: Buffer<i32>,
+            coarse: Buffer<$scalar>,
+            rig0: td::$rig_ty,
+            phys: td::$phys_ty,
+            rcfg: td::$rcfg_ty,
+            wsig: $wsig_ty,
+            dims: td::Tuple2_5,
+            bdims: td::SdfTwoLevelDims,
+            bgeom: $bgeom_ty,
+            pivot: td::$vec3,
+            pcg_tol: f64,
+        }
+
+        impl $prep_ty {
+            #[inline]
+            fn v3(a: [f64; 3]) -> td::$vec3 {
+                td::$vec3 {
+                    x: a[0] as $scalar,
+                    y: a[1] as $scalar,
+                    z: a[2] as $scalar,
+                }
+            }
+
+            fn build(
+                rt: &Runtime,
+                tank: &TankGridSpec,
+                brick: &SdfBrickArtifact,
+                rigid: &TdRigidSpec,
+                waves: &[TdWaveSpec],
+                cfg: &TdSeakeepingConfig,
+                mass: f64,
+                ib: [f64; 3],
+                buoyancy_probe: bool,
+            ) -> Result<Self, String> {
+                let (nx, ny, nz) = tank.dims();
+                let q0 = euler_zyx_to_quat(rigid.rpy0_rad);
+                let grid_buf = rt
+                    .buffer_from_slice(&$pack_grid(tank))
+                    .map_err(|e| e.to_string())?;
+                let (fs_cells, wsig) = $pack_fs(tank)?;
+                let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
+
+                let wave_list: Vec<TdWaveSpec> = if buoyancy_probe || waves.is_empty() {
+                    vec![TdWaveSpec::default()]
+                } else {
+                    waves.to_vec()
+                };
+                let has_waves = !buoyancy_probe && wave_list.iter().any(|w| w.amp_m.abs() > 0.0);
+                let wave_scale: $scalar = if has_waves { 1.0 } else { 0.0 };
+                let comps64: Vec<_> = wave_list
+                    .iter()
+                    .map(|w| w.to_comp_f64(tank.h_depth, cfg.grav))
+                    .collect();
+                let comps: Vec<$wave_comp> = wave_list
+                    .iter()
+                    .map(|w| w.$to_comp(tank.h_depth, cfg.grav))
+                    .collect();
+                let u0: Vec<td::$cplx> = build_initial_u0_f64(
+                    tank,
+                    &comps64,
+                    cfg.grav,
+                    !buoyancy_probe && cfg.superpose_waves && has_waves,
+                )
+                .into_iter()
+                .map(|c| td::$cplx {
+                    re: c.re as $scalar,
+                    im: c.im as $scalar,
+                })
+                .collect();
+                let u0_buf = rt.buffer_from_slice(&u0).map_err(|e| e.to_string())?;
+                let waves_buf = rt.buffer_from_slice(&comps).map_err(|e| e.to_string())?;
+
+                let pool_vec: Vec<$scalar> = if brick.pool.is_empty() {
+                    let e = brick.meta.block_size.max(4) + 2;
+                    vec![0.0 as $scalar; e * e * e]
+                } else {
+                    brick.pool.iter().map(|&v| v as $scalar).collect()
+                };
+                let coarse_vec: Vec<$scalar> =
+                    brick.coarse.iter().map(|&v| v as $scalar).collect();
+                let pool = rt.buffer_from_slice(&pool_vec).map_err(|e| e.to_string())?;
+                let slots = rt
+                    .buffer_from_slice(&brick.slots)
+                    .map_err(|e| e.to_string())?;
+                let coarse = rt
+                    .buffer_from_slice(&coarse_vec)
+                    .map_err(|e| e.to_string())?;
+
+                let cg = Self::v3(rigid.cg0);
+                let rig0 = td::$rig_ty {
+                    cg,
+                    quat: td::$quat {
+                        wx: td::$cplx {
+                            re: q0[0] as $scalar,
+                            im: q0[1] as $scalar,
+                        },
+                        yz: td::$cplx {
+                            re: q0[2] as $scalar,
+                            im: q0[3] as $scalar,
+                        },
+                    },
+                    vel: if buoyancy_probe {
+                        td::$vec3::default()
+                    } else {
+                        Self::v3(rigid.vel0)
+                    },
+                    omega: if buoyancy_probe {
+                        td::$vec3::default()
+                    } else {
+                        Self::v3(rigid.omega0)
+                    },
+                    accEff: td::$vec3::default(),
+                    alphaBEff: td::$vec3::default(),
+                    limitHits: 0,
+                };
+                let phys = td::$phys_ty {
+                    h: tank.h_depth as $scalar,
+                    rho: cfg.rho as $scalar,
+                    grav: cfg.grav as $scalar,
+                    uFrame: if buoyancy_probe { 0.0 } else { cfg.speed as $scalar },
+                    upwind: cfg.upwind as $scalar,
+                    waveScale: wave_scale,
+                    tFade: if buoyancy_probe { 0.0 } else { cfg.t_fade as $scalar },
+                    pcgMaxIt: cfg.pcg_max_it,
+                };
+                let rcfg = td::$rcfg_ty {
+                    mass: if buoyancy_probe { 1.0 } else { mass as $scalar },
+                    inertiaB: if buoyancy_probe {
+                        Self::v3([1.0, 1.0, 1.0])
+                    } else {
+                        Self::v3(ib)
+                    },
+                    gravity: cfg.grav as $scalar,
+                    gammaRelax: 1.0,
+                    omegaMoor: if buoyancy_probe { 0.0 } else { rigid.omega_moor as $scalar },
+                    fTare: if buoyancy_probe {
+                        td::$vec3::default()
+                    } else {
+                        Self::v3(rigid.f_tare)
+                    },
+                    mTare: if buoyancy_probe {
+                        td::$vec3::default()
+                    } else {
+                        Self::v3(rigid.m_tare)
+                    },
+                    posLim: if buoyancy_probe {
+                        Self::v3([1.0, 1.0, 1.0])
+                    } else {
+                        Self::v3(rigid.pos_lim)
+                    },
+                    cgRef: cg,
+                    dofMask: if buoyancy_probe { 0 } else { rigid.dof_mask },
+                };
+                let tol_fn: fn(f64, bool) -> f64 = $tol_adjust;
+                Ok(Self {
+                    grid_buf,
+                    fs_buf,
+                    u0_buf,
+                    waves_buf,
+                    pool,
+                    slots,
+                    coarse,
+                    rig0,
+                    phys,
+                    rcfg,
+                    wsig: $pack_wsig(wsig),
+                    dims: pack_dims3(nx, ny, nz),
+                    bdims: brick_dims_td(brick),
+                    bgeom: $brick_geom(brick),
+                    pivot: Self::v3(rigid.pivot),
+                    pcg_tol: tol_fn(cfg.pcg_tol, buoyancy_probe),
+                })
+            }
+        }
+
+        impl HullwaveTdSolver {
+            fn $probe_fn(
+                &self,
+                tank: &TankGridSpec,
+                brick: &SdfBrickArtifact,
+                rigid: &TdRigidSpec,
+                cfg: &TdSeakeepingConfig,
+            ) -> Result<f64, String> {
+                let p = $prep_ty::build(
+                    self.runtime(),
+                    tank,
+                    brick,
+                    rigid,
+                    &[],
+                    cfg,
+                    1.0,
+                    [1.0, 1.0, 1.0],
+                    true,
+                )?;
+                let (_, _, _, force, _) = self
+                    .kernels
+                    .$step_fn(
+                        &p.grid_buf,
+                        &p.fs_buf,
+                        &p.u0_buf,
+                        p.rig0,
+                        0.0,
+                        p.wsig,
+                        p.dims,
+                        cfg.dt as $scalar,
+                        p.phys,
+                        p.pcg_tol,
+                        &p.waves_buf,
+                        p.rcfg,
+                        &p.pool,
+                        &p.slots,
+                        &p.coarse,
+                        p.bdims,
+                        p.bgeom,
+                        p.pivot,
+                        rigid.demihull_offset as $scalar,
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(force.z as f64)
+            }
+
+            fn $evolve_wrap(
+                &self,
+                tank: &TankGridSpec,
+                brick: &SdfBrickArtifact,
+                rigid: &TdRigidSpec,
+                waves: &[TdWaveSpec],
+                cfg: &TdSeakeepingConfig,
+                mass: f64,
+                ib: [f64; 3],
+            ) -> Result<TdSeakeepingResult, String> {
+                let p = $prep_ty::build(
+                    self.runtime(),
+                    tank,
+                    brick,
+                    rigid,
+                    waves,
+                    cfg,
+                    mass,
+                    ib,
+                    false,
+                )?;
+                let out = self
+                    .kernels
+                    .$evolve_fn(
+                        &p.grid_buf,
+                        &p.fs_buf,
+                        &p.u0_buf,
+                        p.rig0,
+                        0.0,
+                        p.wsig,
+                        p.dims,
+                        cfg.dt as $scalar,
+                        cfg.steps as i32,
+                        cfg.avg_start_step as i32,
+                        p.phys,
+                        p.pcg_tol,
+                        &p.waves_buf,
+                        p.rcfg,
+                        &p.pool,
+                        &p.slots,
+                        &p.coarse,
+                        p.bdims,
+                        p.bgeom,
+                        p.pivot,
+                        rigid.demihull_offset as $scalar,
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(self.build_result(
+                    $prec_str,
+                    tank,
+                    cfg,
+                    rigid.dof_mask,
+                    mass,
+                    [out.cg.x as f64, out.cg.y as f64, out.cg.z as f64],
+                    [out.rpy.x as f64, out.rpy.y as f64, out.rpy.z as f64],
+                    [out.vel.x as f64, out.vel.y as f64, out.vel.z as f64],
+                    [out.omega.x as f64, out.omega.y as f64, out.omega.z as f64],
+                    [out.meanForce.x as f64, out.meanForce.y as f64, out.meanForce.z as f64],
+                    [out.meanMoment.x as f64, out.meanMoment.y as f64, out.meanMoment.z as f64],
+                    [out.meanMotSq.x as f64, out.meanMotSq.y as f64, out.meanMotSq.z as f64],
+                    [out.meanAccSq.x as f64, out.meanAccSq.y as f64, out.meanAccSq.z as f64],
+                    out.limitHits,
+                ))
+            }
+
+            fn $grad_wrap(
+                &self,
+                tank: &TankGridSpec,
+                brick: &SdfBrickArtifact,
+                rigid: &TdRigidSpec,
+                waves: &[TdWaveSpec],
+                cfg: &TdSeakeepingConfig,
+                weights: &TdObjectiveWeights,
+                mass: f64,
+                ib: [f64; 3],
+            ) -> Result<TdSeakeepingGradResult, String> {
+                let p = $prep_ty::build(
+                    self.runtime(),
+                    tank,
+                    brick,
+                    rigid,
+                    waves,
+                    cfg,
+                    mass,
+                    ib,
+                    false,
+                )?;
+                let d_out = td::$cot_ty {
+                    meanForce: $prep_ty::v3([weights.w_mean_fx, weights.w_mean_fy, weights.w_mean_fz]),
+                    meanMotSq: $prep_ty::v3([
+                        weights.w_mean_heave_sq,
+                        weights.w_mean_roll_sq,
+                        weights.w_mean_pitch_sq,
+                    ]),
+                    meanAccSq: $prep_ty::v3([0.0, 0.0, weights.w_mean_az_sq]),
+                    ..td::$cot_ty::default()
+                };
+                let (out, grad) = self
+                    .kernels
+                    .$vjp_fn(
+                        &p.grid_buf,
+                        &p.fs_buf,
+                        &p.u0_buf,
+                        p.rig0,
+                        0.0,
+                        p.wsig,
+                        p.dims,
+                        cfg.dt as $scalar,
+                        cfg.steps as i32,
+                        cfg.avg_start_step as i32,
+                        p.phys,
+                        p.pcg_tol,
+                        &p.waves_buf,
+                        p.rcfg,
+                        &p.pool,
+                        &p.slots,
+                        &p.coarse,
+                        p.bdims,
+                        p.bgeom,
+                        p.pivot,
+                        rigid.demihull_offset as $scalar,
+                        d_out,
+                    )
+                    .map_err(|e| e.to_string())?;
+                // Generated bindings map `pool` cotangent -> `grad.d_pcg_tol` and `coarse` cotangent -> `grad.d_waves`.
+                let d_pool: Vec<f64> = grad.d_pcg_tol.to_vec().into_iter().map(|v| v as f64).collect();
+                let d_coarse: Vec<f64> = grad.d_waves.to_vec().into_iter().map(|v| v as f64).collect();
+                let d_pool_l2 = d_pool.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let d_coarse_l2 = d_coarse.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let eval = self.build_result(
+                    $prec_str,
+                    tank,
+                    cfg,
+                    rigid.dof_mask,
+                    mass,
+                    [out.cg.x as f64, out.cg.y as f64, out.cg.z as f64],
+                    [out.rpy.x as f64, out.rpy.y as f64, out.rpy.z as f64],
+                    [out.vel.x as f64, out.vel.y as f64, out.vel.z as f64],
+                    [out.omega.x as f64, out.omega.y as f64, out.omega.z as f64],
+                    [out.meanForce.x as f64, out.meanForce.y as f64, out.meanForce.z as f64],
+                    [out.meanMoment.x as f64, out.meanMoment.y as f64, out.meanMoment.z as f64],
+                    [out.meanMotSq.x as f64, out.meanMotSq.y as f64, out.meanMotSq.z as f64],
+                    [out.meanAccSq.x as f64, out.meanAccSq.y as f64, out.meanAccSq.z as f64],
+                    out.limitHits,
+                );
+                let objective = weights.w_mean_fx * eval.mean_force_n[0]
+                    + weights.w_mean_fy * eval.mean_force_n[1]
+                    + weights.w_mean_fz * eval.mean_force_n[2]
+                    + weights.w_mean_heave_sq * eval.mean_mot_sq[0]
+                    + weights.w_mean_roll_sq * eval.mean_mot_sq[1]
+                    + weights.w_mean_pitch_sq * eval.mean_mot_sq[2]
+                    + weights.w_mean_az_sq * eval.mean_acc_sq[2];
+                Ok(TdSeakeepingGradResult {
+                    eval,
+                    objective,
+                    d_pool_l2,
+                    d_coarse_l2,
+                    d_pool,
+                    d_coarse,
+                })
+            }
+
+            fn $rollout_wrap(
+                &self,
+                tank: &TankGridSpec,
+                brick: &SdfBrickArtifact,
+                rigid: &TdRigidSpec,
+                waves: &[TdWaveSpec],
+                cfg: &TdSeakeepingConfig,
+                mass: f64,
+                ib: [f64; 3],
+                sum_f: &mut [f64; 3],
+                sum_m: &mut [f64; 3],
+                sum_mot_sq: &mut [f64; 3],
+                sum_acc_sq: &mut [f64; 3],
+                rows: &mut Vec<Vec<f64>>,
+            ) -> Result<(&'static str, [f64; 3], [f64; 3], [f64; 3], [f64; 3], i32), String> {
+                let p = $prep_ty::build(
+                    self.runtime(),
+                    tank,
+                    brick,
+                    rigid,
+                    waves,
+                    cfg,
+                    mass,
+                    ib,
+                    false,
+                )?;
+                let mut u_buf = p.u0_buf;
+                let mut rig = p.rig0;
+                let mut t_cur: $scalar = 0.0;
+                for step in 0..cfg.steps {
+                    let (u_next, rig_next, t_next, f_step, m_step) = self
+                        .kernels
+                        .$step_fn(
+                            &p.grid_buf,
+                            &p.fs_buf,
+                            &u_buf,
+                            rig,
+                            t_cur,
+                            p.wsig,
+                            p.dims,
+                            cfg.dt as $scalar,
+                            p.phys,
+                            p.pcg_tol,
+                            &p.waves_buf,
+                            p.rcfg,
+                            &p.pool,
+                            &p.slots,
+                            &p.coarse,
+                            p.bdims,
+                            p.bgeom,
+                            p.pivot,
+                            rigid.demihull_offset as $scalar,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    u_buf = u_next;
+                    rig = rig_next;
+                    t_cur = t_next;
+                    let rpy_deg = quat_to_euler_zyx_deg([
+                        rig.quat.wx.re as f64,
+                        rig.quat.wx.im as f64,
+                        rig.quat.yz.re as f64,
+                        rig.quat.yz.im as f64,
+                    ]);
+                    if step >= cfg.avg_start_step {
+                        sum_f[0] += f_step.x as f64;
+                        sum_f[1] += f_step.y as f64;
+                        sum_f[2] += f_step.z as f64;
+                        sum_m[0] += m_step.x as f64;
+                        sum_m[1] += m_step.y as f64;
+                        sum_m[2] += m_step.z as f64;
+                        let dh = (rig.cg.z as f64) - rigid.cg0[2];
+                        sum_mot_sq[0] += dh * dh;
+                        sum_mot_sq[1] += rpy_deg[0].to_radians().powi(2);
+                        sum_mot_sq[2] += rpy_deg[1].to_radians().powi(2);
+                        let ax = rig.accEff.x as f64;
+                        let ay = rig.accEff.y as f64;
+                        let az = rig.accEff.z as f64;
+                        sum_acc_sq[0] += ax * ax;
+                        sum_acc_sq[1] += ay * ay;
+                        sum_acc_sq[2] += az * az;
+                    }
+                    rows.push(vec![
+                        t_cur as f64,
+                        rig.cg.x as f64,
+                        rig.cg.y as f64,
+                        rig.cg.z as f64,
+                        rpy_deg[0],
+                        rpy_deg[1],
+                        rpy_deg[2],
+                        f_step.x as f64,
+                        f_step.y as f64,
+                        f_step.z as f64,
+                        m_step.x as f64,
+                        m_step.y as f64,
+                        m_step.z as f64,
+                    ]);
+                }
+                let rpy_end = quat_to_euler_zyx_deg([
+                    rig.quat.wx.re as f64,
+                    rig.quat.wx.im as f64,
+                    rig.quat.yz.re as f64,
+                    rig.quat.yz.im as f64,
+                ]);
+                Ok((
+                    $prec_str,
+                    [rig.cg.x as f64, rig.cg.y as f64, rig.cg.z as f64],
+                    rpy_end,
+                    [rig.vel.x as f64, rig.vel.y as f64, rig.vel.z as f64],
+                    [rig.omega.x as f64, rig.omega.y as f64, rig.omega.z as f64],
+                    rig.limitHits,
+                ))
+            }
+        }
+    };
+}
+
+impl_td_precision!(
+    "f32",
+    f32,
+    Vec3,
+    Complex,
+    Quat2x2,
+    td::HwgGridCell_lay_F32,
+    td::HwgFsCell_lay_F32,
+    td::HwTdWaveComp_lay_F32,
+    Rigid6State_lay_F32,
+    HwTdPhysCfg_lay_F32,
+    Rigid6Cfg_lay_F32,
+    td::Tuple2_7,
+    td::SdfTwoLevelGeom_lay_F32,
+    HwTdEvolveOutF32__Cot,
+    TdPreparedF32,
+    pack_grid_cells_td_f32,
+    pack_fs_cells_td_f32,
+    pack_wsig_f32,
+    brick_geom_td_f32,
+    to_comp_f32,
+    hw_grad_td_step_f32,
+    hw_grad_td_evolve_f32,
+    hw_grad_td_evolve_f32_vjp,
+    probe_buoyancy_fz_f32,
+    eval_evolve_f32,
+    eval_evolve_grad_f32,
+    rollout_f32,
+    |tol, _| tol.max(1.0e-6)
+);
+
+impl_td_precision!(
+    "f64",
+    f64,
+    Vec3_F64,
+    Complex_F64,
+    Quat2x2_F64,
+    td::HwgGridCell_lay_F64,
+    td::HwgFsCell_lay_F64,
+    td::HwTdWaveComp_lay_F64,
+    Rigid6State_lay_F64,
+    HwTdPhysCfg_lay_F64,
+    Rigid6Cfg_lay_F64,
+    td::Tuple2,
+    td::SdfTwoLevelGeom_lay_F64,
+    HwTdEvolveOut__Cot,
+    TdPreparedF64,
+    pack_grid_cells_td_f64,
+    pack_fs_cells_td_f64,
+    pack_wsig_f64,
+    brick_geom_td_f64,
+    to_comp_f64,
+    hw_grad_td_step_f64,
+    hw_grad_td_evolve_f64,
+    hw_grad_td_evolve_f64_vjp,
+    probe_buoyancy_fz_f64,
+    eval_evolve_f64,
+    eval_evolve_grad_f64,
+    rollout_f64,
+    |tol, probe| if probe { tol.min(1.0e-8) } else { tol }
+);
+
 /// Differentiable time-domain 6-DOF cut-cell potential-flow seakeeping solver (`hullwave_grad_td`).
 pub struct HullwaveTdSolver {
     kernels: td::HullwaveGradTdKernels,
@@ -482,184 +1080,10 @@ impl HullwaveTdSolver {
         } else {
             // Single calm-water fixed-pose step at U=0 gives exact cut-cell buoyancy `Fz0`.
             // Dispatch native F32 when `cfg.use_f32` is requested so Metal `--f32` never invokes an F64 kernel.
-            let rt = self.runtime();
-            let (nx, ny, nz) = tank.dims();
-            let nf = nx * ny;
-            let q0 = euler_zyx_to_quat(rigid.rpy0_rad);
             let fz0 = if cfg.use_f32 {
-                let grid_buf = rt
-                    .buffer_from_slice(&pack_grid_cells_td_f32(tank))
-                    .map_err(|e| e.to_string())?;
-                let (fs_cells, wsig) = pack_fs_cells_td_f32(tank)?;
-                let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
-                let u0 = rt
-                    .buffer_from_slice(&vec![td::Complex { re: 0.0, im: 0.0 }; nf])
-                    .map_err(|e| e.to_string())?;
-                let rig0 = td::Rigid6State_lay_F32 {
-                    cg: td::Vec3 {
-                        x: rigid.cg0[0] as f32,
-                        y: rigid.cg0[1] as f32,
-                        z: rigid.cg0[2] as f32,
-                    },
-                    quat: td::Quat2x2 {
-                        wx: td::Complex {
-                            re: q0[0] as f32,
-                            im: q0[1] as f32,
-                        },
-                        yz: td::Complex {
-                            re: q0[2] as f32,
-                            im: q0[3] as f32,
-                        },
-                    },
-                    vel: td::Vec3::default(),
-                    omega: td::Vec3::default(),
-                    accEff: td::Vec3::default(),
-                    alphaBEff: td::Vec3::default(),
-                    limitHits: 0,
-                };
-                let phys0 = td::HwTdPhysCfg_lay_F32 {
-                    h: tank.h_depth as f32,
-                    rho: cfg.rho as f32,
-                    grav: cfg.grav as f32,
-                    uFrame: 0.0,
-                    upwind: cfg.upwind as f32,
-                    waveScale: 0.0,
-                    tFade: 0.0,
-                    pcgMaxIt: cfg.pcg_max_it,
-                };
-                let w0 = rt
-                    .buffer_from_slice(&[TdWaveSpec::default().to_comp_f32(tank.h_depth, cfg.grav)])
-                    .map_err(|e| e.to_string())?;
-                let rcfg0 = td::Rigid6Cfg_lay_F32 {
-                    mass: 1.0,
-                    inertiaB: td::Vec3 {
-                        x: 1.0,
-                        y: 1.0,
-                        z: 1.0,
-                    },
-                    gravity: cfg.grav as f32,
-                    gammaRelax: 1.0,
-                    omegaMoor: 0.0,
-                    fTare: td::Vec3::default(),
-                    mTare: td::Vec3::default(),
-                    posLim: td::Vec3 {
-                        x: 1.0,
-                        y: 1.0,
-                        z: 1.0,
-                    },
-                    cgRef: rig0.cg,
-                    dofMask: 0,
-                };
-                let (pool, slots, coarse) = self.upload_brick_f32(brick)?;
-                let (_, _, _, force, _) = self
-                    .kernels
-                    .hw_grad_td_step_f32(
-                        &grid_buf,
-                        &fs_buf,
-                        &u0,
-                        rig0,
-                        0.0,
-                        pack_wsig_f32(wsig),
-                        pack_dims3(nx, ny, nz),
-                        cfg.dt as f32,
-                        phys0,
-                        cfg.pcg_tol.max(1.0e-6),
-                        &w0,
-                        rcfg0,
-                        &pool,
-                        &slots,
-                        &coarse,
-                        brick_dims_td(brick),
-                        brick_geom_td_f32(brick),
-                        td::Vec3 {
-                            x: rigid.pivot[0] as f32,
-                            y: rigid.pivot[1] as f32,
-                            z: rigid.pivot[2] as f32,
-                        },
-                        rigid.demihull_offset as f32,
-                    )
-                    .map_err(|e| e.to_string())?;
-                force.z as f64
+                self.probe_buoyancy_fz_f32(tank, brick, rigid, cfg)?
             } else {
-                let grid_buf = rt
-                    .buffer_from_slice(&pack_grid_cells_td_f64(tank))
-                    .map_err(|e| e.to_string())?;
-                let (fs_cells, wsig) = pack_fs_cells_td_f64(tank)?;
-                let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
-                let u0 = rt
-                    .buffer_from_slice(&vec![td::Complex_F64 { re: 0.0, im: 0.0 }; nf])
-                    .map_err(|e| e.to_string())?;
-                let rig0 = td::Rigid6State_lay_F64 {
-                    cg: td::Vec3_F64 {
-                        x: rigid.cg0[0],
-                        y: rigid.cg0[1],
-                        z: rigid.cg0[2],
-                    },
-                    quat: td::Quat2x2_F64 {
-                        wx: td::Complex_F64 { re: q0[0], im: q0[1] },
-                        yz: td::Complex_F64 { re: q0[2], im: q0[3] },
-                    },
-                    vel: td::Vec3_F64::default(),
-                    omega: td::Vec3_F64::default(),
-                    accEff: td::Vec3_F64::default(),
-                    alphaBEff: td::Vec3_F64::default(),
-                    limitHits: 0,
-                };
-                let phys0 = td::HwTdPhysCfg_lay_F64 {
-                    h: tank.h_depth,
-                    rho: cfg.rho,
-                    grav: cfg.grav,
-                    uFrame: 0.0,
-                    upwind: cfg.upwind,
-                    waveScale: 0.0,
-                    tFade: 0.0,
-                    pcgMaxIt: cfg.pcg_max_it,
-                };
-                let w0 = rt
-                    .buffer_from_slice(&[TdWaveSpec::default().to_comp_f64(tank.h_depth, cfg.grav)])
-                    .map_err(|e| e.to_string())?;
-                let rcfg0 = td::Rigid6Cfg_lay_F64 {
-                    mass: 1.0,
-                    inertiaB: td::Vec3_F64 { x: 1.0, y: 1.0, z: 1.0 },
-                    gravity: cfg.grav,
-                    gammaRelax: 1.0,
-                    omegaMoor: 0.0,
-                    fTare: td::Vec3_F64::default(),
-                    mTare: td::Vec3_F64::default(),
-                    posLim: td::Vec3_F64 { x: 1.0, y: 1.0, z: 1.0 },
-                    cgRef: rig0.cg,
-                    dofMask: 0,
-                };
-                let (pool, slots, coarse) = self.upload_brick_f64(brick)?;
-                let (_, _, _, force, _) = self
-                    .kernels
-                    .hw_grad_td_step_f64(
-                        &grid_buf,
-                        &fs_buf,
-                        &u0,
-                        rig0,
-                        0.0,
-                        pack_wsig_f64(wsig),
-                        pack_dims3(nx, ny, nz),
-                        cfg.dt,
-                        phys0,
-                        cfg.pcg_tol.min(1.0e-8),
-                        &w0,
-                        rcfg0,
-                        &pool,
-                        &slots,
-                        &coarse,
-                        brick_dims_td(brick),
-                        brick_geom_td_f64(brick),
-                        td::Vec3_F64 {
-                            x: rigid.pivot[0],
-                            y: rigid.pivot[1],
-                            z: rigid.pivot[2],
-                        },
-                        rigid.demihull_offset,
-                    )
-                    .map_err(|e| e.to_string())?;
-                force.z
+                self.probe_buoyancy_fz_f64(tank, brick, rigid, cfg)?
             };
             let m_est = fz0 / cfg.grav.max(1.0e-6);
             if !m_est.is_finite() || m_est <= 1.0e-6 {
@@ -671,49 +1095,6 @@ impl HullwaveTdSolver {
         };
         let ib = resolve_inertia(brick, mass, rigid.inertia_b);
         Ok((mass, ib))
-    }
-
-    fn upload_brick_f64(
-        &self,
-        brick: &SdfBrickArtifact,
-    ) -> Result<(Buffer<f64>, Buffer<i32>, Buffer<f64>), String> {
-        let rt = self.runtime();
-        let pool_f64: Vec<f64> = if brick.pool.is_empty() {
-            let e = brick.meta.block_size.max(4) + 2;
-            vec![0.0; e * e * e]
-        } else {
-            brick.pool.iter().map(|&v| v as f64).collect()
-        };
-        let coarse_f64: Vec<f64> = brick.coarse.iter().map(|&v| v as f64).collect();
-        let pool = rt.buffer_from_slice(&pool_f64).map_err(|e| e.to_string())?;
-        let slots = rt
-            .buffer_from_slice(&brick.slots)
-            .map_err(|e| e.to_string())?;
-        let coarse = rt
-            .buffer_from_slice(&coarse_f64)
-            .map_err(|e| e.to_string())?;
-        Ok((pool, slots, coarse))
-    }
-
-    fn upload_brick_f32(
-        &self,
-        brick: &SdfBrickArtifact,
-    ) -> Result<(Buffer<f32>, Buffer<i32>, Buffer<f32>), String> {
-        let rt = self.runtime();
-        let pool_f32: Vec<f32> = if brick.pool.is_empty() {
-            let e = brick.meta.block_size.max(4) + 2;
-            vec![0.0; e * e * e]
-        } else {
-            brick.pool.clone()
-        };
-        let pool = rt.buffer_from_slice(&pool_f32).map_err(|e| e.to_string())?;
-        let slots = rt
-            .buffer_from_slice(&brick.slots)
-            .map_err(|e| e.to_string())?;
-        let coarse = rt
-            .buffer_from_slice(&brick.coarse)
-            .map_err(|e| e.to_string())?;
-        Ok((pool, slots, coarse))
     }
 
     fn build_result(
@@ -773,288 +1154,10 @@ impl HullwaveTdSolver {
         cfg: &TdSeakeepingConfig,
     ) -> Result<TdSeakeepingResult, String> {
         let (mass, ib) = self.resolve_mass_and_inertia(tank, brick, rigid, cfg)?;
-        let (nx, ny, nz) = tank.dims();
-        let rt = self.runtime();
-        let wave_list: Vec<TdWaveSpec> = if waves.is_empty() {
-            vec![TdWaveSpec::default()]
-        } else {
-            waves.to_vec()
-        };
-        let has_waves = wave_list.iter().any(|w| w.amp_m.abs() > 0.0);
-        let wave_scale = if has_waves { 1.0 } else { 0.0 };
-        let q0 = euler_zyx_to_quat(rigid.rpy0_rad);
-
         if cfg.use_f32 {
-            let grid_buf = rt
-                .buffer_from_slice(&pack_grid_cells_td_f32(tank))
-                .map_err(|e| e.to_string())?;
-            let (fs_cells, wsig) = pack_fs_cells_td_f32(tank)?;
-            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
-            let comps64: Vec<_> = wave_list
-                .iter()
-                .map(|w| w.to_comp_f64(tank.h_depth, cfg.grav))
-                .collect();
-            let comps32: Vec<_> = wave_list
-                .iter()
-                .map(|w| w.to_comp_f32(tank.h_depth, cfg.grav))
-                .collect();
-            let u0_64 = build_initial_u0_f64(tank, &comps64, cfg.grav, cfg.superpose_waves && has_waves);
-            let u0_32: Vec<_> = u0_64
-                .into_iter()
-                .map(|c| td::Complex {
-                    re: c.re as f32,
-                    im: c.im as f32,
-                })
-                .collect();
-            let u0_buf = rt.buffer_from_slice(&u0_32).map_err(|e| e.to_string())?;
-            let waves_buf = rt.buffer_from_slice(&comps32).map_err(|e| e.to_string())?;
-            let (pool, slots, coarse) = self.upload_brick_f32(brick)?;
-            let rig0 = td::Rigid6State_lay_F32 {
-                cg: td::Vec3 {
-                    x: rigid.cg0[0] as f32,
-                    y: rigid.cg0[1] as f32,
-                    z: rigid.cg0[2] as f32,
-                },
-                quat: td::Quat2x2 {
-                    wx: td::Complex { re: q0[0] as f32, im: q0[1] as f32 },
-                    yz: td::Complex { re: q0[2] as f32, im: q0[3] as f32 },
-                },
-                vel: td::Vec3 {
-                    x: rigid.vel0[0] as f32,
-                    y: rigid.vel0[1] as f32,
-                    z: rigid.vel0[2] as f32,
-                },
-                omega: td::Vec3 {
-                    x: rigid.omega0[0] as f32,
-                    y: rigid.omega0[1] as f32,
-                    z: rigid.omega0[2] as f32,
-                },
-                accEff: td::Vec3::default(),
-                alphaBEff: td::Vec3::default(),
-                limitHits: 0,
-            };
-            let phys = td::HwTdPhysCfg_lay_F32 {
-                h: tank.h_depth as f32,
-                rho: cfg.rho as f32,
-                grav: cfg.grav as f32,
-                uFrame: cfg.speed as f32,
-                upwind: cfg.upwind as f32,
-                waveScale: wave_scale as f32,
-                tFade: cfg.t_fade as f32,
-                pcgMaxIt: cfg.pcg_max_it,
-            };
-            let rcfg = td::Rigid6Cfg_lay_F32 {
-                mass: mass as f32,
-                inertiaB: td::Vec3 {
-                    x: ib[0] as f32,
-                    y: ib[1] as f32,
-                    z: ib[2] as f32,
-                },
-                gravity: cfg.grav as f32,
-                gammaRelax: 1.0,
-                omegaMoor: rigid.omega_moor as f32,
-                fTare: td::Vec3 {
-                    x: rigid.f_tare[0] as f32,
-                    y: rigid.f_tare[1] as f32,
-                    z: rigid.f_tare[2] as f32,
-                },
-                mTare: td::Vec3 {
-                    x: rigid.m_tare[0] as f32,
-                    y: rigid.m_tare[1] as f32,
-                    z: rigid.m_tare[2] as f32,
-                },
-                posLim: td::Vec3 {
-                    x: rigid.pos_lim[0] as f32,
-                    y: rigid.pos_lim[1] as f32,
-                    z: rigid.pos_lim[2] as f32,
-                },
-                cgRef: rig0.cg,
-                dofMask: rigid.dof_mask,
-            };
-            let out = self
-                .kernels
-                .hw_grad_td_evolve_f32(
-                    &grid_buf,
-                    &fs_buf,
-                    &u0_buf,
-                    rig0,
-                    0.0,
-                    pack_wsig_f32(wsig),
-                    pack_dims3(nx, ny, nz),
-                    cfg.dt as f32,
-                    cfg.steps as i32,
-                    cfg.avg_start_step as i32,
-                    phys,
-                    cfg.pcg_tol.max(1.0e-6),
-                    &waves_buf,
-                    rcfg,
-                    &pool,
-                    &slots,
-                    &coarse,
-                    brick_dims_td(brick),
-                    brick_geom_td_f32(brick),
-                    td::Vec3 {
-                        x: rigid.pivot[0] as f32,
-                        y: rigid.pivot[1] as f32,
-                        z: rigid.pivot[2] as f32,
-                    },
-                    rigid.demihull_offset as f32,
-                )
-                .map_err(|e| e.to_string())?;
-            Ok(self.build_result(
-                "f32",
-                tank,
-                cfg,
-                rigid.dof_mask,
-                mass,
-                [out.cg.x as f64, out.cg.y as f64, out.cg.z as f64],
-                [out.rpy.x as f64, out.rpy.y as f64, out.rpy.z as f64],
-                [out.vel.x as f64, out.vel.y as f64, out.vel.z as f64],
-                [out.omega.x as f64, out.omega.y as f64, out.omega.z as f64],
-                [
-                    out.meanForce.x as f64,
-                    out.meanForce.y as f64,
-                    out.meanForce.z as f64,
-                ],
-                [
-                    out.meanMoment.x as f64,
-                    out.meanMoment.y as f64,
-                    out.meanMoment.z as f64,
-                ],
-                [
-                    out.meanMotSq.x as f64,
-                    out.meanMotSq.y as f64,
-                    out.meanMotSq.z as f64,
-                ],
-                [
-                    out.meanAccSq.x as f64,
-                    out.meanAccSq.y as f64,
-                    out.meanAccSq.z as f64,
-                ],
-                out.limitHits,
-            ))
+            self.eval_evolve_f32(tank, brick, rigid, waves, cfg, mass, ib)
         } else {
-            let grid_buf = rt
-                .buffer_from_slice(&pack_grid_cells_td_f64(tank))
-                .map_err(|e| e.to_string())?;
-            let (fs_cells, wsig) = pack_fs_cells_td_f64(tank)?;
-            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
-            let comps64: Vec<_> = wave_list
-                .iter()
-                .map(|w| w.to_comp_f64(tank.h_depth, cfg.grav))
-                .collect();
-            let u0 = build_initial_u0_f64(tank, &comps64, cfg.grav, cfg.superpose_waves && has_waves);
-            let u0_buf = rt.buffer_from_slice(&u0).map_err(|e| e.to_string())?;
-            let waves_buf = rt.buffer_from_slice(&comps64).map_err(|e| e.to_string())?;
-            let (pool, slots, coarse) = self.upload_brick_f64(brick)?;
-            let rig0 = td::Rigid6State_lay_F64 {
-                cg: td::Vec3_F64 {
-                    x: rigid.cg0[0],
-                    y: rigid.cg0[1],
-                    z: rigid.cg0[2],
-                },
-                quat: td::Quat2x2_F64 {
-                    wx: td::Complex_F64 { re: q0[0], im: q0[1] },
-                    yz: td::Complex_F64 { re: q0[2], im: q0[3] },
-                },
-                vel: td::Vec3_F64 {
-                    x: rigid.vel0[0],
-                    y: rigid.vel0[1],
-                    z: rigid.vel0[2],
-                },
-                omega: td::Vec3_F64 {
-                    x: rigid.omega0[0],
-                    y: rigid.omega0[1],
-                    z: rigid.omega0[2],
-                },
-                accEff: td::Vec3_F64::default(),
-                alphaBEff: td::Vec3_F64::default(),
-                limitHits: 0,
-            };
-            let phys = td::HwTdPhysCfg_lay_F64 {
-                h: tank.h_depth,
-                rho: cfg.rho,
-                grav: cfg.grav,
-                uFrame: cfg.speed,
-                upwind: cfg.upwind,
-                waveScale: wave_scale,
-                tFade: cfg.t_fade,
-                pcgMaxIt: cfg.pcg_max_it,
-            };
-            let rcfg = td::Rigid6Cfg_lay_F64 {
-                mass,
-                inertiaB: td::Vec3_F64 {
-                    x: ib[0],
-                    y: ib[1],
-                    z: ib[2],
-                },
-                gravity: cfg.grav,
-                gammaRelax: 1.0,
-                omegaMoor: rigid.omega_moor,
-                fTare: td::Vec3_F64 {
-                    x: rigid.f_tare[0],
-                    y: rigid.f_tare[1],
-                    z: rigid.f_tare[2],
-                },
-                mTare: td::Vec3_F64 {
-                    x: rigid.m_tare[0],
-                    y: rigid.m_tare[1],
-                    z: rigid.m_tare[2],
-                },
-                posLim: td::Vec3_F64 {
-                    x: rigid.pos_lim[0],
-                    y: rigid.pos_lim[1],
-                    z: rigid.pos_lim[2],
-                },
-                cgRef: rig0.cg,
-                dofMask: rigid.dof_mask,
-            };
-            let out = self
-                .kernels
-                .hw_grad_td_evolve_f64(
-                    &grid_buf,
-                    &fs_buf,
-                    &u0_buf,
-                    rig0,
-                    0.0,
-                    pack_wsig_f64(wsig),
-                    pack_dims3(nx, ny, nz),
-                    cfg.dt,
-                    cfg.steps as i32,
-                    cfg.avg_start_step as i32,
-                    phys,
-                    cfg.pcg_tol,
-                    &waves_buf,
-                    rcfg,
-                    &pool,
-                    &slots,
-                    &coarse,
-                    brick_dims_td(brick),
-                    brick_geom_td_f64(brick),
-                    td::Vec3_F64 {
-                        x: rigid.pivot[0],
-                        y: rigid.pivot[1],
-                        z: rigid.pivot[2],
-                    },
-                    rigid.demihull_offset,
-                )
-                .map_err(|e| e.to_string())?;
-            Ok(self.build_result(
-                "f64",
-                tank,
-                cfg,
-                rigid.dof_mask,
-                mass,
-                [out.cg.x, out.cg.y, out.cg.z],
-                [out.rpy.x, out.rpy.y, out.rpy.z],
-                [out.vel.x, out.vel.y, out.vel.z],
-                [out.omega.x, out.omega.y, out.omega.z],
-                [out.meanForce.x, out.meanForce.y, out.meanForce.z],
-                [out.meanMoment.x, out.meanMoment.y, out.meanMoment.z],
-                [out.meanMotSq.x, out.meanMotSq.y, out.meanMotSq.z],
-                [out.meanAccSq.x, out.meanAccSq.y, out.meanAccSq.z],
-                out.limitHits,
-            ))
+            self.eval_evolve_f64(tank, brick, rigid, waves, cfg, mass, ib)
         }
     }
 
@@ -1074,365 +1177,10 @@ impl HullwaveTdSolver {
         weights: &TdObjectiveWeights,
     ) -> Result<TdSeakeepingGradResult, String> {
         let (mass, ib) = self.resolve_mass_and_inertia(tank, brick, rigid, cfg)?;
-        let (nx, ny, nz) = tank.dims();
-        let rt = self.runtime();
-        let wave_list: Vec<TdWaveSpec> = if waves.is_empty() {
-            vec![TdWaveSpec::default()]
-        } else {
-            waves.to_vec()
-        };
-        let has_waves = wave_list.iter().any(|w| w.amp_m.abs() > 0.0);
-        let wave_scale = if has_waves { 1.0 } else { 0.0 };
-        let q0 = euler_zyx_to_quat(rigid.rpy0_rad);
-
         if cfg.use_f32 {
-            let grid_buf = rt
-                .buffer_from_slice(&pack_grid_cells_td_f32(tank))
-                .map_err(|e| e.to_string())?;
-            let (fs_cells, wsig) = pack_fs_cells_td_f32(tank)?;
-            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
-            let comps64: Vec<_> = wave_list
-                .iter()
-                .map(|w| w.to_comp_f64(tank.h_depth, cfg.grav))
-                .collect();
-            let comps32: Vec<_> = wave_list
-                .iter()
-                .map(|w| w.to_comp_f32(tank.h_depth, cfg.grav))
-                .collect();
-            let u0_64 = build_initial_u0_f64(tank, &comps64, cfg.grav, cfg.superpose_waves && has_waves);
-            let u0_32: Vec<_> = u0_64
-                .into_iter()
-                .map(|c| td::Complex {
-                    re: c.re as f32,
-                    im: c.im as f32,
-                })
-                .collect();
-            let u0_buf = rt.buffer_from_slice(&u0_32).map_err(|e| e.to_string())?;
-            let waves_buf = rt.buffer_from_slice(&comps32).map_err(|e| e.to_string())?;
-            let (pool, slots, coarse) = self.upload_brick_f32(brick)?;
-            let rig0 = td::Rigid6State_lay_F32 {
-                cg: td::Vec3 {
-                    x: rigid.cg0[0] as f32,
-                    y: rigid.cg0[1] as f32,
-                    z: rigid.cg0[2] as f32,
-                },
-                quat: td::Quat2x2 {
-                    wx: td::Complex { re: q0[0] as f32, im: q0[1] as f32 },
-                    yz: td::Complex { re: q0[2] as f32, im: q0[3] as f32 },
-                },
-                vel: td::Vec3 {
-                    x: rigid.vel0[0] as f32,
-                    y: rigid.vel0[1] as f32,
-                    z: rigid.vel0[2] as f32,
-                },
-                omega: td::Vec3 {
-                    x: rigid.omega0[0] as f32,
-                    y: rigid.omega0[1] as f32,
-                    z: rigid.omega0[2] as f32,
-                },
-                accEff: td::Vec3::default(),
-                alphaBEff: td::Vec3::default(),
-                limitHits: 0,
-            };
-            let phys = td::HwTdPhysCfg_lay_F32 {
-                h: tank.h_depth as f32,
-                rho: cfg.rho as f32,
-                grav: cfg.grav as f32,
-                uFrame: cfg.speed as f32,
-                upwind: cfg.upwind as f32,
-                waveScale: wave_scale as f32,
-                tFade: cfg.t_fade as f32,
-                pcgMaxIt: cfg.pcg_max_it,
-            };
-            let rcfg = td::Rigid6Cfg_lay_F32 {
-                mass: mass as f32,
-                inertiaB: td::Vec3 {
-                    x: ib[0] as f32,
-                    y: ib[1] as f32,
-                    z: ib[2] as f32,
-                },
-                gravity: cfg.grav as f32,
-                gammaRelax: 1.0,
-                omegaMoor: rigid.omega_moor as f32,
-                fTare: td::Vec3 {
-                    x: rigid.f_tare[0] as f32,
-                    y: rigid.f_tare[1] as f32,
-                    z: rigid.f_tare[2] as f32,
-                },
-                mTare: td::Vec3 {
-                    x: rigid.m_tare[0] as f32,
-                    y: rigid.m_tare[1] as f32,
-                    z: rigid.m_tare[2] as f32,
-                },
-                posLim: td::Vec3 {
-                    x: rigid.pos_lim[0] as f32,
-                    y: rigid.pos_lim[1] as f32,
-                    z: rigid.pos_lim[2] as f32,
-                },
-                cgRef: rig0.cg,
-                dofMask: rigid.dof_mask,
-            };
-            let d_out = td::HwTdEvolveOutF32__Cot {
-                meanForce: td::Vec3 {
-                    x: weights.w_mean_fx as f32,
-                    y: weights.w_mean_fy as f32,
-                    z: weights.w_mean_fz as f32,
-                },
-                meanMotSq: td::Vec3 {
-                    x: weights.w_mean_heave_sq as f32,
-                    y: weights.w_mean_roll_sq as f32,
-                    z: weights.w_mean_pitch_sq as f32,
-                },
-                meanAccSq: td::Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: weights.w_mean_az_sq as f32,
-                },
-                ..td::HwTdEvolveOutF32__Cot::default()
-            };
-            let (out, grad) = self
-                .kernels
-                .hw_grad_td_evolve_f32_vjp(
-                    &grid_buf,
-                    &fs_buf,
-                    &u0_buf,
-                    rig0,
-                    0.0,
-                    pack_wsig_f32(wsig),
-                    pack_dims3(nx, ny, nz),
-                    cfg.dt as f32,
-                    cfg.steps as i32,
-                    cfg.avg_start_step as i32,
-                    phys,
-                    cfg.pcg_tol.max(1.0e-6),
-                    &waves_buf,
-                    rcfg,
-                    &pool,
-                    &slots,
-                    &coarse,
-                    brick_dims_td(brick),
-                    brick_geom_td_f32(brick),
-                    td::Vec3 {
-                        x: rigid.pivot[0] as f32,
-                        y: rigid.pivot[1] as f32,
-                        z: rigid.pivot[2] as f32,
-                    },
-                    rigid.demihull_offset as f32,
-                    d_out,
-                )
-                .map_err(|e| e.to_string())?;
-            // Generated bindings map `pool` cotangent -> `grad.d_pcg_tol` and `coarse` cotangent -> `grad.d_waves`.
-            let d_pool: Vec<f64> = grad.d_pcg_tol.to_vec().into_iter().map(|v| v as f64).collect();
-            let d_coarse: Vec<f64> = grad.d_waves.to_vec().into_iter().map(|v| v as f64).collect();
-            let d_pool_l2 = d_pool.iter().map(|v| v * v).sum::<f64>().sqrt();
-            let d_coarse_l2 = d_coarse.iter().map(|v| v * v).sum::<f64>().sqrt();
-            let eval = self.build_result(
-                "f32",
-                tank,
-                cfg,
-                rigid.dof_mask,
-                mass,
-                [out.cg.x as f64, out.cg.y as f64, out.cg.z as f64],
-                [out.rpy.x as f64, out.rpy.y as f64, out.rpy.z as f64],
-                [out.vel.x as f64, out.vel.y as f64, out.vel.z as f64],
-                [out.omega.x as f64, out.omega.y as f64, out.omega.z as f64],
-                [
-                    out.meanForce.x as f64,
-                    out.meanForce.y as f64,
-                    out.meanForce.z as f64,
-                ],
-                [
-                    out.meanMoment.x as f64,
-                    out.meanMoment.y as f64,
-                    out.meanMoment.z as f64,
-                ],
-                [
-                    out.meanMotSq.x as f64,
-                    out.meanMotSq.y as f64,
-                    out.meanMotSq.z as f64,
-                ],
-                [
-                    out.meanAccSq.x as f64,
-                    out.meanAccSq.y as f64,
-                    out.meanAccSq.z as f64,
-                ],
-                out.limitHits,
-            );
-            let objective = weights.w_mean_fx * eval.mean_force_n[0]
-                + weights.w_mean_fy * eval.mean_force_n[1]
-                + weights.w_mean_fz * eval.mean_force_n[2]
-                + weights.w_mean_heave_sq * eval.mean_mot_sq[0]
-                + weights.w_mean_roll_sq * eval.mean_mot_sq[1]
-                + weights.w_mean_pitch_sq * eval.mean_mot_sq[2]
-                + weights.w_mean_az_sq * eval.mean_acc_sq[2];
-            Ok(TdSeakeepingGradResult {
-                eval,
-                objective,
-                d_pool_l2,
-                d_coarse_l2,
-                d_pool,
-                d_coarse,
-            })
+            self.eval_evolve_grad_f32(tank, brick, rigid, waves, cfg, weights, mass, ib)
         } else {
-            let grid_buf = rt
-                .buffer_from_slice(&pack_grid_cells_td_f64(tank))
-                .map_err(|e| e.to_string())?;
-            let (fs_cells, wsig) = pack_fs_cells_td_f64(tank)?;
-            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
-            let comps64: Vec<_> = wave_list
-                .iter()
-                .map(|w| w.to_comp_f64(tank.h_depth, cfg.grav))
-                .collect();
-            let u0 = build_initial_u0_f64(tank, &comps64, cfg.grav, cfg.superpose_waves && has_waves);
-            let u0_buf = rt.buffer_from_slice(&u0).map_err(|e| e.to_string())?;
-            let waves_buf = rt.buffer_from_slice(&comps64).map_err(|e| e.to_string())?;
-            let (pool, slots, coarse) = self.upload_brick_f64(brick)?;
-            let rig0 = td::Rigid6State_lay_F64 {
-                cg: td::Vec3_F64 {
-                    x: rigid.cg0[0],
-                    y: rigid.cg0[1],
-                    z: rigid.cg0[2],
-                },
-                quat: td::Quat2x2_F64 {
-                    wx: td::Complex_F64 { re: q0[0], im: q0[1] },
-                    yz: td::Complex_F64 { re: q0[2], im: q0[3] },
-                },
-                vel: td::Vec3_F64 {
-                    x: rigid.vel0[0],
-                    y: rigid.vel0[1],
-                    z: rigid.vel0[2],
-                },
-                omega: td::Vec3_F64 {
-                    x: rigid.omega0[0],
-                    y: rigid.omega0[1],
-                    z: rigid.omega0[2],
-                },
-                accEff: td::Vec3_F64::default(),
-                alphaBEff: td::Vec3_F64::default(),
-                limitHits: 0,
-            };
-            let phys = td::HwTdPhysCfg_lay_F64 {
-                h: tank.h_depth,
-                rho: cfg.rho,
-                grav: cfg.grav,
-                uFrame: cfg.speed,
-                upwind: cfg.upwind,
-                waveScale: wave_scale,
-                tFade: cfg.t_fade,
-                pcgMaxIt: cfg.pcg_max_it,
-            };
-            let rcfg = td::Rigid6Cfg_lay_F64 {
-                mass,
-                inertiaB: td::Vec3_F64 {
-                    x: ib[0],
-                    y: ib[1],
-                    z: ib[2],
-                },
-                gravity: cfg.grav,
-                gammaRelax: 1.0,
-                omegaMoor: rigid.omega_moor,
-                fTare: td::Vec3_F64 {
-                    x: rigid.f_tare[0],
-                    y: rigid.f_tare[1],
-                    z: rigid.f_tare[2],
-                },
-                mTare: td::Vec3_F64 {
-                    x: rigid.m_tare[0],
-                    y: rigid.m_tare[1],
-                    z: rigid.m_tare[2],
-                },
-                posLim: td::Vec3_F64 {
-                    x: rigid.pos_lim[0],
-                    y: rigid.pos_lim[1],
-                    z: rigid.pos_lim[2],
-                },
-                cgRef: rig0.cg,
-                dofMask: rigid.dof_mask,
-            };
-            let d_out = td::HwTdEvolveOut__Cot {
-                meanForce: td::Vec3_F64 {
-                    x: weights.w_mean_fx,
-                    y: weights.w_mean_fy,
-                    z: weights.w_mean_fz,
-                },
-                meanMotSq: td::Vec3_F64 {
-                    x: weights.w_mean_heave_sq,
-                    y: weights.w_mean_roll_sq,
-                    z: weights.w_mean_pitch_sq,
-                },
-                meanAccSq: td::Vec3_F64 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: weights.w_mean_az_sq,
-                },
-                ..td::HwTdEvolveOut__Cot::default()
-            };
-            let (out, grad) = self
-                .kernels
-                .hw_grad_td_evolve_f64_vjp(
-                    &grid_buf,
-                    &fs_buf,
-                    &u0_buf,
-                    rig0,
-                    0.0,
-                    pack_wsig_f64(wsig),
-                    pack_dims3(nx, ny, nz),
-                    cfg.dt,
-                    cfg.steps as i32,
-                    cfg.avg_start_step as i32,
-                    phys,
-                    cfg.pcg_tol,
-                    &waves_buf,
-                    rcfg,
-                    &pool,
-                    &slots,
-                    &coarse,
-                    brick_dims_td(brick),
-                    brick_geom_td_f64(brick),
-                    td::Vec3_F64 {
-                        x: rigid.pivot[0],
-                        y: rigid.pivot[1],
-                        z: rigid.pivot[2],
-                    },
-                    rigid.demihull_offset,
-                    d_out,
-                )
-                .map_err(|e| e.to_string())?;
-            let d_pool = grad.d_pcg_tol.to_vec();
-            let d_coarse = grad.d_waves.to_vec();
-            let d_pool_l2 = d_pool.iter().map(|v| v * v).sum::<f64>().sqrt();
-            let d_coarse_l2 = d_coarse.iter().map(|v| v * v).sum::<f64>().sqrt();
-            let eval = self.build_result(
-                "f64",
-                tank,
-                cfg,
-                rigid.dof_mask,
-                mass,
-                [out.cg.x, out.cg.y, out.cg.z],
-                [out.rpy.x, out.rpy.y, out.rpy.z],
-                [out.vel.x, out.vel.y, out.vel.z],
-                [out.omega.x, out.omega.y, out.omega.z],
-                [out.meanForce.x, out.meanForce.y, out.meanForce.z],
-                [out.meanMoment.x, out.meanMoment.y, out.meanMoment.z],
-                [out.meanMotSq.x, out.meanMotSq.y, out.meanMotSq.z],
-                [out.meanAccSq.x, out.meanAccSq.y, out.meanAccSq.z],
-                out.limitHits,
-            );
-            let objective = weights.w_mean_fx * eval.mean_force_n[0]
-                + weights.w_mean_fy * eval.mean_force_n[1]
-                + weights.w_mean_fz * eval.mean_force_n[2]
-                + weights.w_mean_heave_sq * eval.mean_mot_sq[0]
-                + weights.w_mean_roll_sq * eval.mean_mot_sq[1]
-                + weights.w_mean_pitch_sq * eval.mean_mot_sq[2]
-                + weights.w_mean_az_sq * eval.mean_acc_sq[2];
-            Ok(TdSeakeepingGradResult {
-                eval,
-                objective,
-                d_pool_l2,
-                d_coarse_l2,
-                d_pool,
-                d_coarse,
-            })
+            self.eval_evolve_grad_f64(tank, brick, rigid, waves, cfg, weights, mass, ib)
         }
     }
 
@@ -1448,386 +1196,42 @@ impl HullwaveTdSolver {
         cfg: &TdSeakeepingConfig,
     ) -> Result<(TdSeakeepingResult, TableArtifact), String> {
         let (mass, ib) = self.resolve_mass_and_inertia(tank, brick, rigid, cfg)?;
-        let (nx, ny, nz) = tank.dims();
-        let rt = self.runtime();
-        let wave_list: Vec<TdWaveSpec> = if waves.is_empty() {
-            vec![TdWaveSpec::default()]
-        } else {
-            waves.to_vec()
-        };
-        let has_waves = wave_list.iter().any(|w| w.amp_m.abs() > 0.0);
-        let wave_scale = if has_waves { 1.0 } else { 0.0 };
-        let q0 = euler_zyx_to_quat(rigid.rpy0_rad);
-
         let mut sum_f = [0.0; 3];
         let mut sum_m = [0.0; 3];
         let mut sum_mot_sq = [0.0; 3];
         let mut sum_acc_sq = [0.0; 3];
         let mut rows = Vec::with_capacity(cfg.steps);
-        let bdims = brick_dims_td(brick);
-        let dims_t = pack_dims3(nx, ny, nz);
-
         let (precision, final_cg, rpy_end_deg, final_vel, final_omega, limit_hits) = if cfg.use_f32
         {
-            let grid_buf = rt
-                .buffer_from_slice(&pack_grid_cells_td_f32(tank))
-                .map_err(|e| e.to_string())?;
-            let (fs_cells, wsig) = pack_fs_cells_td_f32(tank)?;
-            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
-            let comps64: Vec<_> = wave_list
-                .iter()
-                .map(|w| w.to_comp_f64(tank.h_depth, cfg.grav))
-                .collect();
-            let comps32: Vec<_> = wave_list
-                .iter()
-                .map(|w| w.to_comp_f32(tank.h_depth, cfg.grav))
-                .collect();
-            let u0_64 =
-                build_initial_u0_f64(tank, &comps64, cfg.grav, cfg.superpose_waves && has_waves);
-            let u0_32: Vec<_> = u0_64
-                .into_iter()
-                .map(|c| td::Complex {
-                    re: c.re as f32,
-                    im: c.im as f32,
-                })
-                .collect();
-            let mut u_buf = rt.buffer_from_slice(&u0_32).map_err(|e| e.to_string())?;
-            let waves_buf = rt.buffer_from_slice(&comps32).map_err(|e| e.to_string())?;
-            let (pool, slots, coarse) = self.upload_brick_f32(brick)?;
-
-            let mut rig = td::Rigid6State_lay_F32 {
-                cg: td::Vec3 {
-                    x: rigid.cg0[0] as f32,
-                    y: rigid.cg0[1] as f32,
-                    z: rigid.cg0[2] as f32,
-                },
-                quat: td::Quat2x2 {
-                    wx: td::Complex {
-                        re: q0[0] as f32,
-                        im: q0[1] as f32,
-                    },
-                    yz: td::Complex {
-                        re: q0[2] as f32,
-                        im: q0[3] as f32,
-                    },
-                },
-                vel: td::Vec3 {
-                    x: rigid.vel0[0] as f32,
-                    y: rigid.vel0[1] as f32,
-                    z: rigid.vel0[2] as f32,
-                },
-                omega: td::Vec3 {
-                    x: rigid.omega0[0] as f32,
-                    y: rigid.omega0[1] as f32,
-                    z: rigid.omega0[2] as f32,
-                },
-                accEff: td::Vec3::default(),
-                alphaBEff: td::Vec3::default(),
-                limitHits: 0,
-            };
-            let phys = td::HwTdPhysCfg_lay_F32 {
-                h: tank.h_depth as f32,
-                rho: cfg.rho as f32,
-                grav: cfg.grav as f32,
-                uFrame: cfg.speed as f32,
-                upwind: cfg.upwind as f32,
-                waveScale: wave_scale as f32,
-                tFade: cfg.t_fade as f32,
-                pcgMaxIt: cfg.pcg_max_it,
-            };
-            let rcfg = td::Rigid6Cfg_lay_F32 {
-                mass: mass as f32,
-                inertiaB: td::Vec3 {
-                    x: ib[0] as f32,
-                    y: ib[1] as f32,
-                    z: ib[2] as f32,
-                },
-                gravity: cfg.grav as f32,
-                gammaRelax: 1.0,
-                omegaMoor: rigid.omega_moor as f32,
-                fTare: td::Vec3 {
-                    x: rigid.f_tare[0] as f32,
-                    y: rigid.f_tare[1] as f32,
-                    z: rigid.f_tare[2] as f32,
-                },
-                mTare: td::Vec3 {
-                    x: rigid.m_tare[0] as f32,
-                    y: rigid.m_tare[1] as f32,
-                    z: rigid.m_tare[2] as f32,
-                },
-                posLim: td::Vec3 {
-                    x: rigid.pos_lim[0] as f32,
-                    y: rigid.pos_lim[1] as f32,
-                    z: rigid.pos_lim[2] as f32,
-                },
-                cgRef: rig.cg,
-                dofMask: rigid.dof_mask,
-            };
-
-            let mut t_cur = 0.0_f32;
-            let bgeom = brick_geom_td_f32(brick);
-            let pivot = td::Vec3 {
-                x: rigid.pivot[0] as f32,
-                y: rigid.pivot[1] as f32,
-                z: rigid.pivot[2] as f32,
-            };
-            let wsig_t = pack_wsig_f32(wsig);
-            let pcg_tol = cfg.pcg_tol.max(1.0e-6);
-
-            for step in 0..cfg.steps {
-                let (u_next, rig_next, t_next, f_step, m_step) = self
-                    .kernels
-                    .hw_grad_td_step_f32(
-                        &grid_buf,
-                        &fs_buf,
-                        &u_buf,
-                        rig,
-                        t_cur,
-                        wsig_t,
-                        dims_t,
-                        cfg.dt as f32,
-                        phys,
-                        pcg_tol,
-                        &waves_buf,
-                        rcfg,
-                        &pool,
-                        &slots,
-                        &coarse,
-                        bdims,
-                        bgeom,
-                        pivot,
-                        rigid.demihull_offset as f32,
-                    )
-                    .map_err(|e| e.to_string())?;
-                u_buf = u_next;
-                rig = rig_next;
-                t_cur = t_next;
-                let rpy_deg = quat_to_euler_zyx_deg([
-                    rig.quat.wx.re as f64,
-                    rig.quat.wx.im as f64,
-                    rig.quat.yz.re as f64,
-                    rig.quat.yz.im as f64,
-                ]);
-                if step >= cfg.avg_start_step {
-                    sum_f[0] += f_step.x as f64;
-                    sum_f[1] += f_step.y as f64;
-                    sum_f[2] += f_step.z as f64;
-                    sum_m[0] += m_step.x as f64;
-                    sum_m[1] += m_step.y as f64;
-                    sum_m[2] += m_step.z as f64;
-                    let dh = (rig.cg.z as f64) - rigid.cg0[2];
-                    sum_mot_sq[0] += dh * dh;
-                    sum_mot_sq[1] += rpy_deg[0].to_radians().powi(2);
-                    sum_mot_sq[2] += rpy_deg[1].to_radians().powi(2);
-                    let ax = rig.accEff.x as f64;
-                    let ay = rig.accEff.y as f64;
-                    let az = rig.accEff.z as f64;
-                    sum_acc_sq[0] += ax * ax;
-                    sum_acc_sq[1] += ay * ay;
-                    sum_acc_sq[2] += az * az;
-                }
-                rows.push(vec![
-                    t_cur as f64,
-                    rig.cg.x as f64,
-                    rig.cg.y as f64,
-                    rig.cg.z as f64,
-                    rpy_deg[0],
-                    rpy_deg[1],
-                    rpy_deg[2],
-                    f_step.x as f64,
-                    f_step.y as f64,
-                    f_step.z as f64,
-                    m_step.x as f64,
-                    m_step.y as f64,
-                    m_step.z as f64,
-                ]);
-            }
-            let rpy_end = quat_to_euler_zyx_deg([
-                rig.quat.wx.re as f64,
-                rig.quat.wx.im as f64,
-                rig.quat.yz.re as f64,
-                rig.quat.yz.im as f64,
-            ]);
-            (
-                "f32",
-                [rig.cg.x as f64, rig.cg.y as f64, rig.cg.z as f64],
-                rpy_end,
-                [rig.vel.x as f64, rig.vel.y as f64, rig.vel.z as f64],
-                [rig.omega.x as f64, rig.omega.y as f64, rig.omega.z as f64],
-                rig.limitHits,
-            )
-        } else {
-            let grid_buf = rt
-                .buffer_from_slice(&pack_grid_cells_td_f64(tank))
-                .map_err(|e| e.to_string())?;
-            let (fs_cells, wsig) = pack_fs_cells_td_f64(tank)?;
-            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
-            let comps64: Vec<_> = wave_list
-                .iter()
-                .map(|w| w.to_comp_f64(tank.h_depth, cfg.grav))
-                .collect();
-            let mut u_buf = rt
-                .buffer_from_slice(&build_initial_u0_f64(
-                    tank,
-                    &comps64,
-                    cfg.grav,
-                    cfg.superpose_waves && has_waves,
-                ))
-                .map_err(|e| e.to_string())?;
-            let waves_buf = rt.buffer_from_slice(&comps64).map_err(|e| e.to_string())?;
-            let (pool, slots, coarse) = self.upload_brick_f64(brick)?;
-
-            let mut rig = td::Rigid6State_lay_F64 {
-                cg: td::Vec3_F64 {
-                    x: rigid.cg0[0],
-                    y: rigid.cg0[1],
-                    z: rigid.cg0[2],
-                },
-                quat: td::Quat2x2_F64 {
-                    wx: td::Complex_F64 { re: q0[0], im: q0[1] },
-                    yz: td::Complex_F64 { re: q0[2], im: q0[3] },
-                },
-                vel: td::Vec3_F64 {
-                    x: rigid.vel0[0],
-                    y: rigid.vel0[1],
-                    z: rigid.vel0[2],
-                },
-                omega: td::Vec3_F64 {
-                    x: rigid.omega0[0],
-                    y: rigid.omega0[1],
-                    z: rigid.omega0[2],
-                },
-                accEff: td::Vec3_F64::default(),
-                alphaBEff: td::Vec3_F64::default(),
-                limitHits: 0,
-            };
-            let phys = td::HwTdPhysCfg_lay_F64 {
-                h: tank.h_depth,
-                rho: cfg.rho,
-                grav: cfg.grav,
-                uFrame: cfg.speed,
-                upwind: cfg.upwind,
-                waveScale: wave_scale,
-                tFade: cfg.t_fade,
-                pcgMaxIt: cfg.pcg_max_it,
-            };
-            let rcfg = td::Rigid6Cfg_lay_F64 {
+            self.rollout_f32(
+                tank,
+                brick,
+                rigid,
+                waves,
+                cfg,
                 mass,
-                inertiaB: td::Vec3_F64 {
-                    x: ib[0],
-                    y: ib[1],
-                    z: ib[2],
-                },
-                gravity: cfg.grav,
-                gammaRelax: 1.0,
-                omegaMoor: rigid.omega_moor,
-                fTare: td::Vec3_F64 {
-                    x: rigid.f_tare[0],
-                    y: rigid.f_tare[1],
-                    z: rigid.f_tare[2],
-                },
-                mTare: td::Vec3_F64 {
-                    x: rigid.m_tare[0],
-                    y: rigid.m_tare[1],
-                    z: rigid.m_tare[2],
-                },
-                posLim: td::Vec3_F64 {
-                    x: rigid.pos_lim[0],
-                    y: rigid.pos_lim[1],
-                    z: rigid.pos_lim[2],
-                },
-                cgRef: rig.cg,
-                dofMask: rigid.dof_mask,
-            };
-
-            let mut t_cur = 0.0;
-            let bgeom = brick_geom_td_f64(brick);
-            let pivot = td::Vec3_F64 {
-                x: rigid.pivot[0],
-                y: rigid.pivot[1],
-                z: rigid.pivot[2],
-            };
-            let wsig_t = pack_wsig_f64(wsig);
-
-            for step in 0..cfg.steps {
-                let (u_next, rig_next, t_next, f_step, m_step) = self
-                    .kernels
-                    .hw_grad_td_step_f64(
-                        &grid_buf,
-                        &fs_buf,
-                        &u_buf,
-                        rig,
-                        t_cur,
-                        wsig_t,
-                        dims_t,
-                        cfg.dt,
-                        phys,
-                        cfg.pcg_tol,
-                        &waves_buf,
-                        rcfg,
-                        &pool,
-                        &slots,
-                        &coarse,
-                        bdims,
-                        bgeom,
-                        pivot,
-                        rigid.demihull_offset,
-                    )
-                    .map_err(|e| e.to_string())?;
-                u_buf = u_next;
-                rig = rig_next;
-                t_cur = t_next;
-                let rpy_deg = quat_to_euler_zyx_deg([
-                    rig.quat.wx.re,
-                    rig.quat.wx.im,
-                    rig.quat.yz.re,
-                    rig.quat.yz.im,
-                ]);
-                if step >= cfg.avg_start_step {
-                    sum_f[0] += f_step.x;
-                    sum_f[1] += f_step.y;
-                    sum_f[2] += f_step.z;
-                    sum_m[0] += m_step.x;
-                    sum_m[1] += m_step.y;
-                    sum_m[2] += m_step.z;
-                    let dh = rig.cg.z - rigid.cg0[2];
-                    sum_mot_sq[0] += dh * dh;
-                    sum_mot_sq[1] += rpy_deg[0].to_radians().powi(2);
-                    sum_mot_sq[2] += rpy_deg[1].to_radians().powi(2);
-                    sum_acc_sq[0] += rig.accEff.x * rig.accEff.x;
-                    sum_acc_sq[1] += rig.accEff.y * rig.accEff.y;
-                    sum_acc_sq[2] += rig.accEff.z * rig.accEff.z;
-                }
-                rows.push(vec![
-                    t_cur,
-                    rig.cg.x,
-                    rig.cg.y,
-                    rig.cg.z,
-                    rpy_deg[0],
-                    rpy_deg[1],
-                    rpy_deg[2],
-                    f_step.x,
-                    f_step.y,
-                    f_step.z,
-                    m_step.x,
-                    m_step.y,
-                    m_step.z,
-                ]);
-            }
-            let rpy_end = quat_to_euler_zyx_deg([
-                rig.quat.wx.re,
-                rig.quat.wx.im,
-                rig.quat.yz.re,
-                rig.quat.yz.im,
-            ]);
-            (
-                "f64",
-                [rig.cg.x, rig.cg.y, rig.cg.z],
-                rpy_end,
-                [rig.vel.x, rig.vel.y, rig.vel.z],
-                [rig.omega.x, rig.omega.y, rig.omega.z],
-                rig.limitHits,
-            )
+                ib,
+                &mut sum_f,
+                &mut sum_m,
+                &mut sum_mot_sq,
+                &mut sum_acc_sq,
+                &mut rows,
+            )?
+        } else {
+            self.rollout_f64(
+                tank,
+                brick,
+                rigid,
+                waves,
+                cfg,
+                mass,
+                ib,
+                &mut sum_f,
+                &mut sum_m,
+                &mut sum_mot_sq,
+                &mut sum_acc_sq,
+                &mut rows,
+            )?
         };
 
         let inv_avg = 1.0 / (cfg.steps.saturating_sub(cfg.avg_start_step).max(1) as f64);
