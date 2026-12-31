@@ -418,6 +418,61 @@ def stripSolveHpd3(h: Arr[Arr[C64, 3], 3], b: Arr[C64, 3]): Arr[C64, 3] = {
   Arr(x0, x1, x2)
 }
 
+// Evaluate single panel contribution `(dContrib, gContrib)` to direct 2D free-surface BEM.
+def stripBemPanelContrib(
+  xiY:    F64,
+  xiZ:    F64,
+  yp:     F64,
+  zp:     F64,
+  nySrc:  F64,
+  nzSrc:  F64,
+  ds:     F64,
+  ke:     F64,
+  isSelf: Bool,
+): (C64, C64) = {
+  val pi = 3.14159265358979323846
+  val (g0, dn0) = stripRankinePanelExact(xiY, xiZ, yp, zp, nySrc, nzSrc, ds, isSelf)
+  val (g1, dn1) = stripRankinePanelExact(xiY, -xiZ, yp, zp, nySrc, nzSrc, ds, false)
+  val dx = xiY - yp
+  val sz = xiZ + zp
+  val adx = dx.abs
+  val sgnDx = if (dx >= 0.0) { 1.0 } else { -1.0 }
+  val (iPv, dIdSz, dIdAdx) = stripWavePv(ke, sz, adx)
+  val ek = (ke * sz).max(-60.0).exp
+  val ck = (ke * adx).cos
+  val sk = (ke * adx).sin
+  val gw = C64(-2.0 * iPv, -2.0 * pi * ek * ck).scale(ds)
+  val dgwDyp = C64(2.0 * dIdAdx * sgnDx, -2.0 * pi * ke * ek * sk * sgnDx)
+  val dgwDzp = C64(-2.0 * dIdSz, -2.0 * pi * ke * ek * ck)
+  val dnw = (dgwDyp.scale(nySrc) + dgwDzp.scale(nzSrc)).scale(ds)
+  (C64(dn0 - dn1, 0.0) + dnw, C64(g0 - g1, 0.0) + gw)
+}
+
+// Accumulate one complex collocation row into 3x3 Hermitian normal equations `H += d^H d`, `b += d^H rhs`.
+def stripBemAccumNormal3(
+  hMat:   Arr[Arr[C64, 3], 3],
+  bVec:   Arr[C64, 3],
+  dRow:   Arr[C64, 3],
+  rhsVal: C64,
+): (Arr[Arr[C64, 3], 3], Arr[C64, 3]) = {
+  val hNext = (0 until 3).foldLeft(hMat) { (hm, rI) =>
+    val drConj = stripC64Get3(dRow, rI).conj
+    val oldR = stripMatRow3(hm, rI)
+    val newR = Arr(
+      oldR(0) + drConj * dRow(0),
+      oldR(1) + drConj * dRow(1),
+      oldR(2) + drConj * dRow(2),
+    )
+    hm.updated(rI, newR)
+  }
+  val bNext = Arr(
+    bVec(0) + dRow(0).conj * rhsVal,
+    bVec(1) + dRow(1).conj * rhsVal,
+    bVec(2) + dRow(2).conj * rhsVal,
+  )
+  (hNext, bNext)
+}
+
 // Evaluate one hull collocation row of the direct Green's 2nd-identity 2D Lewis BEM system.
 def stripBemEvalRow3(
   xiY:     F64,
@@ -433,26 +488,9 @@ def stripBemEvalRow3(
     val pj = stripPanelGet3(panels, j)
     val (dSum, gSum) = (0 until 2).foldLeft((zC, zC)) { (acc, side) =>
       val sgn = if (side == 0) { 1.0 } else { -1.0 }
-      val yp = sgn * pj.y
-      val zp = pj.z
-      val nySrc = sgn * pj.ny
-      val nzSrc = pj.nz
       val isSelf = (selfIdx == j) && (side == 0)
-      val (g0, dn0) = stripRankinePanelExact(xiY, xiZ, yp, zp, nySrc, nzSrc, pj.ds, isSelf)
-      val (g1, dn1) = stripRankinePanelExact(xiY, -xiZ, yp, zp, nySrc, nzSrc, pj.ds, false)
-      val dx = xiY - yp
-      val sz = xiZ + zp
-      val adx = dx.abs
-      val sgnDx = if (dx >= 0.0) { 1.0 } else { -1.0 }
-      val (iPv, dIdSz, dIdAdx) = stripWavePv(ke, sz, adx)
-      val ek = (ke * sz).max(-60.0).exp
-      val ck = (ke * adx).cos
-      val sk = (ke * adx).sin
-      val gw = C64(-2.0 * iPv, -2.0 * pi * ek * ck).scale(pj.ds)
-      val dgwDyp = C64(2.0 * dIdAdx * sgnDx, -2.0 * pi * ke * ek * sk * sgnDx)
-      val dgwDzp = C64(-2.0 * dIdSz, -2.0 * pi * ke * ek * ck)
-      val dnw = (dgwDyp.scale(nySrc) + dgwDzp.scale(nzSrc)).scale(pj.ds)
-      (acc._1 + C64(dn0 - dn1, 0.0) + dnw, acc._2 + C64(g0 - g1, 0.0) + gw)
+      val (dC, gC) = stripBemPanelContrib(xiY, xiZ, sgn * pj.y, pj.z, sgn * pj.ny, pj.nz, pj.ds, ke, isSelf)
+      (acc._1 + dC, acc._2 + gC)
     }
     val dEntry = if (selfIdx == j) { dSum + C64(pi, 0.0) } else { dSum }
     (st._1.updated(j, dEntry), st._2 + gSum.scale(pj.nz))
@@ -531,58 +569,16 @@ def stripLewisBemHeave(
   val (hHull, bHull) = (0 until 3).foldLeft((hInit, zRow)) { (acc, rowIdx) =>
     val pi_ = stripPanelGet3(panels, rowIdx)
     val (dRow, rhsVal) = stripBemEvalRow3(pi_.y, pi_.z, rowIdx, panels, ke)
-    val hNext = (0 until 3).foldLeft(acc._1) { (hm, rI) =>
-      val drConj = stripC64Get3(dRow, rI).conj
-      val oldR = stripMatRow3(hm, rI)
-      val newR = Arr(
-        oldR(0) + drConj * dRow(0),
-        oldR(1) + drConj * dRow(1),
-        oldR(2) + drConj * dRow(2),
-      )
-      hm.updated(rI, newR)
-    }
-    val bNext = Arr(
-      acc._2(0) + dRow(0).conj * rhsVal,
-      acc._2(1) + dRow(1).conj * rhsVal,
-      acc._2(2) + dRow(2).conj * rhsVal,
-    )
-    (hNext, bNext)
+    stripBemAccumNormal3(acc._1, acc._2, dRow, rhsVal)
   }
   // Centerline interior lid row at (0, -1e-3*T): starboard & port are identical by even symmetry.
   val lidZ = -1.0e-3 * tSafe
   val (dLid, rhsLid) = (0 until 3).foldLeft((zRow, zC)) { (st, j) =>
     val pj = stripPanelGet3(panels, j)
-    val (g0, dn0) = stripRankinePanelExact(0.0, lidZ, pj.y, pj.z, pj.ny, pj.nz, pj.ds, false)
-    val (g1, dn1) = stripRankinePanelExact(0.0, -lidZ, pj.y, pj.z, pj.ny, pj.nz, pj.ds, false)
-    val sz = lidZ + pj.z
-    val adx = pj.y.abs
-    val (iPv, dIdSz, dIdAdx) = stripWavePv(ke, sz, adx)
-    val ek = (ke * sz).max(-60.0).exp
-    val ck = (ke * adx).cos
-    val sk = (ke * adx).sin
-    val gw = C64(-2.0 * iPv, -2.0 * pi * ek * ck).scale(pj.ds)
-    val dgwDyp = C64(-2.0 * dIdAdx, 2.0 * pi * ke * ek * sk)
-    val dgwDzp = C64(-2.0 * dIdSz, -2.0 * pi * ke * ek * ck)
-    val dnw = (dgwDyp.scale(pj.ny) + dgwDzp.scale(pj.nz)).scale(pj.ds)
-    val dEnt = (C64(dn0 - dn1, 0.0) + dnw).scale(2.0)
-    val gEnt = (C64(g0 - g1, 0.0) + gw).scale(2.0)
-    (st._1.updated(j, dEnt), st._2 + gEnt.scale(pj.nz))
+    val (dRaw, gRaw) = stripBemPanelContrib(0.0, lidZ, pj.y, pj.z, pj.ny, pj.nz, pj.ds, ke, false)
+    (st._1.updated(j, dRaw.scale(2.0)), st._2 + gRaw.scale(2.0 * pj.nz))
   }
-  val hMat = (0 until 3).foldLeft(hHull) { (hm, rI) =>
-    val drConj = stripC64Get3(dLid, rI).conj
-    val oldR = stripMatRow3(hm, rI)
-    val newR = Arr(
-      oldR(0) + drConj * dLid(0),
-      oldR(1) + drConj * dLid(1),
-      oldR(2) + drConj * dLid(2),
-    )
-    hm.updated(rI, newR)
-  }
-  val bVec = Arr(
-    bHull(0) + dLid(0).conj * rhsLid,
-    bHull(1) + dLid(1).conj * rhsLid,
-    bHull(2) + dLid(2).conj * rhsLid,
-  )
+  val (hMat, bVec) = stripBemAccumNormal3(hHull, bHull, dLid, rhsLid)
 
   val phi = stripSolveHpd3(hMat, bVec)
 
@@ -657,6 +653,21 @@ def stripSwayCoeffs(
   val aBar2 = 1.85 * (1.0 - (-ke * tSafe).max(-60.0).exp) * arg2.cos
   val b22 = (rho * g * g / (ome * ome * ome)) * aBar2 * aBar2
   (a22, b22)
+}
+
+// Wave encounter kinematics `(cos(alpha), sin(alpha), kx, ky, ome, omeMag, ke)` for a wave query.
+def stripEncounterKin(q: StripWaveQuery, g: F64): (F64, F64, F64, F64, F64, F64, F64) = {
+  val pi = 3.14159265358979323846
+  val alphaW = pi - q.betaRad
+  val ca = alphaW.cos
+  val sa = alphaW.sin
+  val kx = q.k * ca
+  val ky = q.k * sa
+  val omeRaw = q.omega0 + kx * q.u0
+  val omeMag = (omeRaw * omeRaw + 1.0e-6).sqrt
+  val ome = if (omeRaw >= 0.0) { omeMag } else { -omeMag }
+  val ke = (omeMag * omeMag) / g
+  (ca, sa, kx, ky, ome, omeMag, ke)
 }
 
 // ============================================================================
@@ -739,13 +750,7 @@ def stripSwayCoeffs(
   // --- Stage 1a: Parallel station integration for Symmetric Modes (Surge, Heave, Pitch) ---
   val symAgg = queries.view.reduce2d(staEx.view, zSym) { (q, ex) =>
     val st = ex.st
-    val alphaW = pi - q.betaRad
-    val kx = q.k * alphaW.cos
-    val ky = q.k * alphaW.sin
-    val omeRaw = q.omega0 + kx * q.u0
-    val omeMag = (omeRaw * omeRaw + 1.0e-6).sqrt
-    val ome = if (omeRaw >= 0.0) { omeMag } else { -omeMag }
-    val ke = (omeMag * omeMag) / vessel.g
+    val (_, _, kx, ky, ome, omeMag, ke) = stripEncounterKin(q, vessel.g)
 
     val (a33, b33, fkNorm, haskRe, haskIm, sigS) = stripLewisBemHeave(
       st.b, st.draft, st.area, ke, q.k, ky, q.depthH, omeMag, vessel.rho,
@@ -802,15 +807,7 @@ def stripSwayCoeffs(
   // --- Stage 1b: Parallel station integration for Antisymmetric Modes (Sway, Roll, Yaw) ---
   val zG = vessel.kg - vessel.draftT
   val antiAgg = queries.view.reduce2d(stations.view, zAnti) { (q, st) =>
-    val alphaW = pi - q.betaRad
-    val ca = alphaW.cos
-    val sa = alphaW.sin
-    val kx = q.k * ca
-    val ky = q.k * sa
-    val omeRaw = q.omega0 + kx * q.u0
-    val omeMag = (omeRaw * omeRaw + 1.0e-6).sqrt
-    val ome = if (omeRaw >= 0.0) { omeMag } else { -omeMag }
-    val ke = (omeMag * omeMag) / vessel.g
+    val (_, sa, kx, ky, ome, omeMag, ke) = stripEncounterKin(q, vessel.g)
 
     val bSafe = st.b.max(1.0e-5)
     val tSafe = st.draft.max(1.0e-5)
@@ -856,11 +853,7 @@ def stripSwayCoeffs(
     val q = it._1._1
     val sa = it._1._2
     val aa = it._2
-    val alphaW = pi - q.betaRad
-    val kx = q.k * alphaW.cos
-    val omeRaw = q.omega0 + kx * q.u0
-    val omeMag = (omeRaw * omeRaw + 1.0e-6).sqrt
-    val ome = if (omeRaw >= 0.0) { omeMag } else { -omeMag }
+    val (_, _, kx, _, ome, omeMag, _) = stripEncounterKin(q, vessel.g)
     val ome2 = ome * ome
     val u0 = q.u0
     val uOme = u0 / ome
@@ -968,14 +961,7 @@ def stripSwayCoeffs(
     val q = qs._1
     val sol = qs._2
     val st = ex.st
-    val alphaW = pi - q.betaRad
-    val ca = alphaW.cos
-    val sa = alphaW.sin
-    val kx = q.k * ca
-    val ky = q.k * sa
-    val ome = sol.ome
-    val omeMag = ome.abs.max(1.0e-3)
-    val ke = (omeMag * omeMag) / vessel.g
+    val (ca, sa, kx, ky, ome, omeMag, ke) = stripEncounterKin(q, vessel.g)
 
     val bSafe = st.b.max(1.0e-5)
     val tSafe = st.draft.max(1.0e-5)
