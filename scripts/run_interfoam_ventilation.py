@@ -26,7 +26,7 @@ from lam_cache import (
     write_work_digest,
 )
 from lam_cli import find_lam_bin
-from lam_sim import eval_volume_drift
+from lam_sim import eval_volume_drift, parse_fault_bits
 from run_interfoam_dambreak import (
     pack_tail_bytes,
     parse_pipe_metrics,

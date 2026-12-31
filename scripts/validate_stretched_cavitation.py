@@ -19,7 +19,6 @@ from __future__ import annotations
 import ctypes
 import math
 import os
-import subprocess
 import sys
 import tempfile
 import numpy as np
