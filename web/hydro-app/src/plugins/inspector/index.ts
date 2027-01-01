@@ -99,7 +99,10 @@ export function activate(morph: MorphApi): void {
             ],
           });
         }
-      } else if (c.propwash?.rudder) {
+      }
+
+      if (c.propwash?.rudder) {
+        if (nodes.length > 0) nodes.push({ type: "separator" });
         // 3D k-omega SST Rudder Helm controls
         const rf = await morph.ext.sdfRaymarch.evalRudderPolar(c.id, doc.helmDeg);
         nodes.push(
@@ -141,7 +144,9 @@ export function activate(morph: MorphApi): void {
             ],
           });
         }
-      } else {
+      }
+
+      if (nodes.length === 0) {
         // Transient / non-sweep case quick summary
         nodes.push({
           type: "details",

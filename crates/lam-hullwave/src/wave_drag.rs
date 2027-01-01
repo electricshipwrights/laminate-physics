@@ -1208,12 +1208,57 @@ impl HullwaveGradSolver {
                 opt_cfg.reg_weight
             ));
         }
-        let kelvin = KelvinTables::build(
-            tank,
-            opt_cfg.steady.speed,
-            opt_cfg.steady.upwind,
-            opt_cfg.steady.grav,
-        )?;
+
+        // Validate and construct per-speed `(SteadyWaveConfig, KelvinTables, normalized_weight)`.
+        // Each speed MUST have its own `KelvinTables::build` because the Kelvin free-surface
+        // operator `a_mat` and DtN preconditioner `k_inv` depend explicitly on `u_eff` (`k_0 = g/U^2`).
+        let speed_points: Vec<(SteadyWaveConfig, KelvinTables, f64)> =
+            if !opt_cfg.speeds.is_empty() {
+                let n_sp = opt_cfg.speeds.len();
+                let raw_w: Vec<f64> = if opt_cfg.speed_weights.is_empty() {
+                    vec![1.0; n_sp]
+                } else {
+                    if opt_cfg.speed_weights.len() != n_sp {
+                        return Err(format!(
+                            "HullWaveOptConfig.speed_weights length ({}) must match speeds length ({n_sp})",
+                            opt_cfg.speed_weights.len()
+                        ));
+                    }
+                    for (i, &w) in opt_cfg.speed_weights.iter().enumerate() {
+                        if !w.is_finite() || w < 0.0 {
+                            return Err(format!(
+                                "HullWaveOptConfig.speed_weights[{i}] must be finite and >= 0 (got {w})"
+                            ));
+                        }
+                    }
+                    opt_cfg.speed_weights.clone()
+                };
+                let w_sum: f64 = raw_w.iter().sum();
+                if !w_sum.is_finite() || w_sum <= 0.0 {
+                    return Err(format!(
+                        "HullWaveOptConfig.speed_weights must have a positive finite sum (got {w_sum})"
+                    ));
+                }
+                let mut pts = Vec::with_capacity(n_sp);
+                for (&u, &w) in opt_cfg.speeds.iter().zip(raw_w.iter()) {
+                    let mut sc = opt_cfg.steady.clone();
+                    sc.speed = u;
+                    Self::validate_steady_cfg(&sc)?;
+                    let kt = KelvinTables::build(tank, sc.speed, sc.upwind, sc.grav)?;
+                    pts.push((sc, kt, w / w_sum));
+                }
+                pts
+            } else {
+                let kt = KelvinTables::build(
+                    tank,
+                    opt_cfg.steady.speed,
+                    opt_cfg.steady.upwind,
+                    opt_cfg.steady.grav,
+                )?;
+                vec![(opt_cfg.steady.clone(), kt, 1.0)]
+            };
+        let rep_speed_mps: f64 = speed_points.iter().map(|(sc, _, w)| sc.speed * w).sum();
+
         let hm = HullBrickMetrics::from_brick(brick);
         let hydro_dims = Some((
             opt_cfg.steady.waterline_length_m.unwrap_or(hm.length),
@@ -1285,36 +1330,70 @@ impl HullwaveGradSolver {
 
         let eval_primal_obj = |c: &[f64]| -> Result<f64, String> {
             let (p_buf, c_buf, _) = build_morphed_with_derivs(c);
-            let rw = self.eval_steady_primal_f64_buffers(
-                tank,
-                &kelvin,
-                brick,
-                &p_buf,
-                &c_buf,
-                &opt_cfg.steady,
-                mass_opt,
-                hydro_dims,
-                transom_visc,
-            )?;
-            Ok(rw + eval_reg(c))
+            let mut weighted_drag = 0.0f64;
+            for (sc, kt, w) in &speed_points {
+                let rw = self.eval_steady_primal_f64_buffers(
+                    tank,
+                    kt,
+                    brick,
+                    &p_buf,
+                    &c_buf,
+                    sc,
+                    mass_opt,
+                    hydro_dims,
+                    transom_visc,
+                )?;
+                weighted_drag += w * rw;
+            }
+            Ok(weighted_drag + eval_reg(c))
         };
 
         let eval_obj_grad = |c: &[f64]| -> Result<(f64, Vec<f64>, SteadyWaveResult, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>), String> {
             let (p_buf, c_buf, bulb_derivs) = build_morphed_with_derivs(c);
-            let g = self.eval_steady_vjp_f64_buffers(
-                tank,
-                &kelvin,
-                brick,
-                &p_buf,
-                &c_buf,
-                &opt_cfg.steady,
-                mass_opt,
-                hydro_dims,
-                transom_visc,
-            )?;
+            let mut weighted_drag = 0.0f64;
+            let mut weighted_total_drag = 0.0f64;
+            let mut weighted_sink = 0.0f64;
+            let mut weighted_trim = 0.0f64;
+            let mut d_pool_sum = vec![0.0f64; p_buf.len()];
+            let mut d_coarse_sum = vec![0.0f64; c_buf.len()];
+            let mut rep_primal: Option<SteadyWaveResult> = None;
+
+            for (sc, kt, w) in &speed_points {
+                let g = self.eval_steady_vjp_f64_buffers(
+                    tank,
+                    kt,
+                    brick,
+                    &p_buf,
+                    &c_buf,
+                    sc,
+                    mass_opt,
+                    hydro_dims,
+                    transom_visc,
+                )?;
+                weighted_drag += w * g.primal.wave_drag_n;
+                weighted_total_drag += w * g.primal.total_drag_n;
+                weighted_sink += w * g.primal.sinkage_m;
+                weighted_trim += w * g.primal.trim_deg;
+                for (dst, &src) in d_pool_sum.iter_mut().zip(g.d_pool.iter()) {
+                    *dst += w * src;
+                }
+                for (dst, &src) in d_coarse_sum.iter_mut().zip(g.d_coarse.iter()) {
+                    *dst += w * src;
+                }
+                rep_primal = Some(g.primal);
+            }
+            let mut primal = rep_primal.unwrap();
+            if speed_points.len() >= 2 {
+                primal.speed_mps = rep_speed_mps;
+                primal.wave_drag_n = weighted_drag;
+                primal.total_drag_n = weighted_total_drag;
+                primal.sinkage_m = weighted_sink;
+                primal.trim_deg = weighted_trim;
+            }
+
             let mut grad_c = vec![0.0f64; n_vars];
             if let Some(ref bd) = bulb_derivs {
-                for (i, (&dp, b)) in g.d_pool.iter().zip(pool_basis.iter()).enumerate() {
+                for (i, (&dp, b)) in d_pool_sum.iter().zip(pool_basis.iter()).enumerate() {
                     let da = dp * bd.pool_da[i];
                     grad_c[0] += da * b[0];
                     grad_c[1] += da * b[1];
@@ -1323,7 +1402,7 @@ impl HullwaveGradSolver {
                     grad_c[4] += dp * bd.pool_dx[i];
                     grad_c[5] += dp * bd.pool_dz[i];
                 }
-                for (i, (&dc, b)) in g.d_coarse.iter().zip(coarse_basis.iter()).enumerate() {
+                for (i, (&dc, b)) in d_coarse_sum.iter().zip(coarse_basis.iter()).enumerate() {
                     let da = dc * bd.coarse_da[i];
                     grad_c[0] += da * b[0];
                     grad_c[1] += da * b[1];
@@ -1333,12 +1412,12 @@ impl HullwaveGradSolver {
                     grad_c[5] += dc * bd.coarse_dz[i];
                 }
             } else {
-                for (dp, b) in g.d_pool.iter().zip(pool_basis.iter()) {
+                for (dp, b) in d_pool_sum.iter().zip(pool_basis.iter()) {
                     grad_c[0] += dp * b[0];
                     grad_c[1] += dp * b[1];
                     grad_c[2] += dp * b[2];
                 }
-                for (dc, b) in g.d_coarse.iter().zip(coarse_basis.iter()) {
+                for (dc, b) in d_coarse_sum.iter().zip(coarse_basis.iter()) {
                     grad_c[0] += dc * b[0];
                     grad_c[1] += dc * b[1];
                     grad_c[2] += dc * b[2];
@@ -1355,13 +1434,13 @@ impl HullwaveGradSolver {
                 grad_c[5] += br * 0.5 * (c[5] - bctx.z0);
             }
             Ok((
-                g.primal.wave_drag_n + eval_reg(c),
+                weighted_drag + eval_reg(c),
                 grad_c,
-                g.primal,
+                primal,
                 p_buf,
                 c_buf,
-                g.d_pool,
-                g.d_coarse,
+                d_pool_sum,
+                d_coarse_sum,
             ))
         };
 
@@ -1374,22 +1453,24 @@ impl HullwaveGradSolver {
             b
         };
 
-        // Evaluate true unmorphed baseline drag for honest reduction reporting
-        let baseline_res = if bulb_ctx.is_some() {
-            Some(
-                self.eval_steady_vjp_f64_buffers(
+        // Evaluate true unmorphed baseline drag (primal-only, avoiding wasted reverse-mode adjoints)
+        let baseline_rw_opt: Option<f64> = if bulb_ctx.is_some() {
+            let mut w_rw = 0.0f64;
+            for (sc, kt, w) in &speed_points {
+                let rw = self.eval_steady_primal_f64_buffers(
                     tank,
-                    &kelvin,
+                    kt,
                     brick,
                     &base_pool,
                     &base_coarse,
-                    &opt_cfg.steady,
+                    sc,
                     mass_opt,
                     hydro_dims,
                     transom_visc,
-                )?
-                .primal,
-            )
+                )?;
+                w_rw += w * rw;
+            }
+            Some(w_rw)
         } else {
             None
         };
@@ -1400,7 +1481,13 @@ impl HullwaveGradSolver {
             vec![0.0, 0.0, 0.0]
         };
         let (f0, g0_vec, seed_res, p0, c0, dp0, dc0) = eval_obj_grad(&x0)?;
-        let init_res = baseline_res.unwrap_or(seed_res);
+        let mut init_res = seed_res;
+        if let Some(base_rw) = baseline_rw_opt {
+            init_res.wave_drag_n = base_rw;
+            if transom_visc.is_some() {
+                init_res.total_drag_n = base_rw;
+            }
+        }
         if let Some(cb) = on_progress.as_deref_mut() {
             cb(HullWaveOptProgress {
                 eval_idx: 0,
@@ -1556,6 +1643,12 @@ pub struct HullWaveOptConfig {
     /// Optional ITTC-78 viscous friction config `[1+k, l_wl, nu_1e6]` paired with `transom_cfg`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visc_cfg: Option<[f64; 3]>,
+    /// Optional multi-speed operating points [m/s] for weighted multi-speed `@grad` optimization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speeds: Vec<f64>,
+    /// Optional weights matching `speeds` (normalized to sum to 1; uniform if omitted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speed_weights: Vec<f64>,
     #[serde(default = "default_hw_lbfgs")]
     pub lbfgs: LbfgsConfig,
 }
@@ -1583,6 +1676,8 @@ impl Default for HullWaveOptConfig {
             bulb: false,
             transom_cfg: None,
             visc_cfg: None,
+            speeds: Vec::new(),
+            speed_weights: Vec::new(),
             lbfgs: default_hw_lbfgs(),
         }
     }

@@ -698,6 +698,12 @@ enum HullwaveCmd {
         /// Optional stern transom ventilation x-threshold [m] in `+x`-forward brick coordinates (`transom_cfg = [x_tr, 0.35, 0.12]`, activates dry-transom + live ITTC-78 viscous `@grad` kernel).
         #[arg(long, allow_hyphen_values = true)]
         transom_x: Option<f64>,
+        /// Optional comma-separated multi-speed operating points [m/s] (e.g. `5.0,7.0`) for weighted `@grad` optimization.
+        #[arg(long, value_delimiter = ',')]
+        speeds: Vec<f64>,
+        /// Optional comma-separated weights matching `--speeds` (normalized to sum to 1; uniform if omitted).
+        #[arg(long, value_delimiter = ',')]
+        speed_weights: Vec<f64>,
         /// Optional base path to write the optimized format-v2 `SDFBrick`.
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -750,6 +756,9 @@ enum HullwaveCmd {
         /// Optional hull wave-transparency fade-in duration [s].
         #[arg(long, default_value_t = 0.0)]
         t_fade: f64,
+        /// Optional cosine forward-speed startup ramp duration [s] (accelerates smoothly from `0` to `--speed`, ideal for hydrofoil takeoff).
+        #[arg(long, default_value_t = 0.0)]
+        speed_ramp_t: f64,
         /// Soft towing-carriage mooring natural frequency [rad/s] (`0` = unmoored).
         #[arg(long, default_value_t = 0.0)]
         omega_moor: f64,
@@ -3275,6 +3284,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             avg_start_step,
             dt,
             t_fade,
+            speed_ramp_t,
             omega_moor,
             demihull_offset,
             transom_mode,
@@ -3301,7 +3311,18 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 return Err(format!("`--wave-amp` must be non-negative and finite, got {wave_amp}"));
             }
             let tmode: TransomMode = transom_mode.parse()?;
+            if !speed_ramp_t.is_finite() || speed_ramp_t < 0.0 {
+                return Err(format!(
+                    "`--speed-ramp-t` must be finite and >= 0 (got {speed_ramp_t})"
+                ));
+            }
             if grad {
+                if speed_ramp_t > 0.0 {
+                    return Err(
+                        "`--speed-ramp-t` is only supported in the forward coupled solver (not with `--grad`)"
+                            .to_string(),
+                    );
+                }
                 if out.is_some() || csv.is_some() {
                     return Err(
                         "`--out`/`--csv` timeseries export uses step-by-step rollout and is incompatible with `--grad`"
@@ -3481,6 +3502,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 speed,
                 upwind,
                 t_fade,
+                speed_ramp_t,
                 dt,
                 steps,
                 avg_start_step,
@@ -3892,6 +3914,8 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             yaw180,
             bulb,
             transom_x,
+            speeds,
+            speed_weights,
             out,
             live_serve,
         } => {
@@ -3915,6 +3939,8 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 bulb,
                 transom_cfg: transom_x.map(|xt| [xt, 0.35, 0.12]),
                 visc_cfg: None,
+                speeds,
+                speed_weights,
                 lbfgs: LbfgsConfig {
                     max_iters,
                     ..LbfgsConfig::default()
@@ -3922,8 +3948,14 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             };
             let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HullwaveGradSolver::new(&rt)?;
+            let speed_label = if opt_cfg.speeds.is_empty() {
+                format!("U={speed:.2} m/s")
+            } else {
+                let s: Vec<String> = opt_cfg.speeds.iter().map(|u| format!("{u:.1}")).collect();
+                format!("U=[{}] m/s", s.join(","))
+            };
             let live = live_serve.maybe_start(
-                format!("hullwave opt @ U={speed:.2} m/s"),
+                format!("hullwave opt @ {speed_label}"),
                 backend,
                 json_mode,
             )?;

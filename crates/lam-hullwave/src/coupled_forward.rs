@@ -1868,6 +1868,7 @@ impl<'a> CoupledWorkspace<'a> {
         s_frame: f64,
         save_filled_y0: bool,
         vlm_stage_dt: f64,
+        vlm_stage_disp: f64,
     ) -> Result<(Vec<f32>, Vec<f32>, BodyState), String> {
         let _pool = AutoreleasePool::new();
         let rt = self.solver.runtime();
@@ -1984,10 +1985,11 @@ impl<'a> CoupledWorkspace<'a> {
             let pts: Vec<vlm::Vec3> = wp_vlm_host.iter().map(|p| p.xc).collect();
             let bpts = rt.buffer_from_slice(&pts).map_err(|e| e.to_string())?;
             let bwk_base = rt.buffer_from_slice(&self.vlm_wake).map_err(|e| e.to_string())?;
-            // For RK4 stages 2-4 (`vlm_stage_dt > 0`), advance a temporary scratch wake from the
-            // step-start wake using Stage 1's `vlm_gamma_stage0` so moving TE stays attached and
-            // wake-shedding `gammaDot_0` is captured consistently across all 4 RK4 stages.
-            let bwk = if vlm_stage_dt > 0.0 && self.vlm_has_stage0 {
+            // For RK4 stages 2-4 (`vlm_stage_dt > 0` and non-degenerate displacement), advance a
+            // temporary scratch wake using the exact integrated displacement `vlm_stage_disp` so
+            // moving TE stays attached without collapsing rings during `U ≈ 0` speed ramps.
+            let bwk = if vlm_stage_dt > 0.0 && vlm_stage_disp.abs() >= 5.0e-4 && self.vlm_has_stage0 {
+                let u_stage_eff = vlm_stage_disp / vlm_stage_dt;
                 let bgam_s0 = rt
                     .buffer_from_slice(&self.vlm_gamma_stage0)
                     .map_err(|e| e.to_string())?;
@@ -2002,7 +2004,7 @@ impl<'a> CoupledWorkspace<'a> {
                         self.vlm_prev_row,
                         self.vlm_has_prev,
                         vlm::Vec3 {
-                            x: (-u_spd) as f32,
+                            x: (-u_stage_eff) as f32,
                             y: 0.0,
                             z: 0.0,
                         },
@@ -2275,28 +2277,21 @@ impl<'a> CoupledWorkspace<'a> {
                             .surf_k
                             .hw_surf_modal_wls_queries_f32(bwet, surf_v3(s.x_g), j as i32)
                             .map_err(|e| e.to_string())?;
-                        let bwls_m = self
-                            .solver
-                            .surf_k
-                            .hw_wls_eval_f32(
-                                &bsq_m,
-                                &bpsi_j,
-                                &bcut_surf,
-                                &beta,
-                                &self.g.bzero_nf,
-                                &self.g.bx,
-                                &self.g.by,
-                                &self.g.bsig,
-                                self.surf.bshape_r.as_ref().unwrap(),
-                                self.surf.bshape_a.as_ref().unwrap(),
-                                self.h_depth as f32,
-                                self.radius_factor as f32,
-                                surf_v3(s.x_g),
-                                surf_v3(self.pivot),
-                                surf_quat(s.q),
-                                self.demihull_offset.abs() as f32,
-                                dims_surf,
-                            )
+                        let wls_m_vec = self.eval_wls_split(
+                            &bsq_m.to_vec(),
+                            &bpsi_j,
+                            &bcut_surf,
+                            &beta,
+                            &self.g.bzero_nf,
+                            self.surf.bshape_r.as_ref().unwrap(),
+                            self.surf.bshape_a.as_ref().unwrap(),
+                            &s,
+                            None,
+                            None,
+                            None,
+                        )?;
+                        let bwls_m = rt
+                            .buffer_from_slice(&wls_m_vec)
                             .map_err(|e| e.to_string())?;
                         let wr = self
                             .solver
@@ -2419,7 +2414,6 @@ impl<'a> CoupledWorkspace<'a> {
             if hull_idx.is_empty() {
                 hull_idx.push(-1);
             }
-            let nh = hull_idx.len();
             let bhull_idx = rt.buffer_from_slice(&hull_idx).map_err(|e| e.to_string())?;
             let bc2h = rt.buffer_from_slice(&cell_to_hull).map_err(|e| e.to_string())?;
             let bcq = self
@@ -2434,8 +2428,8 @@ impl<'a> CoupledWorkspace<'a> {
                     surf_v3(s.x_g),
                 )
                 .map_err(|e| e.to_string())?;
-            let bsr = rt.alloc_zeroed::<i32>(nh * 15).map_err(|e| e.to_string())?;
-            let bsa = rt.alloc_zeroed::<i32>(nh * 240).map_err(|e| e.to_string())?;
+            let bsr = rt.alloc_zeroed::<i32>(1).map_err(|e| e.to_string())?;
+            let bsa = rt.alloc_zeroed::<i32>(1).map_err(|e| e.to_string())?;
             let cwls_vec = self.eval_wls_split(
                 &bcq.to_vec(),
                 &bphi_reg,
@@ -2643,28 +2637,21 @@ impl<'a> CoupledWorkspace<'a> {
                     surf_v3(s.x_g),
                 )
                 .map_err(|e| e.to_string())?;
-            let bwls_p0 = self
-                .solver
-                .surf_k
-                .hw_wls_eval_f32(
-                    &bp0q,
-                    &bpsi0,
-                    &bcut_surf,
-                    &beta,
-                    &bpsi0_dir,
-                    &self.g.bx,
-                    &self.g.by,
-                    &self.g.bsig,
-                    self.surf.bshape_r.as_ref().unwrap(),
-                    self.surf.bshape_a.as_ref().unwrap(),
-                    self.h_depth as f32,
-                    self.radius_factor as f32,
-                    surf_v3(s.x_g),
-                    surf_v3(self.pivot),
-                    surf_quat(s.q),
-                    self.demihull_offset.abs() as f32,
-                    dims_surf,
-                )
+            let wls_p0_vec = self.eval_wls_split(
+                &bp0q.to_vec(),
+                &bpsi0,
+                &bcut_surf,
+                &beta,
+                &bpsi0_dir,
+                self.surf.bshape_r.as_ref().unwrap(),
+                self.surf.bshape_a.as_ref().unwrap(),
+                &s,
+                None,
+                None,
+                None,
+            )?;
+            let bwls_p0 = rt
+                .buffer_from_slice(&wls_p0_vec)
                 .map_err(|e| e.to_string())?;
             let sfb = self
                 .solver
@@ -3031,7 +3018,7 @@ impl<'a> CoupledWorkspace<'a> {
         let _pool = AutoreleasePool::new();
         let y0 = self.state;
         let (u0, udot0, s0) = Self::speed_ramp_kinematics(u_target, speed_ramp_t, t0);
-        let (k_e0, k_p0, kb0) = self.eval_stage(&y0, t0, u0, udot0, s0, true, 0.0)?;
+        let (k_e0, k_p0, kb0) = self.eval_stage(&y0, t0, u0, udot0, s0, true, 0.0, 0.0)?;
 
         let w_stage = [0.5, 0.5, 1.0];
         let t_off = [0.5 * dt, 0.5 * dt, dt];
@@ -3066,6 +3053,7 @@ impl<'a> CoupledWorkspace<'a> {
                 s_s,
                 false,
                 dt_s,
+                s_s - s0,
             )?;
             k_eta[st] = ke;
             k_phi[st] = kp;
@@ -3114,58 +3102,62 @@ impl<'a> CoupledWorkspace<'a> {
             ));
         }
 
-        // Advance M7 circular-buffer VLM wake one full RK4 step
+        // Advance M7 circular-buffer VLM wake one full RK4 step using exact integrated displacement
+        // `(s_end - s0)`, skipping degenerate near-zero shifts during `U ≈ 0` speed-ramp startup.
         if self.has_vlm {
-            let rt = self.solver.runtime();
-            let bpanels = self.bvlm_panels.as_ref().unwrap();
-            let bte = self.bvlm_te_idx.as_ref().unwrap();
-            let q_vlm = unyaw_quat(self.state.q, self.yaw180);
-            let vlm_pivot = if self.yaw180 {
-                [-self.pivot[0], -self.pivot[1], self.pivot[2]]
-            } else {
-                self.pivot
-            };
-            let bwp = self
-                .solver
-                .vlm_k
-                .hw_vlm_transform_f32(
-                    bpanels,
-                    vlm_v3(self.state.x_g),
-                    vlm_v3(vlm_pivot),
-                    vlm_quat(q_vlm),
-                )
-                .map_err(|e| e.to_string())?;
-            let bwk = rt.buffer_from_slice(&self.vlm_wake).map_err(|e| e.to_string())?;
-            let bgam = rt
-                .buffer_from_slice(&self.vlm_gamma_cur)
-                .map_err(|e| e.to_string())?;
-            let (u_wake, _, _) =
-                Self::speed_ramp_kinematics(u_target, speed_ramp_t, t0 + 0.5 * dt);
-            let new_wk = self
-                .solver
-                .vlm_k
-                .hw_vlm_wake_step_f32(
-                    &bwk,
-                    &bwp,
-                    &bgam,
-                    bte,
-                    self.vlm_head_row,
-                    self.vlm_prev_row,
-                    self.vlm_has_prev,
-                    vlm::Vec3 {
-                        x: (-u_wake) as f32,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                    dt as f32,
-                    self.vlm_wake_eps as f32,
-                    self.vlm_ns as i32,
-                )
-                .map_err(|e| e.to_string())?;
-            self.vlm_wake = new_wk.to_vec();
-            self.vlm_prev_row = self.vlm_head_row;
-            self.vlm_head_row = (self.vlm_head_row + 1) % (self.vlm_n_wake_rows as i32);
-            self.vlm_has_prev = 1;
+            let (_, _, s_end) = Self::speed_ramp_kinematics(u_target, speed_ramp_t, t0 + dt);
+            let wake_disp = s_end - s0;
+            if wake_disp.abs() >= 5.0e-4 {
+                let rt = self.solver.runtime();
+                let bpanels = self.bvlm_panels.as_ref().unwrap();
+                let bte = self.bvlm_te_idx.as_ref().unwrap();
+                let q_vlm = unyaw_quat(self.state.q, self.yaw180);
+                let vlm_pivot = if self.yaw180 {
+                    [-self.pivot[0], -self.pivot[1], self.pivot[2]]
+                } else {
+                    self.pivot
+                };
+                let bwp = self
+                    .solver
+                    .vlm_k
+                    .hw_vlm_transform_f32(
+                        bpanels,
+                        vlm_v3(self.state.x_g),
+                        vlm_v3(vlm_pivot),
+                        vlm_quat(q_vlm),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let bwk = rt.buffer_from_slice(&self.vlm_wake).map_err(|e| e.to_string())?;
+                let bgam = rt
+                    .buffer_from_slice(&self.vlm_gamma_cur)
+                    .map_err(|e| e.to_string())?;
+                let u_wake_eff = wake_disp / dt;
+                let new_wk = self
+                    .solver
+                    .vlm_k
+                    .hw_vlm_wake_step_f32(
+                        &bwk,
+                        &bwp,
+                        &bgam,
+                        bte,
+                        self.vlm_head_row,
+                        self.vlm_prev_row,
+                        self.vlm_has_prev,
+                        vlm::Vec3 {
+                            x: (-u_wake_eff) as f32,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                        dt as f32,
+                        self.vlm_wake_eps as f32,
+                        self.vlm_ns as i32,
+                    )
+                    .map_err(|e| e.to_string())?;
+                self.vlm_wake = new_wk.to_vec();
+                self.vlm_prev_row = self.vlm_head_row;
+                self.vlm_head_row = (self.vlm_head_row + 1) % (self.vlm_n_wake_rows as i32);
+                self.vlm_has_prev = 1;
+            }
             if self.vlm_has_stage0 {
                 self.vlm_t_prev = self.vlm_t_stage0;
                 self.vlm_vg_prev = self.vlm_vg_stage0;

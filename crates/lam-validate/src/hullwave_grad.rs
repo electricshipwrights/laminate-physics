@@ -194,6 +194,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             max_iters: 6,
             ..LbfgsConfig::default()
         },
+        ..HullWaveOptConfig::default()
     };
     let (_opt_brick, opt_rpt) = hw_solver.optimize_hull_shape(&tank, &brick, &opt_cfg)?;
     let fd_mode_err = opt_rpt

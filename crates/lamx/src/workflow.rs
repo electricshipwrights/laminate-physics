@@ -3072,6 +3072,7 @@ pub fn run_workflow(
                         max_iters: *max_iters,
                         ..LbfgsConfig::default()
                     },
+                    ..HullWaveOptConfig::default()
                 };
                 let solver = session.hullwave()?;
                 let (opt_brick, report) = solver.optimize_hull_shape(&tank, &art, &opt_cfg)?;

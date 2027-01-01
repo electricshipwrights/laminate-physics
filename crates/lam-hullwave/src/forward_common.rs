@@ -1,6 +1,8 @@
 //! Shared GPU grid, surface, GMG-PCG, WLS, quaternion, and generated-struct conversion helpers
 //! for the forward Metal/CPU HullWave solvers (`steady_forward` and `coupled_forward`).
 
+use std::collections::HashMap;
+
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, SdfBrickMeta};
 use lam_rt::{Buffer, FaultBits, LamError, Runtime};
 
@@ -1032,20 +1034,15 @@ impl ForwardSurfaceGpu {
             tx_fwd + 2.5 * brick_meta.spacing[0]
         };
         let transom_z_min = tz_min - 2.0 * brick_meta.spacing[2];
-        let r_len = nt2
-            .checked_mul(15)
-            .ok_or_else(|| format!("WLS row buffer overflow for nt2={nt2}"))?;
-        let a_len = nt2
-            .checked_mul(240)
-            .ok_or_else(|| format!("WLS aug buffer overflow for nt2={nt2}"))?;
-
         Ok(Self {
             nt,
             nt2,
             btris: Some(rt.buffer_from_slice(&surf_tris).map_err(|e| e.to_string())?),
             bshape_nt2: Some(rt.alloc_zeroed::<i32>(nt2).map_err(|e| e.to_string())?),
-            bshape_r: Some(rt.alloc_zeroed::<i32>(r_len).map_err(|e| e.to_string())?),
-            bshape_a: Some(rt.alloc_zeroed::<i32>(a_len).map_err(|e| e.to_string())?),
+            // `eval_wls_split` allocates compact per-call shape buffers sized to active/clustered
+            // queries; keep minimal 1-element dummies here for callers passing them through.
+            bshape_r: Some(rt.alloc_zeroed::<i32>(1).map_err(|e| e.to_string())?),
+            bshape_a: Some(rt.alloc_zeroed::<i32>(1).map_err(|e| e.to_string())?),
             has_transom,
             transom_x_bound,
             transom_z_min,
@@ -1154,6 +1151,22 @@ pub(crate) fn vlm_eval_forces_f32(
 // Shared M6 + M7 Potential-Split WLS Surface Evaluation (`eval_wls_split`)
 // ============================================================================
 
+fn zero_wls_result() -> surf::HwWlsResult_lay_F32 {
+    let z3 = surf::Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    surf::HwWlsResult_lay_F32 {
+        phiVal: 0.0,
+        gradPhi: z3,
+        hessDiag: z3,
+        hessOff: z3,
+        hessN: z3,
+        ok: 0,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_wls_split(
     rt: &Runtime,
@@ -1165,8 +1178,8 @@ pub(crate) fn eval_wls_split(
     bcut_surf: &Buffer<surf::HwCutCellData_lay_F32>,
     beta: &Buffer<f32>,
     bphi_s_for_wls: &Buffer<f32>,
-    bshape_r: &Buffer<i32>,
-    bshape_a: &Buffer<i32>,
+    _bshape_r: &Buffer<i32>,
+    _bshape_a: &Buffer<i32>,
     h_depth: f64,
     radius_factor: f64,
     x_g: [f64; 3],
@@ -1179,38 +1192,223 @@ pub(crate) fn eval_wls_split(
         &Buffer<vlm::HwVlmRing_lay_F32>,
     )>,
 ) -> Result<Vec<surf::HwWlsResult_lay_F32>, String> {
-    let mut q_mod = queries.to_vec();
-    let mut active_map: Vec<usize> = Vec::new();
-    let mut vlm_fields: Vec<vlm::HwVlmFieldGrad_lay_F32> = Vec::new();
+    let n_total = queries.len();
+    let mut active_indices: Vec<usize> = Vec::new();
+    for (k, qry) in queries.iter().enumerate() {
+        if qry.active > 0.5 {
+            active_indices.push(k);
+        }
+    }
+    if active_indices.is_empty() {
+        return Ok(vec![zero_wls_result(); n_total]);
+    }
 
+    // For dense CAD meshes (>2,048 active wet triangles), cluster queries in body-frame sub-cells
+    // `(ix, iy, iz, side_bits, fine_normal_bin)` using both horizontal and vertical sigma spacing,
+    // snap each cluster representative to the medoid triangle (preserving exact surface position,
+    // unit normal, and hard Neumann BC `gn`), evaluate the smooth `phi_r` WLS once per medoid,
+    // expand `phi_r` via 2nd-order Taylor (including `ok == 0` deg-1 linear shift), re-enforce
+    // exact per-triangle impermeability `gradPhi . n = gn`, and evaluate VLM Biot-Savart directly
+    // on every active triangle (no near-field 1/r Taylor expansion).
+    const CLUSTER_THRESH: usize = 2048;
+    let use_clustering = active_indices.len() > CLUSTER_THRESH;
+
+    let (mut rep_queries, assign_cluster): (Vec<surf::HwWlsQuery_lay_F32>, Vec<usize>) =
+        if use_clustering {
+            let mut min_dx = f32::INFINITY;
+            for w in grid.x_f32.windows(2) {
+                let d = (w[1] - w[0]).abs();
+                if d > 1.0e-5 && d < min_dx {
+                    min_dx = d;
+                }
+            }
+            let mut min_dy = f32::INFINITY;
+            for w in grid.y_f32.windows(2) {
+                let d = (w[1] - w[0]).abs();
+                if d > 1.0e-5 && d < min_dy {
+                    min_dy = d;
+                }
+            }
+            let mut min_dsig = f32::INFINITY;
+            for w in grid.sig_f32.windows(2) {
+                let d = (w[1] - w[0]).abs();
+                if d > 1.0e-5 && d < min_dsig {
+                    min_dsig = d;
+                }
+            }
+            let min_xy = if min_dx.is_finite() && min_dy.is_finite() {
+                min_dx.min(min_dy)
+            } else if min_dx.is_finite() {
+                min_dx
+            } else if min_dy.is_finite() {
+                min_dy
+            } else {
+                0.25
+            };
+            let h_bin_xy = (0.55 * min_xy).max(1.0e-3) as f64;
+            let h_bin_z = if min_dsig.is_finite() {
+                (0.55 * (min_dsig as f64) * h_depth.max(0.1)).max(1.0e-3)
+            } else {
+                h_bin_xy
+            };
+            let inv_xy = 1.0 / h_bin_xy;
+            let inv_z = 1.0 / h_bin_z;
+
+            // Body-frame rotation `R^T` to bin consistently under roll/pitch/yaw and demihull offset
+            let rot = quat_to_rot(q);
+            let demi_abs = demihull_offset.abs();
+
+            type BinKey = (i32, i32, i32, u8, i8, i8, i8);
+            let mut bin_map: HashMap<BinKey, usize> =
+                HashMap::with_capacity(active_indices.len() / 8 + 64);
+            let mut groups: Vec<Vec<usize>> = Vec::with_capacity(active_indices.len() / 8 + 64);
+            let mut assign = Vec::with_capacity(active_indices.len());
+
+            for &k in &active_indices {
+                let qry = &queries[k];
+                let wx = qry.pos.x as f64 - x_g[0];
+                let wy = qry.pos.y as f64 - x_g[1];
+                let wz = qry.pos.z as f64 - x_g[2];
+                let bx = rot[0] * wx + rot[3] * wy + rot[6] * wz + pivot[0];
+                let by = rot[1] * wx + rot[4] * wy + rot[7] * wz + pivot[1];
+                let bz = rot[2] * wx + rot[5] * wy + rot[8] * wz + pivot[2];
+
+                let bnx = rot[0] * (qry.norm.x as f64)
+                    + rot[3] * (qry.norm.y as f64)
+                    + rot[6] * (qry.norm.z as f64);
+                let bny = rot[1] * (qry.norm.x as f64)
+                    + rot[4] * (qry.norm.y as f64)
+                    + rot[7] * (qry.norm.z as f64);
+                let bnz = rot[2] * (qry.norm.x as f64)
+                    + rot[5] * (qry.norm.y as f64)
+                    + rot[8] * (qry.norm.z as f64);
+
+                let ix = (bx * inv_xy).floor() as i32;
+                let iy = (by * inv_xy).floor() as i32;
+                let iz = (bz * inv_z).floor() as i32;
+                // Explicit body-centerplane and catamaran demihull-centerplane side separation
+                let side_bits = ((by >= 0.0) as u8)
+                    | if demi_abs > 1.0e-6 {
+                        ((by.abs() >= demi_abs) as u8) << 1
+                    } else {
+                        0
+                    };
+                // Fine ~18 deg normal bins offset away from 0 so coplanar faces do not split on noise
+                // and 90 deg chines/transoms never merge
+                let qnx = ((bnx + 1.08) * 3.0).floor().clamp(0.0, 6.0) as i8;
+                let qny = ((bny + 1.08) * 3.0).floor().clamp(0.0, 6.0) as i8;
+                let qnz = ((bnz + 1.08) * 3.0).floor().clamp(0.0, 6.0) as i8;
+
+                let key = (ix, iy, iz, side_bits, qnx, qny, qnz);
+                let cid = if let Some(&id) = bin_map.get(&key) {
+                    id
+                } else {
+                    let id = groups.len();
+                    bin_map.insert(key, id);
+                    groups.push(Vec::new());
+                    id
+                };
+                groups[cid].push(k);
+                assign.push(cid);
+            }
+
+            // Pick the medoid triangle (closest to cluster mean) so `rep` stays strictly ON the
+            // wetted hull surface with its exact unit normal and exact hard Neumann BC `gn`.
+            let reps: Vec<surf::HwWlsQuery_lay_F32> = groups
+                .iter()
+                .map(|members| {
+                    if members.len() == 1 {
+                        return queries[members[0]];
+                    }
+                    let inv_c = 1.0 / (members.len() as f64);
+                    let mut mx = 0.0f64;
+                    let mut my = 0.0f64;
+                    let mut mz = 0.0f64;
+                    for &idx in members {
+                        let p = queries[idx].pos;
+                        mx += p.x as f64;
+                        my += p.y as f64;
+                        mz += p.z as f64;
+                    }
+                    mx *= inv_c;
+                    my *= inv_c;
+                    mz *= inv_c;
+                    let mut best_k = members[0];
+                    let mut best_d2 = f64::INFINITY;
+                    for &idx in members {
+                        let p = queries[idx].pos;
+                        let dx = p.x as f64 - mx;
+                        let dy = p.y as f64 - my;
+                        let dz = p.z as f64 - mz;
+                        let d2 = dx * dx + dy * dy + dz * dz;
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            best_k = idx;
+                        }
+                    }
+                    queries[best_k]
+                })
+                .collect();
+            (reps, assign)
+        } else {
+            let reps: Vec<surf::HwWlsQuery_lay_F32> =
+                active_indices.iter().map(|&k| queries[k]).collect();
+            let assign: Vec<usize> = (0..active_indices.len()).collect();
+            (reps, assign)
+        };
+
+    // Evaluate VLM Biot-Savart directly on all active triangles (exact near-field 1/r, no Taylor
+    // expansion of singular foil velocity) and also subtract exact VLM normal velocity on medoids
+    // before the smooth `phi_r` WLS fit.
+    let mut active_vlm_fields: Vec<vlm::HwVlmFieldGrad_lay_F32> = Vec::new();
     if let Some((bwp, bg, bwk)) = vlm_opt {
-        let mut pts = Vec::new();
-        for (k, qry) in q_mod.iter().enumerate() {
-            if qry.active > 0.5 {
-                active_map.push(k);
-                pts.push(vlm::Vec3 {
+        let active_pts: Vec<vlm::Vec3> = active_indices
+            .iter()
+            .map(|&k| vlm::Vec3 {
+                x: queries[k].pos.x,
+                y: queries[k].pos.y,
+                z: queries[k].pos.z,
+            })
+            .collect();
+        let bpts_act = rt.buffer_from_slice(&active_pts).map_err(|e| e.to_string())?;
+        active_vlm_fields = vlm_k
+            .hw_vlm_eval_points_grad_f32(bwp, bg, bwk, &bpts_act)
+            .map_err(|e| e.to_string())?
+            .to_vec();
+
+        if use_clustering {
+            let rep_pts: Vec<vlm::Vec3> = rep_queries
+                .iter()
+                .map(|qry| vlm::Vec3 {
                     x: qry.pos.x,
                     y: qry.pos.y,
                     z: qry.pos.z,
-                });
-            }
-        }
-        if !pts.is_empty() {
-            let bpts = rt.buffer_from_slice(&pts).map_err(|e| e.to_string())?;
-            vlm_fields = vlm_k
-                .hw_vlm_eval_points_grad_f32(bwp, bg, bwk, &bpts)
+                })
+                .collect();
+            let bpts_rep = rt.buffer_from_slice(&rep_pts).map_err(|e| e.to_string())?;
+            let rep_vlm = vlm_k
+                .hw_vlm_eval_points_grad_f32(bwp, bg, bwk, &bpts_rep)
                 .map_err(|e| e.to_string())?
                 .to_vec();
-            for (m, &k) in active_map.iter().enumerate() {
-                let fv = vlm_fields[m].vel;
-                let nrm = q_mod[k].norm;
-                q_mod[k].gn -= fv.x * nrm.x + fv.y * nrm.y + fv.z * nrm.z;
+            for (m, qry) in rep_queries.iter_mut().enumerate() {
+                let fv = rep_vlm[m].vel;
+                let nrm = qry.norm;
+                qry.gn -= fv.x * nrm.x + fv.y * nrm.y + fv.z * nrm.z;
+            }
+        } else {
+            for (m, qry) in rep_queries.iter_mut().enumerate() {
+                let fv = active_vlm_fields[m].vel;
+                let nrm = qry.norm;
+                qry.gn -= fv.x * nrm.x + fv.y * nrm.y + fv.z * nrm.z;
             }
         }
     }
 
-    let bq = rt.buffer_from_slice(&q_mod).map_err(|e| e.to_string())?;
-    let mut res = surf_k
+    let n_rep = rep_queries.len();
+    let bq = rt.buffer_from_slice(&rep_queries).map_err(|e| e.to_string())?;
+    let bsr_rep = rt.alloc_zeroed::<i32>(n_rep * 15).map_err(|e| e.to_string())?;
+    let bsa_rep = rt.alloc_zeroed::<i32>(n_rep * 240).map_err(|e| e.to_string())?;
+    let rep_res = surf_k
         .hw_wls_eval_f32(
             &bq,
             bphi,
@@ -1220,8 +1418,8 @@ pub(crate) fn eval_wls_split(
             &grid.bx,
             &grid.by,
             &grid.bsig,
-            bshape_r,
-            bshape_a,
+            &bsr_rep,
+            &bsa_rep,
             h_depth as f32,
             radius_factor as f32,
             surf_v3(x_g),
@@ -1233,27 +1431,93 @@ pub(crate) fn eval_wls_split(
         .map_err(|e| e.to_string())?
         .to_vec();
 
-    if !active_map.is_empty() {
-        for (m, &k) in active_map.iter().enumerate() {
-            let fg = &vlm_fields[m];
-            let nrm = q_mod[k].norm;
-            res[k].phiVal += fg.phi;
-            res[k].gradPhi.x += fg.vel.x;
-            res[k].gradPhi.y += fg.vel.y;
-            res[k].gradPhi.z += fg.vel.z;
-            res[k].hessDiag.x += fg.hessDiag.x;
-            res[k].hessDiag.y += fg.hessDiag.y;
-            res[k].hessDiag.z += fg.hessDiag.z;
-            res[k].hessOff.x += fg.hessOff.x;
-            res[k].hessOff.y += fg.hessOff.y;
-            res[k].hessOff.z += fg.hessOff.z;
-            res[k].hessN.x +=
-                fg.hessDiag.x * nrm.x + fg.hessOff.x * nrm.y + fg.hessOff.y * nrm.z;
-            res[k].hessN.y +=
-                fg.hessOff.x * nrm.x + fg.hessDiag.y * nrm.y + fg.hessOff.z * nrm.z;
-            res[k].hessN.z +=
-                fg.hessOff.y * nrm.x + fg.hessOff.z * nrm.y + fg.hessDiag.z * nrm.z;
+    // Expand smooth `phi_r` WLS field to every active triangle (including deg-1 `ok == 0` fallback
+    // where H = 0 performs the exact linear shift) and project normal velocity to exact `gn_r`.
+    let mut out = vec![zero_wls_result(); n_total];
+    if use_clustering {
+        for (ai, &k) in active_indices.iter().enumerate() {
+            let cid = assign_cluster[ai];
+            let w = rep_res[cid];
+            let qry = &queries[k];
+            let rq = &rep_queries[cid];
+            let dx = qry.pos.x - rq.pos.x;
+            let dy = qry.pos.y - rq.pos.y;
+            let dz = qry.pos.z - rq.pos.z;
+            let hxx = w.hessDiag.x;
+            let hyy = w.hessDiag.y;
+            let hzz = w.hessDiag.z;
+            let hxy = w.hessOff.x;
+            let hxz = w.hessOff.y;
+            let hyz = w.hessOff.z;
+            let mut gx = w.gradPhi.x + hxx * dx + hxy * dy + hxz * dz;
+            let mut gy = w.gradPhi.y + hxy * dx + hyy * dy + hyz * dz;
+            let mut gz = w.gradPhi.z + hxz * dx + hyz * dy + hzz * dz;
+            let phi_val = w.phiVal
+                + (w.gradPhi.x * dx + w.gradPhi.y * dy + w.gradPhi.z * dz)
+                + 0.5
+                    * (hxx * dx * dx
+                        + hyy * dy * dy
+                        + hzz * dz * dz
+                        + 2.0 * (hxy * dx * dy + hxz * dx * dz + hyz * dy * dz));
+            let nrm = qry.norm;
+            let n2 = nrm.x * nrm.x + nrm.y * nrm.y + nrm.z * nrm.z;
+            if n2 > 1.0e-12 {
+                let gn_r = if active_vlm_fields.is_empty() {
+                    qry.gn
+                } else {
+                    let fv = active_vlm_fields[ai].vel;
+                    qry.gn - (fv.x * nrm.x + fv.y * nrm.y + fv.z * nrm.z)
+                };
+                let cur_gn = gx * nrm.x + gy * nrm.y + gz * nrm.z;
+                let corr = (gn_r - cur_gn) / n2;
+                gx += corr * nrm.x;
+                gy += corr * nrm.y;
+                gz += corr * nrm.z;
+            }
+            out[k] = surf::HwWlsResult_lay_F32 {
+                phiVal: phi_val,
+                gradPhi: surf::Vec3 {
+                    x: gx,
+                    y: gy,
+                    z: gz,
+                },
+                hessDiag: w.hessDiag,
+                hessOff: w.hessOff,
+                hessN: surf::Vec3 {
+                    x: hxx * nrm.x + hxy * nrm.y + hxz * nrm.z,
+                    y: hxy * nrm.x + hyy * nrm.y + hyz * nrm.z,
+                    z: hxz * nrm.x + hyz * nrm.y + hzz * nrm.z,
+                },
+                ok: w.ok,
+            };
+        }
+    } else {
+        for (ai, &k) in active_indices.iter().enumerate() {
+            out[k] = rep_res[ai];
         }
     }
-    Ok(res)
+
+    // Add exact unclustered VLM field + Hessian on top of smooth `phi_r`
+    if !active_vlm_fields.is_empty() {
+        for (ai, &k) in active_indices.iter().enumerate() {
+            let fg = &active_vlm_fields[ai];
+            let nrm = queries[k].norm;
+            let r = &mut out[k];
+            r.phiVal += fg.phi;
+            r.gradPhi.x += fg.vel.x;
+            r.gradPhi.y += fg.vel.y;
+            r.gradPhi.z += fg.vel.z;
+            r.hessDiag.x += fg.hessDiag.x;
+            r.hessDiag.y += fg.hessDiag.y;
+            r.hessDiag.z += fg.hessDiag.z;
+            r.hessOff.x += fg.hessOff.x;
+            r.hessOff.y += fg.hessOff.y;
+            r.hessOff.z += fg.hessOff.z;
+            r.hessN.x += fg.hessDiag.x * nrm.x + fg.hessOff.x * nrm.y + fg.hessOff.y * nrm.z;
+            r.hessN.y += fg.hessOff.x * nrm.x + fg.hessDiag.y * nrm.y + fg.hessOff.z * nrm.z;
+            r.hessN.z += fg.hessOff.y * nrm.x + fg.hessOff.z * nrm.y + fg.hessDiag.z * nrm.z;
+        }
+    }
+
+    Ok(out)
 }

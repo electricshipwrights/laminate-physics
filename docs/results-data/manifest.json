@@ -1,5 +1,5 @@
 {
-  "version": 15,
+  "version": 16,
   "generatedBy": "lamx",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
@@ -890,6 +890,110 @@
       }
     },
     {
+      "id": "larry-tfoil-takeoff",
+      "title": "Larry Catamaran T-Foil Takeoff (0 \u2192 6.8 m/s, Displacement to Flight)",
+      "shortTitle": "Larry T-Foil Takeoff",
+      "category": "foils",
+      "categoryLabel": "Hydrofoils \u00b7 Takeoff",
+      "solver": "lamx hullwave seakeeping --speed-ramp-t",
+      "kind": "transient",
+      "brickId": "larry_tfoil_2t",
+      "brickUrl": "results-data/bricks/larry_tfoil_2t.json",
+      "traceUrl": "results-data/traces/larry_tfoil_takeoff.6dof.json",
+      "bytesGz": 2167024,
+      "solveWallS": 117.0,
+      "simDurationS": 6.3,
+      "tankWidthM": 24.0,
+      "runtimeNote": "180 RK4 steps \u00b7 2-way M7 VLM + medoid M6 WLS \u00b7 cosine speed ramp 0\u21926.8 m/s",
+      "defaultCamera": {
+        "azimuthDeg": -128,
+        "elevationDeg": 16,
+        "distanceScale": 1.5,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "translation",
+      "summary": "Two-way coupled 3D time-domain HullWave + M7 Vortex-Lattice hydrofoil takeoff of the 2.0 t Larry catamaran accelerating smoothly along a 3.2 s cosine speed ramp from rest (U = 0 m/s, displacement floating) to 6.8 m/s (13.2 kt) in oblique coastal chop (Hs = 0.14 m, Tp = 2.6 s). Watch the drag climb to its 895 N hump peak at t = 2.1 s, then watch the @grad-optimized tandem T-foils lift both hulls clean out of the water (+168 mm heave) into rock-solid foil-borne flight (\u00b10.3\u00b0 pitch, \u00b10.06\u00b0 roll) while trailing four wingtip vortex ribbons.",
+      "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --tfoil-spec larry_tfoil_spec.json --speed 6.8 --speed-ramp-t 3.2 --hs 0.14 --tp 2.6 --heading-deg 165 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.3 --depth 14.0 --tank-width 24 --cells-per-len 14 --nz 7 --steps 180 --dt 0.035 --t-fade 0.5 --yaw180 --frame-every 2 --trace-out larry_tfoil_takeoff",
+      "metrics": [
+        {
+          "label": "Speed ramp",
+          "value": "U = 0 \u2192 6.8 m/s (13.2 kt) over 3.2 s cosine ramp"
+        },
+        {
+          "label": "Takeoff liftoff",
+          "value": "Heave 0 \u2192 +167.7 mm at t = 2.83 s (cruising +150 mm)"
+        },
+        {
+          "label": "Hump \u2192 Flight drag",
+          "value": "Fx peak +895 N (hump, t=2.1 s) \u2192 ~145 N foil-borne"
+        },
+        {
+          "label": "Foil-borne attitude",
+          "value": "Pitch -0.2\u00b0..-0.5\u00b0 \u00b7 Roll \u00b10.06\u00b0 in Hs = 0.14 m chop"
+        },
+        {
+          "label": "Coupled M7 VLM",
+          "value": "2-way potential-split bow + aft T-foils, exact wake disp."
+        }
+      ],
+      "tableRow": {
+        "geometry": "Larry 7.25 m Cat + @grad T-foil (2.0 t)",
+        "regime": "U = 0 \u2192 6.8 m/s takeoff, Hs = 0.14 m",
+        "keyResult": "Liftoff +168 mm at 2.8 s, pitch \u00b10.3\u00b0, roll \u00b10.06\u00b0",
+        "grid": "35\u00d730\u00d77 + M7 VLM (91f)"
+      },
+      "vortexRibbons": {
+        "tips": [
+          [
+            -1.45,
+            -1.6,
+            -1.05,
+            1.0
+          ],
+          [
+            -1.45,
+            1.6,
+            -1.05,
+            1.0
+          ],
+          [
+            2.25,
+            -1.3,
+            -1.05,
+            0.85
+          ],
+          [
+            2.25,
+            1.3,
+            -1.05,
+            0.85
+          ]
+        ],
+        "speedMps": 6.8,
+        "wakeLen": 9.0,
+        "coreRadius": 0.036,
+        "intensity": 1.25,
+        "refForceN": 19620.0,
+        "maxSegments": 32
+      },
+      "wakeFx": {
+        "speedMps": 6.0,
+        "foamStrength": 0.0,
+        "hullHalfLen": 3.63,
+        "sternX": 2.6,
+        "wakeHalfWidth": 1.15,
+        "plumeDepth": 0.0
+      },
+      "envMotion": {
+        "buoyLaneY": 8.2,
+        "buoySpacing": 16.0,
+        "buoyRadius": 0.28,
+        "shoreDist": 145.0,
+        "shoreHeight": 18.0
+      }
+    },
+    {
       "id": "larry-vof-storm",
       "title": "Larry 7.25 m Catamaran in Storm Seas \u2014 Two-Phase VOF CFD (Hs = 0.85 m)",
       "shortTitle": "Larry Storm VOF CFD",
@@ -1193,6 +1297,177 @@
       "volParams": {
         "densityScale": 9.0,
         "threshold": 0.07
+      }
+    },
+    {
+      "id": "nootka-self-prop",
+      "title": "Nootka Princess ITTC-78 Self-Propulsion (3\u20138 m/s, D = 0.72 m Prop + Rudder)",
+      "shortTitle": "Nootka Self-Propulsion",
+      "category": "foils",
+      "categoryLabel": "Self-Propulsion \u00b7 3\u20138 m/s",
+      "solver": "lamx self-prop solve",
+      "kind": "steady",
+      "brickId": "nootka_20t_bulb",
+      "brickUrl": "results-data/bricks/nootka_20t_bulb.json",
+      "traceUrl": "results-data/traces/nootka_hullwave_bulb.6dof.json",
+      "bytesGz": 20761,
+      "solveWallS": 0.01,
+      "simDurationS": 0.0,
+      "tankWidthM": 20.0,
+      "runtimeNote": "6-speed ITTC-78 FPP solve in 10 ms \u00b7 D=0.72 m prop (w=0.12, t=0.08, \u03b7_R=1.01)",
+      "defaultCamera": {
+        "azimuthDeg": -48,
+        "elevationDeg": -10,
+        "distanceScale": 1.32,
+        "cameraMode": "rest"
+      },
+      "cameraAnchor": {
+        "center": [
+          -1.45,
+          0.0,
+          0.25
+        ],
+        "scale": 17.5
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "forces",
+      "summary": "Coupled ITTC-78 self-propulsion operating curve on the 13.1 m (20 t) Nootka Princess with the @grad bulbous bow, a D = 0.72 m stern propeller (w = 0.12, t = 0.08, \u03b7_R = 1.01, \u03b7_S = 0.98), and a live-steerable NACA 0015 spade rudder in the slipstream. Across 3\u20138 m/s, the bulb's -26.1% drag reduction unloads the propeller (J = 0.529 \u2192 0.584 at 7 m/s, boosting \u03b7_D from 52.7% to 56.3%), amplifying the 30.1 kW effective power savings into -69.0 kW (-30.8%) engine brake power (223.9 \u2192 154.9 kW, 971 \u2192 880 RPM). Sweep speed 3\u20138 m/s and steer the rudder live.",
+      "reproCommand": "lamx self-prop solve --polar nootka_bulb_polar.table.json --diam 0.72 --rho 1025 --wake-frac 0.12 --thrust-ded 0.08 --eta-r 1.01 -o nootka_selfprop.table.json",
+      "metrics": [
+        {
+          "label": "Propeller / hull factors",
+          "value": "D = 0.72 m FPP \u00b7 w = 0.12 \u00b7 t = 0.08 \u00b7 \u03b7_R = 1.01"
+        },
+        {
+          "label": "7 m/s operating point",
+          "value": "880 RPM (J = 0.584) \u00b7 T = 13.27 kN \u00b7 Q = 1.65 kN\u00b7m"
+        },
+        {
+          "label": "7 m/s brake power (vs base)",
+          "value": "P_B = 154.9 kW vs 223.9 kW (-69.0 kW / -30.8%)"
+        },
+        {
+          "label": "Propulsive efficiency \u03b7_D",
+          "value": "56.3% at 7 m/s (+3.6 pts vs base 52.7% \u00b7 peak 60.1%)"
+        },
+        {
+          "label": "Speed sweep (3..8 m/s)",
+          "value": "344..888 RPM \u00b7 P_B 8.5..154.9 kW \u00b7 P_E 4.9..85.5 kW"
+        }
+      ],
+      "tableRow": {
+        "geometry": "Nootka 13.1 m + Bulb + 0.72 m Prop",
+        "regime": "U = 3\u20138 m/s, ITTC-78 (w=0.12, t=0.08)",
+        "keyResult": "880 RPM, P_B 154.9 kW (-30.8% vs base), \u03b7_D 56.3%",
+        "grid": "ITTC-78 + 43\u00d722\u00d78 \u03c3-grid"
+      },
+      "speedSweep": {
+        "defaultSpeedMps": 7.0,
+        "points": [
+          {
+            "speedMps": 3.0,
+            "fn": 0.272,
+            "rwN": 1100.7,
+            "rfN": 546.9,
+            "rtN": 1647.6,
+            "peKw": 4.94,
+            "sinkMm": -19.6,
+            "trimDeg": 0.08,
+            "dryPct": 0.0
+          },
+          {
+            "speedMps": 4.0,
+            "fn": 0.363,
+            "rwN": 2977.4,
+            "rfN": 930.0,
+            "rtN": 3907.4,
+            "peKw": 15.63,
+            "sinkMm": -33.3,
+            "trimDeg": 0.3,
+            "dryPct": 0.0
+          },
+          {
+            "speedMps": 5.0,
+            "fn": 0.453,
+            "rwN": 5916.8,
+            "rfN": 1404.9,
+            "rtN": 7321.7,
+            "peKw": 36.61,
+            "sinkMm": -46.7,
+            "trimDeg": 0.53,
+            "dryPct": 26.0
+          },
+          {
+            "speedMps": 6.0,
+            "fn": 0.544,
+            "rwN": 8015.9,
+            "rfN": 1968.9,
+            "rtN": 9984.8,
+            "peKw": 59.91,
+            "sinkMm": -1.5,
+            "trimDeg": 0.99,
+            "dryPct": 80.0
+          },
+          {
+            "speedMps": 7.0,
+            "fn": 0.635,
+            "rwN": 9592.0,
+            "rfN": 2619.8,
+            "rtN": 12211.8,
+            "peKw": 85.48,
+            "sinkMm": -20.2,
+            "trimDeg": 1.33,
+            "dryPct": 100.0
+          },
+          {
+            "speedMps": 8.0,
+            "fn": 0.725,
+            "rwN": 7125.2,
+            "rfN": 3355.8,
+            "rtN": 10481.1,
+            "peKw": 83.85,
+            "sinkMm": -27.5,
+            "trimDeg": 0.76,
+            "dryPct": 100.0
+          }
+        ]
+      },
+      "wakeFx": {
+        "speedMps": 7.0,
+        "foamStrength": 0.75,
+        "hullHalfLen": 6.56,
+        "sternX": 5.18,
+        "wakeHalfWidth": 1.9,
+        "plumeDepth": 0.65
+      },
+      "envMotion": {
+        "buoyLaneY": 13.5,
+        "buoySpacing": 24.0,
+        "buoyRadius": 0.42,
+        "shoreDist": 240.0,
+        "shoreHeight": 28.0
+      },
+      "propwash": {
+        "origin": [
+          4.05,
+          0.0,
+          -1.08
+        ],
+        "radius": 0.36,
+        "pitch": 0.72,
+        "ct": 0.65,
+        "wakeLen": 6.5,
+        "blades": 5,
+        "tipPhaseRad": 0.8,
+        "rudder": {
+          "x": 4.95,
+          "y": 0.0,
+          "chord": 0.62,
+          "zMin": -1.52,
+          "zMax": -0.66,
+          "stockZTop": -0.45,
+          "helmDeg": 12.0
+        }
       }
     },
     {
