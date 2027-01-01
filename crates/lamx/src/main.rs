@@ -3345,11 +3345,17 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 let cur_w = tank.y[tank.y.len() - 1] - tank.y[0];
                 tank.widen_y(cur_w, (0.18 * cur_w).clamp(0.6, 1.4));
             }
+            let l_brick = ((art.meta.dims[0].saturating_sub(1)) as f64) * art.meta.spacing[0];
             let mut rigid = TdRigidSpec {
                 mass_kg: mass.unwrap_or(0.0),
                 omega_moor,
                 dof_mask,
                 demihull_offset,
+                pos_lim: [
+                    (0.28 * l_brick).max(2.0),
+                    (0.28 * l_brick).max(2.0),
+                    (0.20 * l_brick).max(1.0),
+                ],
                 ..TdRigidSpec::default()
             };
             if let Some(zg) = z_cg {

@@ -105,10 +105,12 @@ uniform float uFloorZ;
 uniform float uAdjScale;
 uniform int   uSsaa;          // 1 or 2
 
-// --- Optional 3D Volumetric Propwash (helical tip vortices + hub vortex + slipstream jet) ---
+// --- Optional 3D Volumetric Propwash (upstream inflow + helical tip vortices + hub vortex + rudder deflection) ---
 uniform vec3  uPropOrigin;    // hub center in world coords [x, y, z]
 uniform vec4  uPropParams;    // (radius, pitch, C_T, wakeLen); radius <= 0 disables
 uniform vec4  uPropSpin;      // (blades, spinAngleRad, tipPhaseRad, simTime)
+uniform vec4  uRudderParams;  // (xPivot, chord, helmRad, enabled)
+uniform vec4  uRudderZ;       // (zMin, zMax, stockZTop, yPivot)
 
 // --- Optional 3D CFD Scalar Wake Volume (R8 packed 2D atlas: width = ny * nz, height = nx) ---
 uniform sampler2D uVolTexA;
@@ -1349,6 +1351,149 @@ vec3 voxelBoxFaceNormal(vec3 vp, vec3 cOrg, float dx) {
 // Volumetric Propwash (5-blade helical tip vortices + hub core + swirling jet)
 // ============================================================================
 
+// ============================================================================
+// Analytic 3D NACA 0015 Spade Rudder in the Propwash (stationary, helm-angled)
+// ============================================================================
+
+float evalRudderSdf(vec3 p, out int matId) {
+  float xPiv = uRudderParams.x;
+  float cMean = max(uRudderParams.y, 0.04);
+  float helm = uRudderParams.z;
+  float zMin = uRudderZ.x;
+  float zMax = uRudderZ.y;
+  float stockTop = uRudderZ.z;
+  float yPiv = uRudderZ.w;
+
+  // Transform point into rudder-aligned local frame (lx along chord from pivot, ly normal to chord)
+  float ch = cos(helm);
+  float sh = sin(helm);
+  float dx = p.x - xPiv;
+  float dy = p.y - yPiv;
+  float lx = dx * ch + dy * sh;
+  float ly = -dx * sh + dy * ch;
+
+  // Tapered spanwise chord: wider at top root (1.08 c), narrower at bottom tip (0.84 c)
+  float spanH = max(zMax - zMin, 0.05);
+  float zFrac = clamp((p.z - zMin) / spanH, 0.0, 1.0);
+  float cLoc = cMean * mix(0.84, 1.08, zFrac);
+  // Pivot sits at 28% chord from leading edge
+  float xLE = -0.28 * cLoc;
+  float u = clamp((lx - xLE) / cLoc, 0.0, 1.0);
+
+  // NACA 0015 analytic half-thickness distribution
+  float su = sqrt(max(u, 1e-5));
+  float halfT = 0.75 * cLoc * (0.2969 * su - 0.1260 * u - 0.3516 * u * u + 0.2843 * u * u * u - 0.1015 * u * u * u * u);
+  halfT = max(halfT, 0.0022 * cMean);
+
+  // 2D distance to foil chord box in (lx, ly)
+  float dLead = xLE - lx;
+  float dTrail = lx - (xLE + cLoc);
+  float dX = max(dLead, dTrail);
+  float dY = abs(ly) - halfT;
+  float d2D = (dX > 0.0) ? length(vec2(dX, max(dY, 0.0))) : max(dX, dY);
+  // Vertical span bounds with smooth lower-tip rounding
+  float dZ = max(zMin - p.z, p.z - zMax);
+  float dBlade = min(max(d2D, dZ), 0.0) + length(max(vec2(d2D, dZ), 0.0)) - 0.004 * cMean;
+
+  // Cylindrical stainless rudder stock rising from quarter-chord pivot through the waterline
+  float rStock = 0.092 * cMean;
+  float zStockMid = 0.5 * (zMax - 0.02 + stockTop);
+  float zStockHalf = 0.5 * max(stockTop - (zMax - 0.02), 0.02);
+  vec2 dSt = abs(vec2(length(vec2(dx, dy)), p.z - zStockMid)) - vec2(rStock, zStockHalf);
+  float dStock = min(max(dSt.x, dSt.y), 0.0) + length(max(dSt, 0.0));
+
+  if (dStock < dBlade) {
+    matId = 1;
+    return dStock;
+  }
+  matId = 0;
+  return dBlade;
+}
+
+vec3 evalRudderNormal(vec3 p) {
+  float e = max(0.0025 * uRudderParams.y, 1e-4);
+  int md;
+  vec2 k = vec2(1.0, -1.0);
+  return v3Norm(
+    k.xyy * evalRudderSdf(p + k.xyy * e, md) +
+    k.yyx * evalRudderSdf(p + k.yyx * e, md) +
+    k.yxy * evalRudderSdf(p + k.yxy * e, md) +
+    k.xxx * evalRudderSdf(p + k.xxx * e, md)
+  );
+}
+
+bool tracePropRudder(
+  vec3 ro,
+  vec3 rd,
+  float tLimit,
+  vec3 lKey,
+  vec3 lFill,
+  vec3 lRim,
+  out float outT,
+  out vec3 outCol
+) {
+  outT = tLimit;
+  outCol = vec3(0.0);
+  if (uRudderParams.w < 0.5 || uMode != 0) return false;
+
+  float xPiv = uRudderParams.x;
+  float cMean = max(uRudderParams.y, 0.04);
+  float yPiv = uRudderZ.w;
+  float pad = cMean * 1.15;
+  vec3 bLo = vec3(xPiv - 0.45 * pad, yPiv - 0.65 * pad, uRudderZ.x - 0.03);
+  vec3 bHi = vec3(xPiv + 0.95 * pad, yPiv + 0.65 * pad, uRudderZ.z + 0.03);
+  vec2 span = rayBoxHit(ro, rd, bLo, bHi);
+  float t0 = max(span.x, 0.001);
+  float t1 = min(span.y, tLimit);
+  if (t1 <= t0) return false;
+
+  float t = t0;
+  int matHit = 0;
+  bool hitR = false;
+  for (int i = 0; i < 48; i++) {
+    if (t > t1) break;
+    vec3 p = ro + rd * t;
+    float d = evalRudderSdf(p, matHit);
+    if (d < 0.0012 * cMean) {
+      hitR = true;
+      break;
+    }
+    t += d * 0.88;
+  }
+  if (!hitR || t >= tLimit) return false;
+
+  vec3 hp = ro + rd * t;
+  vec3 n = evalRudderNormal(hp);
+  vec3 refl = v3Norm(rd - n * (2.0 * dot(rd, n)));
+  vec3 hVec = v3Norm(lKey - rd);
+  float ndlKey = max(dot(n, lKey), 0.0);
+  float ndlFill = max(dot(n, lFill), 0.0);
+  float ndlRim = max(dot(n, lRim), 0.0);
+  float ndv = max(dot(n, -rd), 0.0);
+  float omv = clamp(1.0 - ndv, 0.0, 1.0);
+  float fres = 0.06 + 0.94 * (omv * omv * omv * omv * omv);
+  float spec = pow(max(dot(n, hVec), 0.0), 48.0);
+
+  // Brushed marine steel/bronze rudder blade + polished stainless stock shaft
+  vec3 alb = (matHit == 1) ? vec3(0.70, 0.74, 0.78) : vec3(0.24, 0.42, 0.56);
+  // Subtle crisp painted red leading-edge stripe to highlight rudder helm angle visually
+  float ch = cos(uRudderParams.z);
+  float sh = sin(uRudderParams.z);
+  float lx = (hp.x - xPiv) * ch + (hp.y - yPiv) * sh;
+  if (matHit == 0 && lx < -0.16 * cMean) {
+    alb = mix(alb, vec3(0.78, 0.20, 0.14), 0.72);
+  }
+  vec3 skyAmb = vec3(0.36, 0.50, 0.64) * (0.5 + 0.5 * n.z)
+    + vec3(0.10, 0.26, 0.36) * (0.5 - 0.5 * n.z);
+  vec3 lit = alb * (0.34 * skyAmb + vec3(0.82 * ndlKey + 0.24 * ndlFill))
+    + studioEnvColor(refl) * (0.30 * fres)
+    + vec3(1.0, 0.98, 0.94) * (0.36 * spec + 0.18 * ndlRim * fres);
+
+  outT = t;
+  outCol = lit;
+  return true;
+}
+
 vec3 compositePropwash(
   vec3 colIn,
   vec3 ro,
@@ -1367,9 +1512,17 @@ vec3 compositePropwash(
   float spinAng = uPropSpin.y;
   float tipPhase = uPropSpin.z;
 
-  float rBound = R * 1.85;
-  vec3 bLo = uPropOrigin + vec3(-0.02 * R, -rBound, -rBound);
-  vec3 bHi = uPropOrigin + vec3(wakeLen, rBound, rBound);
+  bool hasRudder = uRudderParams.w > 0.5;
+  float xRudRel = hasRudder ? (uRudderParams.x - uPropOrigin.x) : 1e6;
+  float cRud = max(uRudderParams.y, 0.05);
+  float helm = hasRudder ? uRudderParams.z : 0.0;
+  float deflSlope = hasRudder ? tan(0.72 * helm) : 0.0;
+
+  float inflowLen = 0.55 * wakeLen;
+  float rBound = R * 1.95;
+  float rBoundY = rBound + (hasRudder ? abs(deflSlope) * wakeLen * 1.15 : 0.0);
+  vec3 bLo = uPropOrigin + vec3(-inflowLen, -rBoundY, -rBound);
+  vec3 bHi = uPropOrigin + vec3(wakeLen, rBoundY, rBound);
   vec2 pSpan = rayBoxHit(ro, rd, bLo, bHi);
   float pt0 = max(pSpan.x, 0.0);
   float pt1 = min(pSpan.y, tLimit);
@@ -1377,7 +1530,7 @@ vec3 compositePropwash(
 
   float aInd = 0.5 * (sqrt(1.0 + ct) - 1.0);
   float kHelix = TWO_PI / pitch;
-  const int PW_STEPS = 44;
+  const int PW_STEPS = 112;
   float dtP = (pt1 - pt0) / float(PW_STEPS);
   float pwJitter = fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
   vec3 pwAccum = vec3(0.0);
@@ -1389,45 +1542,111 @@ vec3 compositePropwash(
     vec3 pp = ro + rd * tp;
     if (uShowWater != 0 && pp.z > 0.006) continue;
     float xr = pp.x - uPropOrigin.x;
-    if (xr < 0.0 || xr > wakeLen) continue;
+    if (xr < -inflowLen || xr > wakeLen) continue;
 
-    vec2 yz = pp.yz - uPropOrigin.yz;
+    // --- Upstream accelerating Rankine streamtube inflow (xr < 0) ---
+    if (xr < 0.0) {
+      vec2 yzIn = pp.yz - uPropOrigin.yz;
+      float rIn = length(yzIn);
+      float contractIn = sqrt((1.0 + aInd) / (1.0 + aInd * (1.0 + tanh(1.6 * xr / R))));
+      float rTubeIn = R * contractIn;
+      if (rIn > rTubeIn * 1.28) continue;
+
+      float sIn = -xr / inflowLen; // 0 at prop disk, 1 far upstream
+      float fadeIn = (1.0 - smoothstep(0.35, 1.0, sIn)) * smoothstep(0.0, 0.025, -xr);
+      float thetaIn = atan(yzIn.y, yzIn.x);
+
+      // 8 delicate laminar stream-filaments arranged on outer (0.94 R) and inner (0.52 R) rings
+      float nFil = 8.0;
+      float dAng = abs(atan(sin(nFil * thetaIn), cos(nFil * thetaIn))) / nFil;
+      float dArcOut = rTubeIn * 0.94 * dAng;
+      float dOut = length(vec2(rIn - rTubeIn * 0.94, dArcOut));
+      float dArcMid = rTubeIn * 0.54 * dAng;
+      float dMid = length(vec2(rIn - rTubeIn * 0.54, dArcMid));
+
+      float rFil = R * (0.042 + 0.028 * sIn);
+      float filOut = exp(-0.5 * (dOut * dOut) / (rFil * rFil));
+      float filMid = exp(-0.5 * (dMid * dMid) / (rFil * rFil)) * 0.72;
+      // Smooth traveling advection pulses accelerating into the propeller disk
+      float pulse = 0.58 + 0.42 * sin(kHelix * 0.85 * xr - spinAng * 0.85 + 2.0 * thetaIn);
+      float tubeVeil = (1.0 - smoothstep(rTubeIn * 0.75, rTubeIn * 1.06, rIn)) * 0.14;
+
+      float densIn = fadeIn * (0.72 * max(filOut, filMid) * pulse + tubeVeil);
+      if (densIn < 0.01) continue;
+
+      vec3 inCol = mix(vec3(0.14, 0.58, 0.76), vec3(0.56, 0.88, 0.96), clamp(max(filOut, filMid), 0.0, 1.0));
+      float sigmaIn = densIn * (0.92 / max(R, 0.05));
+      float alphaIn = 1.0 - exp(-sigmaIn * dtP);
+      pwAccum += pwTrans * alphaIn * inCol;
+      pwTrans *= (1.0 - alphaIn);
+      continue;
+    }
+
+    // --- Downstream propwash (xr >= 0), deflected & split past the rudder ---
+    float dxPast = max(xr - xRudRel, 0.0);
+    float pastMix = hasRudder ? smoothstep(0.0, 0.14, dxPast) : 0.0;
+    float yDefl = hasRudder ? (deflSlope * pastMix * dxPast) : 0.0;
+
+    vec2 yzRaw = pp.yz - uPropOrigin.yz;
+    vec2 yz = vec2(yzRaw.x - yDefl, yzRaw.y);
     float r = length(yz);
     float sWake = xr / wakeLen;
     float contract = sqrt((1.0 + aInd) / (1.0 + aInd * (1.0 + tanh(1.6 * xr / R))));
-    float rTube = R * contract + 0.055 * xr;
-    if (r > rTube * 1.55) continue;
+    float rTube = R * contract + (0.055 + 0.045 * pastMix) * xr;
+    if (r > rTube * 1.75) continue;
 
     float fadeX = smoothstep(0.0, 0.030, xr) * (1.0 - smoothstep(0.58, 1.0, sWake));
     float thetaP = atan(yz.y, yz.x);
 
-    // Z helical tip-vortex cavitation / aerated bubble filaments locked to spinning blade tips
-    float phTip = blades * (thetaP + spinAng - kHelix * xr - tipPhase);
+    // Opposite lateral shear between upper & lower halves when the slipstream splits across the rudder
+    float rudderPhaseShear = hasRudder ? (0.42 * pastMix * sign(yz.y + 1e-4) * clamp(dxPast / 0.35, 0.0, 1.0)) : 0.0;
+
+    // 5 helical tip-vortex cavitation / aerated bubble filaments locked to spinning blade tips
+    float phTip = blades * (thetaP + spinAng - kHelix * xr - tipPhase + rudderPhaseShear);
     float dAng = abs(atan(sin(phTip), cos(phTip))) / blades;
     float dRad = r - rTube * 0.96;
     float dArc = rTube * 0.96 * dAng;
     float dTip = length(vec2(dRad, dArc));
-    float rCore = R * (0.044 + 0.13 * sWake);
-    float tipVortex = exp(-0.5 * (dTip * dTip) / (rCore * rCore)) * (1.0 - 0.50 * sWake);
+    float rCore = R * (0.056 + (0.12 + 0.06 * pastMix) * sWake);
+    float tipVortex = exp(-0.5 * (dTip * dTip) / (rCore * rCore)) * (1.0 - (0.50 + 0.16 * pastMix) * sWake);
 
-    // Central hub-vortex filament trailing off the spinner cap
+    // Central hub-vortex filament (breaks up as it impinges on the rudder leading edge)
     float hubWY = 0.045 * R * sWake * cos(kHelix * xr - spinAng);
     float hubWZ = 0.045 * R * sWake * sin(kHelix * xr - spinAng);
     float dHub = length(yz - vec2(hubWY, hubWZ));
     float rHub = R * (0.052 + 0.08 * sWake);
-    float hubVortex = smoothstep(0.030, 0.070, xr) * exp(-0.5 * (dHub * dHub) / (rHub * rHub)) * (1.0 - 0.45 * sWake);
+    float hubAtten = hasRudder ? (1.0 - 0.72 * smoothstep(-0.02, 0.10, xr - (xRudRel - 0.25 * cRud))) : 1.0;
+    float hubVortex = smoothstep(0.030, 0.070, xr) * exp(-0.5 * (dHub * dHub) / (rHub * rHub)) * (1.0 - 0.45 * sWake) * hubAtten;
 
-    // Swirling aerated turbulent slipstream jet
+    // Shed top & bottom rudder tip vortices streaming aft from the deflected trailing edge
+    float rudTipVortex = 0.0;
+    if (hasRudder) {
+      float xTeRel = xRudRel + 0.70 * cRud * cos(helm);
+      float yTe = uRudderZ.w + 0.70 * cRud * sin(helm);
+      float dxTe = xr - xTeRel;
+      if (dxTe > -0.02) {
+        float yTipCenter = yTe + deflSlope * max(dxTe, 0.0) * smoothstep(0.0, 0.10, max(dxTe, 0.0));
+        float rRudCore = R * (0.048 + 0.095 * clamp(dxTe / wakeLen, 0.0, 1.0));
+        float dBot = length(vec2(pp.y - yTipCenter, pp.z - (uRudderZ.x + 0.015)));
+        float dTop = length(vec2(pp.y - yTipCenter, pp.z - (uRudderZ.y - 0.015)));
+        float dRT = min(dBot, dTop);
+        float envRT = smoothstep(-0.01, 0.04, dxTe) * (1.0 - smoothstep(0.55, 1.0, sWake));
+        float helmBoost = clamp(abs(helm) / 0.20, 0.0, 1.2);
+        rudTipVortex = exp(-0.5 * (dRT * dRT) / (rRudCore * rRudCore)) * envRT * helmBoost;
+      }
+    }
+
+    // Swirling aerated turbulent slipstream jet (slightly intensified in deflected rudder wake)
     float jetMask = 1.0 - smoothstep(rTube * 0.55, rTube * 1.18, r);
     float swirl1 = 0.5 + 0.5 * sin(blades * (thetaP + spinAng - kHelix * xr) + 8.5 * r / R);
     float swirl2 = 0.5 + 0.5 * cos(3.0 * (thetaP - 0.7 * spinAng - 1.35 * kHelix * xr) - 11.0 * r / R);
     float eddy = 0.42 + 0.58 * (0.6 * swirl1 + 0.4 * swirl2);
-    float jetDens = jetMask * eddy * (0.45 + 0.55 * (1.0 - sWake)) * (0.35 + 0.65 * smoothstep(0.0, 0.10, xr));
+    float jetDens = jetMask * eddy * (0.45 + 0.55 * (1.0 - sWake)) * (0.35 + 0.65 * smoothstep(0.0, 0.10, xr)) * (1.0 + 0.22 * pastMix);
 
-    float dens = fadeX * (3.8 * tipVortex + 2.5 * hubVortex + 1.05 * jetDens);
+    float dens = fadeX * (3.6 * tipVortex + 2.4 * hubVortex + 3.5 * rudTipVortex + 0.50 * jetDens);
     if (dens < 0.01) continue;
 
-    float coreMix = clamp(tipVortex * 1.15 + hubVortex * 0.95, 0.0, 1.0);
+    float coreMix = clamp(tipVortex * 1.15 + hubVortex * 0.95 + rudTipVortex * 1.10, 0.0, 1.0);
     vec3 approxN = v3Norm(vec3(0.18, yz.x, yz.y) + vec3(0.0, 0.0, 0.04));
     float sunLit = 0.70 + 0.30 * clamp(dot(approxN, lKey), 0.0, 1.0);
     vec3 jetCol = vec3(0.16, 0.62, 0.76) * sunLit;
@@ -2296,6 +2515,15 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
   if (traceChannelBuoys(ro, rd, hasOb ? tVis : 1e9, hasWaveField, lKey, lFill, lRim, tBuoy, buoyCol)) {
     baseCol = buoyCol;
     tVis = tBuoy;
+    hasOb = true;
+  }
+
+  // Intersect stationary NACA 0015 marine spade rudder placed in the propeller slipstream
+  float tRud;
+  vec3 rudCol;
+  if (tracePropRudder(ro, rd, hasOb ? tVis : 1e9, lKey, lFill, lRim, tRud, rudCol)) {
+    baseCol = rudCol;
+    tVis = tRud;
     hasOb = true;
   }
 

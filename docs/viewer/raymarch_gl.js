@@ -165,7 +165,7 @@ export class WebGLSdfRaymarcher {
       'uTanHalfFov', 'uBoxMin', 'uBoxMax', 'uDx', 'uEpsSdf',
       'uSliceNormal', 'uSliceOffset', 'uSceneScale',
       'uShowWater', 'uShowLines', 'uLineSpacing', 'uShowFloor', 'uFloorZ', 'uAdjScale', 'uSsaa',
-      'uPropOrigin', 'uPropParams', 'uPropSpin',
+      'uPropOrigin', 'uPropParams', 'uPropSpin', 'uRudderParams', 'uRudderZ',
       'uVolTexA', 'uVolTexB', 'uVolBlend', 'uVolActive',
       'uVolDims', 'uVolOrigin', 'uVolSpacing', 'uVolParams',
       'uRibbonTex', 'uRibbonParams', 'uRibbonBoxMin', 'uRibbonBoxMax',
@@ -682,10 +682,21 @@ export class WebGLSdfRaymarcher {
       // Extract shaft spin angle around +x from quaternion (positive spinAng = negative rotation around +x)
       const spinAng = -2.0 * Math.atan2(q[1], q[0]);
       gl.uniform4f(u.uPropSpin, pw.blades ?? 5, spinAng, pw.tipPhaseRad ?? 1.76, opts.simTime ?? 0);
+      const rud = pw.rudder;
+      if (rud && rud.chord > 0) {
+        const helmRad = ((rud.helmDeg ?? 14.0) * Math.PI) / 180.0;
+        gl.uniform4f(u.uRudderParams, rud.x ?? 0.25, rud.chord, helmRad, 1.0);
+        gl.uniform4f(u.uRudderZ, rud.zMin ?? -0.32, rud.zMax ?? -0.04, rud.stockZTop ?? 0.06, rud.y ?? 0.0);
+      } else {
+        gl.uniform4f(u.uRudderParams, 0, 0.1, 0, 0);
+        gl.uniform4f(u.uRudderZ, -0.3, -0.05, 0.05, 0);
+      }
     } else {
       gl.uniform3f(u.uPropOrigin, 0, 0, 0);
       gl.uniform4f(u.uPropParams, 0, 1, 0, 1);
       gl.uniform4f(u.uPropSpin, 5, 0, 0, 0);
+      gl.uniform4f(u.uRudderParams, 0, 0.1, 0, 0);
+      gl.uniform4f(u.uRudderZ, -0.3, -0.05, 0.05, 0);
     }
 
     gl.uniform1f(u.uVolBlend, this.volBlend);
