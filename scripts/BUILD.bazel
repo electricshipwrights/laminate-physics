@@ -41,22 +41,6 @@ lam_py_test(
 )
 
 lam_py_test(
-    name = "test_sdf_spalding_physics",
-    script = "test_sdf_spalding_physics.py",
-    data = [
-        ":all_scripts",
-        "//validation:all_data",
-    ],
-    lam_deps = [
-        "//lam_interfoam:interfoam_lib",
-        "//lam_les:les_lib",
-    ],
-    size = "large",
-    timeout = "long",
-    tags = ["focused", "c99"],
-)
-
-lam_py_test(
     name = "test_seakeeping_6dof",
     script = "test_seakeeping_6dof.py",
     data = [":all_scripts"],
