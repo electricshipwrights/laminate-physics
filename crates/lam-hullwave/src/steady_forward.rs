@@ -103,6 +103,9 @@ pub struct ForwardSteadyConfig {
     /// Optional ITTC-78 viscous form factor `1 + k` applied to ITTC-57 friction drag (default `1.0`).
     #[serde(default = "default_form_factor")]
     pub form_factor_1pk: f64,
+    /// Optional external steady pitch moment about `pivot` [N*m] added to hydrodynamic `My` in 2-DOF trim.
+    #[serde(default)]
+    pub ext_my_nm: f64,
 }
 
 fn default_max_outer() -> usize {
@@ -144,6 +147,7 @@ impl Default for ForwardSteadyConfig {
             rel_tol: default_rel_tol(),
             use_surface_forces: true,
             form_factor_1pk: default_form_factor(),
+            ext_my_nm: 0.0,
         }
     }
 }
@@ -675,7 +679,7 @@ impl HullwaveForwardSolver {
                     f.push(0.0);
                 } else {
                     let rb0 = (ev.force[2] - mass_kg * grav) / (rho_g * a_wp.sqrt());
-                    let rb1 = ev.moment[1] / (rho_g * i_l.sqrt());
+                    let rb1 = (ev.moment[1] + cfg.ext_my_nm) / (rho_g * i_l.sqrt());
                     let db0 = c_inv_mat[0][0] * rb0 + c_inv_mat[0][1] * rb1;
                     let db1 = c_inv_mat[1][0] * rb0 + c_inv_mat[1][1] * rb1;
                     r.push(rb0);
@@ -1158,6 +1162,9 @@ fn validate_forward_cfg(
             "demihull_offset must be finite and >= 0, got {}",
             cfg.steady.pose.demihull_offset
         ));
+    }
+    if !cfg.ext_my_nm.is_finite() {
+        return Err(format!("ext_my_nm must be finite, got {}", cfg.ext_my_nm));
     }
     if cfg.steady.pose.demihull_offset > 1.0e-9 && brick.meta.sym_axis != 1 {
         return Err(format!(

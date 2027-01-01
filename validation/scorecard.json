@@ -2991,7 +2991,7 @@
     "status": "ok",
     "wall_s": 586.8
    },
-   "script": "scripts/validate_hummingbird.py",
+   "script": "lamx validate run hummingbird",
    "solver": "multi",
    "status_lines": {
     "fail": 0,

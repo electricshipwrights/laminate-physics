@@ -31,7 +31,7 @@ Replaces fixed-station 2D polygon slicing with exact 3D Divergence Theorem subme
 
 ### Verified Accuracy (M1 Analytic, Literature Hull Tables & Cross-Code Benchmarks)
 
-Run via `lamx validate run m1`, `lamx validate run hydro_m1`, `lamx validate run lit_potential --bench-gpu`, and `python3 scripts/validate_hummingbird.py`:
+Run via `lamx validate run m1`, `lamx validate run hydro_m1`, `lamx validate run lit_potential --bench-gpu`, and `LAM_HUMMINGBIRD_ONLY=hydro lamx validate run hummingbird`:
 
 | Benchmark / Reference | Metric | Measured Error / Agreement | Status |
 |---|---|---:|---|

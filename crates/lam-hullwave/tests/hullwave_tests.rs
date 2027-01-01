@@ -1311,6 +1311,44 @@ fn hullwave_forward_gmg_wls_steady_2dof_and_metal_parity() {
         fwd_cpu.eval_steady(&tank, &wigley_brick, None, &bad_cat).is_err(),
         "expected negative demihull_offset to be rejected"
     );
+    assert_eq!(ForwardSteadyConfig::default().ext_my_nm, 0.0);
+    for bad_my in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let bad_ext = ForwardSteadyConfig {
+            ext_my_nm: bad_my,
+            ..cfg_2dof.clone()
+        };
+        assert!(
+            fwd_cpu.eval_steady(&tank, &wigley_brick, Some(&wigley_mesh), &bad_ext).is_err(),
+            "expected non-finite ext_my_nm={bad_my} to be rejected"
+        );
+    }
+    let ext_my = 4.0;
+    let cfg_2dof_ext = ForwardSteadyConfig {
+        ext_my_nm: ext_my,
+        ..cfg_2dof.clone()
+    };
+    let rep_ext = fwd_cpu
+        .eval_steady(&tank, &wigley_brick, Some(&wigley_mesh), &cfg_2dof_ext)
+        .expect("forward 2dof steady with ext_my_nm");
+    assert!(
+        rep_ext.diagnostics.converged,
+        "expected converged 2-DOF forward solve with ext_my_nm: {:?}",
+        rep_ext.diagnostics
+    );
+    assert!(
+        rep_ext.result.trim_deg > rep_2dof.result.trim_deg + 0.05,
+        "expected positive ext_my_nm ({ext_my} N*m) to increase bow-down trim_deg: base={:.4}, ext={:.4}",
+        rep_2dof.result.trim_deg,
+        rep_ext.result.trim_deg
+    );
+    let my_ext_imb = (rep_ext.result.my_nm + ext_my).abs() / (weight_n * l);
+    assert!(
+        my_ext_imb < 0.02,
+        "2-DOF external pitch moment equilibrium imbalance {:.4} (My={:.3}, ext_my={:.3})",
+        my_ext_imb,
+        rep_ext.result.my_nm,
+        ext_my
+    );
 
     // 5c. Transom BC (TransomMode::Dry vs Wet) on a centered transom-stern box barge
     let barge_mesh = MeshArtifact::unit_box(1.6, 0.32, 0.20);

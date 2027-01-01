@@ -312,7 +312,7 @@
     }
   },
   "hummingbird_openfoam_bounds": {
-    "description": "Cross-code regression bounds for scripts/validate_hummingbird.py against Electric Shipwrights' open Hummingbird (NACRA F18) OpenFOAM v2512 benchmark (validation/literature/hummingbird_openfoam.json, w6_m2 fine 2.83M calm-water fixed baseline: Fx=374.79 N, Fxp=145.51 N, Fxv=229.28 N, Fz_dyn=-565.2 N at U=6.0 m/s, Fn=0.818).",
+    "description": "Cross-code regression bounds for `lamx validate run hummingbird --bench-gpu` against Electric Shipwrights' open Hummingbird (NACRA F18) OpenFOAM v2512 benchmark (validation/literature/hummingbird_openfoam.json, w6_m2 fine 2.83M calm-water fixed baseline: Fx=374.79 N, Fxp=145.51 N, Fxv=229.28 N, Fz_dyn=-565.2 N at U=6.0 m/s, Fn=0.818).",
     "hydro": {
       "vol_rel_max": 0.05,
       "lcb_rel_max": 0.01,

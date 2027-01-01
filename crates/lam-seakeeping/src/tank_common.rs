@@ -1072,6 +1072,36 @@ impl SkStretchedFsiRunner {
         self.dims
     }
 
+    pub fn runtime(&self) -> &Runtime {
+        &self.rt
+    }
+
+    /// Replaces the uploaded two-level hull SDF brick and catamaran demihull offset while
+    /// reusing the compiled `lam_seakeeping` kernels and scratch GPU buffers.
+    pub fn set_brick(&mut self, brick: &SdfBrickArtifact, demihull_offset: f64) -> Result<(), String> {
+        if !demihull_offset.is_finite() || demihull_offset < 0.0 {
+            return Err(format!(
+                "SkStretchedFsiRunner::set_brick: invalid demihull_offset={demihull_offset}"
+            ));
+        }
+        brick.validate()?;
+        for (label, len) in [
+            ("brick.pool", brick.pool.len().max(1)),
+            ("brick.slots", brick.slots.len()),
+            ("brick.coarse", brick.coarse.len()),
+        ] {
+            if i32::try_from(len).is_err() {
+                return Err(format!(
+                    "SkStretchedFsiRunner::set_brick: `{label}` length {len} overflows i32"
+                ));
+            }
+        }
+        let brick_gpu = SkBrickGpu::upload(&self.rt, brick)?;
+        self.brick = brick_gpu;
+        self.demihull_offset = demihull_offset as f32;
+        Ok(())
+    }
+
     fn n_cells(&self) -> usize {
         self.dims[0] * self.dims[1] * self.dims[2]
     }

@@ -980,4 +980,24 @@ fn stretched_fsi_runner_parity_and_validation() {
     bad_dt.dt = 0.0;
     assert!(runner.run_implicit_fsi(&cells, &bad_dt).is_err());
     assert!(runner.run_implicit_fsi(&cells[..n - 1], &base_cfg).is_err());
+
+    // 4. runtime() accessor and set_brick() validation + non-mutating error path + functional swap
+    assert_eq!(runner.runtime().backend().to_string(), "cpu");
+    assert!(runner.set_brick(&shifted, -0.05).is_err());
+    assert!(runner.set_brick(&shifted, f64::NAN).is_err());
+    assert!(runner.set_brick(&shifted, f64::INFINITY).is_err());
+    assert!(runner.set_brick(&bad_brick, 0.0).is_err());
+    let mut bad_coarse = shifted.clone();
+    bad_coarse.coarse.pop();
+    assert!(runner.set_brick(&bad_coarse, 0.0).is_err());
+    // Previous valid brick remains intact after rejected set_brick calls.
+    let mut g_after_err = rt.buffer_from_slice(&cells).unwrap();
+    runner.slice_hull(&mut g_after_err, sk_cfg).unwrap();
+    // Valid brick swap succeeds and updates the hull slice cleanly.
+    let shifted2 = shift_brick_origin(&shifted, 0.1, 0.0, -0.05);
+    runner.set_brick(&shifted2, 0.25).expect("valid set_brick");
+    let mut g_swapped = rt.buffer_from_slice(&cells).unwrap();
+    runner.slice_hull(&mut g_swapped, sk_cfg).unwrap();
+    let w_swapped = runner.eval_forces(&g_swapped, sk_cfg).expect("swapped eval_forces");
+    assert!(w_swapped._2._1.x.is_finite() && w_swapped._2._1.z.is_finite() && w_swapped._2._2.y.is_finite());
 }
