@@ -1,94 +1,63 @@
 {
- "command": "python3 scripts/validate_stretched_grid.py --json-out validation/results/scorecard/raw/stretched_grid.json",
+ "command": "lamx validate run stretched_grid --bench-gpu --json-out validation/results/scorecard/raw/stretched_grid.json",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "d0a545b4f6de0feefdce73a12de1cbb5f3b210c0",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
   "mem_gb": 36,
   "os": "Darwin 24.6.0"
  },
- "lam_bin_pinned": true,
+ "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "result_sha256": "34b9cb3f4a84f77872ddba1e40db016843585c84cb777c6a345e98e232d730aa",
- "sources_digest": "56a69318b8ef27ea3607",
+ "result_sha256": "7bc2d84df50d193e7b590f19b67496f53e75f98286779311c8ffbfc3c369b01e",
+ "runner": "rust",
+ "sources_digest": "ae8d6387b60389089d05",
  "sources_dirty": false,
- "started_utc": "2026-12-31T13:44:48Z",
+ "started_utc": "2027-01-01T01:26:12Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "if2_sdf_stretched_mom_les_predict | C99 vs Metal max_rel=4.748e-09"
+   "text": "Parity (17 stretched IF+SK kernels, C99 vs Metal): max_rel=8.141e-7 (<1e-4)"
   },
   {
    "status": "pass",
-   "text": "if2_sdf_stretched_mom_sst_predict | C99 vs Metal max_rel=2.083e-07"
+   "text": "SST (k,omega) 10+10==20 checkpoint continuity: IF=0.000e0, SK=0.000e0 (<=1e-6)"
   },
   {
    "status": "pass",
-   "text": "if3_sdf_stretched_prgh_rhs_init | C99 vs Metal max_rel=1.709e-07"
+   "text": "Newton-3rd oblique wall shear (20.4s): sink=0.20559 N vs if6=0.20559 N (rel=1.687e-6 < 1e-5)"
   },
   {
    "status": "pass",
-   "text": "if4_sdf_stretched_prgh_mg | C99 vs Metal max_rel=1.899e-08"
+   "text": "IF LES+PLIC Rest 100: |Fx|=0.000e0 N (<1e-3), buoy=-0.22% (<=1%), dVol=+0.0000% (<=0.2%)"
   },
   {
    "status": "pass",
-   "text": "if4_sdf_stretched_prgh_poisson_pcg | C99 vs Metal max_rel=2.371e-07"
+   "text": "IF LES+PLIC Slosh 100: dVol=-0.00127% (<=0.2%)"
   },
   {
    "status": "pass",
-   "text": "if5_sdf_stretched_vel_correct | C99 vs Metal max_rel=9.497e-09"
+   "text": "IF SST+PLIC Rest 100: |Fx|=0.000e0 N (<1e-3), buoy=-0.22% (<=1%), dVol=+0.0000% (<=0.2%)"
   },
   {
    "status": "pass",
-   "text": "if5_sdf_stretched_plic_vof_vel_step | C99 vs Metal max_rel=9.497e-07"
+   "text": "IF SST+PLIC Slosh 100: dVol=-0.00127% (<=0.2%)"
   },
   {
    "status": "pass",
-   "text": "if6_sdf_stretched_two_phase_forces | C99 vs Metal max_rel=4.738e-09"
+   "text": "SK SST+PLIC Rest 100 (4.0s): |Fx|=0.000e0 N (<1e-3), buoy=+0.14% (<=1%), dVol=+0.0000% (<=0.2%)"
   },
   {
    "status": "pass",
-   "text": "if0_sdf_stretched_two_level_craft_geom | C99 vs Metal max_rel=5.935e-09"
+   "text": "SUBOFF AFF-1 stretched 92x50x50 (37.0s): 3 speeds LES+SST within +-15% EFD"
   },
   {
    "status": "pass",
-   "text": "sk2_stretched_mom_sst_hybrid_predict | C99 vs Metal max_rel=2.083e-07"
-  },
-  {
-   "status": "pass",
-   "text": "sk3_stretched_prgh_rhs_init | C99 vs Metal max_rel=1.709e-07"
-  },
-  {
-   "status": "pass",
-   "text": "sk4_stretched_prgh_mg | C99 vs Metal max_rel=2.374e-08"
-  },
-  {
-   "status": "pass",
-   "text": "sk4_stretched_prgh_poisson_pcg | C99 vs Metal max_rel=2.365e-07"
-  },
-  {
-   "status": "pass",
-   "text": "sk5_stretched_vof_vel_step | C99 vs Metal max_rel=6.648e-07"
-  },
-  {
-   "status": "pass",
-   "text": "sk6_stretched_forces_moments_hybrid | C99 vs Metal max_rel=7.588e-08"
-  },
-  {
-   "status": "pass",
-   "text": "IF-Stretched-SST | 10+10 aux-checkpoint diff=0.000e+00"
-  },
-  {
-   "status": "pass",
-   "text": "SK-Stretched-SST | 10+10 aux-checkpoint diff=0.000e+00"
-  },
-  {
-   "status": "pass",
-   "text": "Newton-3rd oblique wall shear if2_sdf_stretched_mom_sst_predict | sink=0.20559 N vs if6=0.20559 N (rel=1.754e-06)"
+   "text": "DTMB Series 62 stretched 144x32x44 (34.9s): h=6.01 m, 5 speeds Fnh < 0.50"
   }
  ],
  "suite": "stretched_grid",
- "wall_s": 322.6
+ "wall_s": 96.4
 }

@@ -1,20 +1,42 @@
 {
- "command": "python3 scripts/validate_hullwave_coupled.py",
+ "command": "lamx validate run hullwave_coupled --bench-gpu",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "d0a545b4f6de0feefdce73a12de1cbb5f3b210c0",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
   "mem_gb": 36,
   "os": "Darwin 24.6.0"
  },
- "lam_bin_pinned": true,
+ "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "sources_digest": "b35561d38921a1ea6f32",
- "sources_dirty": true,
- "started_utc": "2026-12-31T18:08:55Z",
+ "runner": "rust",
+ "sources_digest": "978bd983996987aa1e2e",
+ "sources_dirty": false,
+ "started_utc": "2027-01-01T01:26:03Z",
  "status": "ok",
- "status_lines": [],
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "3.1 Release M/rhoV=1.5: A33/(0.5*rho*V)=0.9834, buoy_err=0.49%, a3=-2.4868 (th=-2.4868), z_err=0.005%, a_drift=0.021%"
+  },
+  {
+   "status": "pass",
+   "text": "3.1 Release M/rhoV=0.2: A33/(0.5*rho*V)=0.9834, buoy_err=0.49%, a3=+11.2763 (th=+11.2763), z_err=0.272%, a_drift=1.263%"
+  },
+  {
+   "status": "pass",
+   "text": "3.2 Accel psi_0 + A sym: A11/(0.5*rho*V)=0.9801, F0_x/(-A11*Udot)=1.00000, |A13-A31|/A11=7.83e-8, moving F0=(-1.998, +39.982) N"
+  },
+  {
+   "status": "pass",
+   "text": "3.3 Wave fade-in: transparent err/|Phi_T|=0.0098, opaque err/|Phi_T|=0.4051 (ratio=41.4x), held a3=0.0e0"
+  },
+  {
+   "status": "pass",
+   "text": "3.4 Prescribed heave: z_err=0.00e0, max |Q3-Q3_ex|=0.00e0, radiated |eta|_max=0.100 mm"
+  }
+ ],
  "suite": "hullwave_coupled",
- "wall_s": 4.2
+ "wall_s": 8.9
 }

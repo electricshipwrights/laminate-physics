@@ -1,21 +1,47 @@
 {
- "command": "python3 scripts/validate_literature_pass2.py --json-out validation/results/scorecard/raw/lit_pass2.json",
+ "command": "lamx validate run lit_pass2 --bench-gpu --json-out validation/results/scorecard/raw/lit_pass2.json",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "d0a545b4f6de0feefdce73a12de1cbb5f3b210c0",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
   "mem_gb": 36,
   "os": "Darwin 24.6.0"
  },
- "lam_bin_pinned": true,
+ "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "result_sha256": "16c5c52e9ae41c35ef0536a71edd932b9865e65443b5d6ce8b6a72b98a486c30",
- "sources_digest": "f4bda2dca50a3dd9b19d",
+ "result_sha256": "98308f21b454c560f8673456409088bf1ef2b9e1e0e2323e32f42b906d784246",
+ "runner": "rust",
+ "sources_digest": "6c00aead6724b5d1ac70",
  "sources_dirty": false,
- "started_utc": "2026-12-31T13:59:51Z",
+ "started_utc": "2027-01-01T01:29:21Z",
  "status": "ok",
- "status_lines": [],
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "VLM (0.71s): McAlister span_r_min=0.9915, Molland slope=0.0559/deg, Ladson slope=0.1014/deg (-5.6%)"
+  },
+  {
+   "status": "pass",
+   "text": "SWATH stretched dual-focus 96x66x36 (74.7s): 4 cases (LES + SST_PLIC)"
+  },
+  {
+   "status": "pass",
+   "text": "DTMB 5415 static drift beta=10 deg (73.3s): 3 speeds"
+  },
+  {
+   "status": "pass",
+   "text": "DTMB 5415 free roll decay (26.1s): T_phi=2.325 s (EFD 2.299 s), zeta=0.0638"
+  },
+  {
+   "status": "pass",
+   "text": "ONRT 5613 4-wall basin (69.4s): Heave RAO=0.670 (EFD 0.631), Pitch RAO=0.627 (EFD 0.696)"
+  },
+  {
+   "status": "pass",
+   "text": "Planing (423.4s): DTMB Series 62 (5 speeds) + USNA N15 Fx=38.92 N, trim=+1.42 deg"
+  }
+ ],
  "suite": "lit_pass2",
- "wall_s": 495.7
+ "wall_s": 667.8
 }
