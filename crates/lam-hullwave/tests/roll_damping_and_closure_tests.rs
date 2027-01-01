@@ -236,7 +236,7 @@ fn test_kato_ikeda_kawahara_invariants() {
         assert!((s.dx - 0.2).abs() < 1.0e-6);
     }
 
-    // 7. Vertex-on-plane x = xm regression
+    // 7. Vertex-on-plane x = xm regression (both extract_sections_from_mesh & extract_station_sections_from_tris)
     let tri_on_plane = [
         [-1.0, 0.5, -0.5, 0.0, 0.5, 0.0, 1.0, 0.5, -0.5],
         [-1.0, 0.5, 0.0, 0.0, 0.5, -0.5, 1.0, 0.5, 0.0],
@@ -245,6 +245,11 @@ fn test_kato_ikeda_kawahara_invariants() {
     assert_eq!(secs_vop.len(), 1);
     assert!((secs_vop[0].beam - 1.0).abs() < 1.0e-5);
     assert!((secs_vop[0].draft - 0.5).abs() < 1.0e-5);
+    let vop_mesh = MeshArtifact::from_tris_f64("vop", &tri_on_plane);
+    let secs_vop_mesh = extract_sections_from_mesh(&vop_mesh, 1, 0.0);
+    assert_eq!(secs_vop_mesh.len(), 1);
+    assert!((secs_vop_mesh[0].beam - 1.0).abs() < 1.0e-5);
+    assert!((secs_vop_mesh[0].draft - 0.5).abs() < 1.0e-5);
 
     // 8. Zero/degenerate input guards (must return finite 0.0)
     for (bad_b, bad_d, bad_s) in [(0.0, 1.0, 0.8), (1.0, 0.0, 0.8), (1.0, 1.0, 0.0)] {
@@ -593,6 +598,15 @@ fn test_jonswap_equal_energy_cdf_discretization() {
     let sea_emp = synthesize_empirical_equal_energy_td_waves(&f_hz, &s_f, 50.0, 180.0, 16, 1).unwrap();
     let a0 = sea_emp.waves[0].amp_m;
     assert!(a0 > 0.0 && sea_emp.waves.iter().all(|w| (w.amp_m - a0).abs() < 1.0e-12 * a0));
+
+    // Invalid empirical inputs must return Err (never silently mask NaN or produce inf wavelength)
+    assert!(synthesize_empirical_equal_energy_td_waves(&f_hz, &s_f, 0.0, 180.0, 16, 1).is_err());
+    let mut bad_sf = s_f.clone();
+    bad_sf[5] = f64::NAN;
+    assert!(synthesize_empirical_equal_energy_td_waves(&f_hz, &bad_sf, 50.0, 180.0, 16, 1).is_err());
+    let mut bad_f = f_hz.clone();
+    bad_f[5] = bad_f[4];
+    assert!(synthesize_empirical_equal_energy_td_waves(&bad_f, &s_f, 50.0, 180.0, 16, 1).is_err());
 }
 
 #[test]
@@ -646,10 +660,24 @@ fn test_prebake_watertight_mesh_manifold_check() {
     assert!(r_deg.is_watertight_manifold && r_deg.degenerate_triangles == 1);
 
     // Vertices jittered within weld_tol must weld cleanly
-    let mut jitter = box_t;
+    let mut jitter = box_t.clone();
     jitter[0][0] += 0.8e-6;
     let r_weld = MeshArtifact::audit_manifold_f64(&jitter, 0.0, 0.005, 2.0e-6).unwrap();
     assert!(r_weld.is_watertight_manifold);
+
+    // -0.0 vs +0.0 vertices at weld_tol == 0.0 must still weld cleanly
+    let mut neg_zero = make_box_tris_f64(1.0, 1.0, 0.0, 1.0);
+    neg_zero[0][2] = -0.0;
+    assert!(MeshArtifact::audit_manifold_f64(&neg_zero, 0.5, 0.005, 0.0).unwrap().is_watertight_manifold);
+
+    // Non-finite coordinates, negative weld_tol, and extreme overflow coordinates must return Err
+    let mut nan_box = box_t.clone();
+    nan_box[0][0] = f64::NAN;
+    assert!(MeshArtifact::audit_manifold_f64(&nan_box, 0.0, 0.005, 2.0e-6).is_err());
+    assert!(MeshArtifact::audit_manifold_f64(&box_t, 0.0, 0.005, -1.0e-6).is_err());
+    let mut huge_box = box_t;
+    huge_box[0][0] = 1.0e30;
+    assert!(MeshArtifact::audit_manifold_f64(&huge_box, 0.0, 0.005, 1.0e-6).is_err());
 }
 
 #[test]

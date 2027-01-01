@@ -30,11 +30,11 @@ rust_test(
     },
     tags = [
         "c99",
-        "fast",
         "rust",
         "validation",
     ],
     deps = [
+        "//crates/lam-artifacts:lam_artifacts",
         "@crates//:serde_json",
     ],
 )

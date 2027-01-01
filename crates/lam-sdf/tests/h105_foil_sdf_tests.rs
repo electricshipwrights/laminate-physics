@@ -7,7 +7,7 @@
 //! 2. Second-order jet derivatives vs finite differences (`< 1e-6`) & leading-edge curvature continuity.
 //! 3. Independent Bernstein `sdf_reference` oracle vs known normal offsets (`< 1e-10`) and
 //!    ray-casting sign agreement (`0` disagreements across ~60k points).
-//! 4. Kernel algorithm mirror (`h105Sdf2`: 4 seeds, 10 trust-region Newton steps, 1 & 2 starts,
+//! 4. Kernel algorithm mirror (`h105Sdf2`: 4 seeds, 10 trust-region Newton steps, 2 starts,
 //!    1 polish step) convergence & `FoilFootTol` residual (`< 1e-7`, `rel < 1e-5`, `flips == 0`).
 //! 5. 3D finite-span foil planform (`Foil3D`), Sampson unit-gradient (`< 1e-12` & FD `< 1e-6`),
 //!    conservative OBB lower bound (`0` violations), mirrored root interior, & bit-exact hybrid
@@ -23,6 +23,8 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta};
 
 const FOOT_TOL: f64 = 1.0e-5; // `FoilFootTol` in stdlib/sdf_foil.lam
 
@@ -1521,6 +1523,7 @@ fn foil3d_sampson_gradient_obb_lower_bound_and_csg_skip() {
     let mut rng = Rng::new(42);
     for &(fname, foil) in &foils {
         let mut violations = 0usize;
+        let mut skipped = 0usize;
         for idx in 0..2000 {
             let pt = if idx < 1500 {
                 [
@@ -1537,12 +1540,14 @@ fn foil3d_sampson_gradient_obb_lower_bound_and_csg_skip() {
             };
             let d_box = foil.box_dist_body(pt);
             if d_box > 0.0 {
+                skipped += 1;
                 let (phi, _) = foil.eval_body(rot_t_id, pt);
                 if d_box > phi + 1.0e-12 {
                     violations += 1;
                 }
             }
         }
+        assert!(skipped > 500, "[{fname}] OBB never triggered early-out (skipped={skipped})");
         assert_eq!(violations, 0, "[{fname}] OBB lower bound violations");
 
         let h_fd = 1.0e-6;
@@ -1613,20 +1618,150 @@ fn foil3d_sampson_gradient_obb_lower_bound_and_csg_skip() {
     let (phi_root, _) = foils[0].1.eval_body(rot_t_id, [0.20, 0.0, -0.45]);
     assert!(phi_root < -0.01, "mirrored_root phi={phi_root}");
 
-    // Hybrid hull + 3 foils CSG: OBB skip must be bit-identical to full evaluation
+    // Hybrid two-level sparse SdfBrickArtifact + 3 foils CSG: OBB skip must be bit-identical
+    // to full evaluation and actually trigger skips.
+    let ellipsoid_phi =
+        |x: f64, y: f64, z: f64| (x / 1.0).hypot((y / 0.22).hypot((z - 0.05) / 0.16)) - 0.45;
+    let pad_3d = |raw: &[f32], dims: [usize; 3], sym_axis: i32| -> Vec<f32> {
+        let [nx, ny, nz] = dims;
+        let (px, py, pz) = (nx + 2, ny + 2, nz + 2);
+        let mut g = vec![0.0_f32; px * py * pz];
+        let gi = |i: usize, j: usize, k: usize| (i * py + j) * pz + k;
+        for i in 0..nx {
+            for j in 0..ny {
+                for k in 0..nz {
+                    g[gi(i + 1, j + 1, k + 1)] = raw[(i * ny + j) * nz + k];
+                }
+            }
+        }
+        for j in 1..=ny {
+            for k in 1..=nz {
+                g[gi(0, j, k)] = if sym_axis == 0 { g[gi(2, j, k)] } else { 2.0 * g[gi(1, j, k)] - g[gi(2, j, k)] };
+                g[gi(nx + 1, j, k)] = 2.0 * g[gi(nx, j, k)] - g[gi(nx - 1, j, k)];
+            }
+        }
+        for i in 0..px {
+            for k in 1..=nz {
+                g[gi(i, 0, k)] = if sym_axis == 1 { g[gi(i, 2, k)] } else { 2.0 * g[gi(i, 1, k)] - g[gi(i, 2, k)] };
+                g[gi(i, ny + 1, k)] = 2.0 * g[gi(i, ny, k)] - g[gi(i, ny - 1, k)];
+            }
+        }
+        for i in 0..px {
+            for j in 0..py {
+                g[gi(i, j, 0)] = if sym_axis == 2 { g[gi(i, j, 2)] } else { 2.0 * g[gi(i, j, 1)] - g[gi(i, j, 2)] };
+                g[gi(i, j, nz + 1)] = 2.0 * g[gi(i, j, nz)] - g[gi(i, j, nz - 1)];
+            }
+        }
+        g
+    };
+    let fine_dims = [6usize, 4, 4];
+    let fine_origin = [-0.6_f64, 0.0, -0.25];
+    let fine_spacing = [0.24_f64, 0.12, 0.14];
+    let coarse_dims = [4usize, 4, 4];
+    let coarse_origin = [-1.2_f64, 0.0, -0.6];
+    let coarse_spacing = [0.8_f64, 0.4, 0.4];
+    let bs = 2usize;
+    let band = 0.15_f64;
+    let mut fine_raw = vec![0.0_f32; fine_dims[0] * fine_dims[1] * fine_dims[2]];
+    for i in 0..fine_dims[0] {
+        for j in 0..fine_dims[1] {
+            for k in 0..fine_dims[2] {
+                let x = fine_origin[0] + (i as f64) * fine_spacing[0];
+                let y = fine_origin[1] + (j as f64) * fine_spacing[1];
+                let z = fine_origin[2] + (k as f64) * fine_spacing[2];
+                fine_raw[(i * fine_dims[1] + j) * fine_dims[2] + k] = ellipsoid_phi(x, y, z) as f32;
+            }
+        }
+    }
+    let fine_pad = pad_3d(&fine_raw, fine_dims, 1);
+    let block_dims = [fine_dims[0] / bs, fine_dims[1] / bs, fine_dims[2] / bs];
+    let mut slots = vec![-1i32; block_dims[0] * block_dims[1] * block_dims[2]];
+    let mut pool = Vec::new();
+    let e = bs + 2;
+    let mut active_blocks = 0usize;
+    for bi in 0..block_dims[0] {
+        for bj in 0..block_dims[1] {
+            for bk in 0..block_dims[2] {
+                let mut blk = Vec::with_capacity(e * e * e);
+                let mut near = false;
+                for li in 0..e {
+                    for lj in 0..e {
+                        for lk in 0..e {
+                            let gi = bi * bs + li;
+                            let gj = bj * bs + lj;
+                            let gk = bk * bs + lk;
+                            let v = fine_pad[(gi * (fine_dims[1] + 2) + gj) * (fine_dims[2] + 2) + gk];
+                            if (v as f64).abs() <= band {
+                                near = true;
+                            }
+                            blk.push(v);
+                        }
+                    }
+                }
+                if near {
+                    slots[(bi * block_dims[1] + bj) * block_dims[2] + bk] = active_blocks as i32;
+                    pool.extend_from_slice(&blk);
+                    active_blocks += 1;
+                }
+            }
+        }
+    }
+    let mut coarse_raw = vec![0.0_f32; coarse_dims[0] * coarse_dims[1] * coarse_dims[2]];
+    for i in 0..coarse_dims[0] {
+        for j in 0..coarse_dims[1] {
+            for k in 0..coarse_dims[2] {
+                let x = coarse_origin[0] + (i as f64) * coarse_spacing[0];
+                let y = coarse_origin[1] + (j as f64) * coarse_spacing[1];
+                let z = coarse_origin[2] + (k as f64) * coarse_spacing[2];
+                coarse_raw[(i * coarse_dims[1] + j) * coarse_dims[2] + k] =
+                    ellipsoid_phi(x, y, z) as f32;
+            }
+        }
+    }
+    let hull_brick = SdfBrickArtifact {
+        meta: SdfBrickMeta {
+            format_version: 2,
+            dims: fine_dims,
+            origin: fine_origin,
+            spacing: fine_spacing,
+            sym_axis: 1,
+            sym_value: 0.0,
+            block_size: bs,
+            block_dims,
+            active_blocks,
+            band,
+            coarse: SdfCoarseMeta {
+                dims: coarse_dims,
+                origin: coarse_origin,
+                spacing: coarse_spacing,
+            },
+        },
+        slots,
+        pool,
+        coarse: pad_3d(&coarse_raw, coarse_dims, 1),
+    };
+    hull_brick.validate().expect("valid two-level hull brick");
+    assert!(active_blocks > 0, "expected non-empty narrow-band fine blocks");
+
     let hull_eval = |p: [f64; 3]| -> (f64, [f64; 3]) {
-        let f = |q: [f64; 3]| (q[0] / 1.0).hypot((q[1] / 0.22).hypot((q[2] - 0.05) / 0.16)) - 0.45;
         let h = 1.0e-6;
-        let phi = f(p);
+        let phi = hull_brick.sample_phi(p);
         let g = [
-            (f([p[0] + h, p[1], p[2]]) - f([p[0] - h, p[1], p[2]])) / (2.0 * h),
-            (f([p[0], p[1] + h, p[2]]) - f([p[0], p[1] - h, p[2]])) / (2.0 * h),
-            (f([p[0], p[1], p[2] + h]) - f([p[0], p[1], p[2] - h])) / (2.0 * h),
+            (hull_brick.sample_phi([p[0] + h, p[1], p[2]])
+                - hull_brick.sample_phi([p[0] - h, p[1], p[2]]))
+                / (2.0 * h),
+            (hull_brick.sample_phi([p[0], p[1] + h, p[2]])
+                - hull_brick.sample_phi([p[0], p[1] - h, p[2]]))
+                / (2.0 * h),
+            (hull_brick.sample_phi([p[0], p[1], p[2] + h])
+                - hull_brick.sample_phi([p[0], p[1], p[2] - h]))
+                / (2.0 * h),
         ];
         (phi, g)
     };
     let craft_foils = [foils[0].1, foils[1].1, foils[2].1];
     let mut max_skip_diff = 0.0_f64;
+    let mut csg_skips = 0usize;
     for _ in 0..250 {
         let pt = [
             rng.uniform(-1.0, 1.5),
@@ -1639,7 +1774,9 @@ fn foil3d_sampson_gradient_obb_lower_bound_and_csg_skip() {
             if !f.active {
                 continue;
             }
-            if !csg_can_skip_phi(f.csg_op, acc_skip.0, f.box_dist_body(pt), f.smooth_k) {
+            if csg_can_skip_phi(f.csg_op, acc_skip.0, f.box_dist_body(pt), f.smooth_k) {
+                csg_skips += 1;
+            } else {
                 acc_skip = csg_op_sample(f.csg_op, acc_skip, f.eval_body(rot_t_id, pt), f.smooth_k);
             }
             acc_full = csg_op_sample(f.csg_op, acc_full, f.eval_body(rot_t_id, pt), f.smooth_k);
@@ -1649,7 +1786,15 @@ fn foil3d_sampson_gradient_obb_lower_bound_and_csg_skip() {
             max_skip_diff = max_or_nan(max_skip_diff, (acc_skip.1[k] - acc_full.1[k]).abs());
         }
     }
+    assert!(csg_skips > 50, "hybrid craft CSG OBB skip never fired (csg_skips={csg_skips})");
     assert_eq!(max_skip_diff, 0.0, "hybrid craft CSG OBB skip diff={max_skip_diff:.3e}");
+}
+
+struct TmpDirGuard(PathBuf);
+impl Drop for TmpDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 #[test]
@@ -1662,8 +1807,13 @@ fn compiled_laminate_c99_h105_sdf2_f64_vs_reference_oracle() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let tmp = env::temp_dir().join(format!("h105_sdf2_c99_{}_{}", std::process::id(), stamp));
-    fs::create_dir_all(&tmp).expect("mkdir tmp");
+    let base_tmp = env::var_os("TEST_TMPDIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(env::temp_dir);
+    let tmp_guard = TmpDirGuard(base_tmp.join(format!("h105_sdf2_c99_{}_{}", std::process::id(), stamp)));
+    let tmp = &tmp_guard.0;
+    fs::create_dir_all(tmp).expect("mkdir tmp");
 
     let mut rng = Rng::new(2026);
     for &(name, kw) in &all_test_sections() {
@@ -1785,6 +1935,4 @@ fn compiled_laminate_c99_h105_sdf2_f64_vs_reference_oracle() {
              out_rel={max_out_rel_ref:.2e}, mir_phi={max_phi_mir:.2e}, mir_g={max_g_mir:.2e}, flips={flips}"
         );
     }
-
-    let _ = fs::remove_dir_all(&tmp);
 }

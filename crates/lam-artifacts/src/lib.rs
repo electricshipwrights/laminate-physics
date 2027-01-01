@@ -892,8 +892,13 @@ impl MeshArtifact {
     }
 
     /// Pre-bake topological manifoldness & submerged-open-edge check over `f64` triangles
-    /// (welding vertices within Euclidean distance `<= weld_tol`, dropping zero-area collinear
-    /// triangles, and classifying open / non-manifold / inconsistent-winding / submerged edges).
+    /// (welding vertices within Euclidean distance `<= weld_tol`, dropping geometric zero-area
+    /// collinear triangles (`area2 <= 1e-16`), and classifying open / non-manifold /
+    /// inconsistent-winding / submerged edges).
+    ///
+    /// Note: `degenerate_triangles` counts geometric zero-area triangles (`area2 <= 1e-16`),
+    /// matching `scripts/bake_cad_bricks.py:check_mesh_manifold`; triangles that collapse only
+    /// after vertex welding (`a == b || b == c || c == a`) are skipped during half-edge assembly.
     pub fn audit_manifold_f64(
         tris: &[[f64; 9]],
         z_wl: f64,
@@ -903,10 +908,19 @@ impl MeshArtifact {
         if tris.is_empty() {
             return Err("expected non-empty triangle list".to_string());
         }
+        if !z_wl.is_finite() || !submerged_tol.is_finite() {
+            return Err(format!("non-finite waterline/tolerance: z_wl={z_wl}, submerged_tol={submerged_tol}"));
+        }
+        if !weld_tol.is_finite() || weld_tol < 0.0 {
+            return Err(format!("weld_tol must be finite and >= 0 (got {weld_tol})"));
+        }
         let n_tri = tris.len();
         let n_pts = n_tri * 3;
         let mut pts = Vec::with_capacity(n_pts);
-        for t in tris {
+        for (ti, t) in tris.iter().enumerate() {
+            if !t.iter().all(|v| v.is_finite()) {
+                return Err(format!("non-finite vertex coordinate in triangle {ti}"));
+            }
             pts.push([t[0], t[1], t[2]]);
             pts.push([t[3], t[4], t[5]]);
             pts.push([t[6], t[7], t[8]]);
@@ -921,18 +935,28 @@ impl MeshArtifact {
             }
             x
         }
+        let canon_bits = |x: f64| -> i64 { (if x == 0.0 { 0.0_f64 } else { x }).to_bits() as i64 };
         let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
-        let inv_h = if weld_tol > 0.0 { 1.0 / weld_tol } else { 0.0 };
+        // Pad cell width slightly above weld_tol so pairs at Euclidean distance <= weld_tol
+        // can never straddle two cell boundaries due to floating-point rounding.
+        let cell_w = weld_tol * (1.0 + 1.0e-9);
         let tol2 = weld_tol * weld_tol;
         for (idx, p) in pts.iter().enumerate() {
             let cell = if weld_tol > 0.0 {
-                (
-                    (p[0] * inv_h).floor() as i64,
-                    (p[1] * inv_h).floor() as i64,
-                    (p[2] * inv_h).floor() as i64,
-                )
+                let mut c = [0i64; 3];
+                for k in 0..3 {
+                    let q = (p[k] / cell_w).floor();
+                    if !q.is_finite() || q.abs() > 4.0e18 {
+                        return Err(format!(
+                            "vertex coordinate {} exceeds spatial-hash range for weld_tol={weld_tol}",
+                            p[k]
+                        ));
+                    }
+                    c[k] = q as i64;
+                }
+                (c[0], c[1], c[2])
             } else {
-                (p[0].to_bits() as i64, p[1].to_bits() as i64, p[2].to_bits() as i64)
+                (canon_bits(p[0]), canon_bits(p[1]), canon_bits(p[2]))
             };
             if weld_tol > 0.0 {
                 for di in -1..=1 {

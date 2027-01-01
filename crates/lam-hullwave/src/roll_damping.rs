@@ -1466,10 +1466,31 @@ pub fn synthesize_empirical_equal_energy_td_waves(
     if freq_hz.len() < 2 || freq_hz.len() != s_f.len() || k_comp == 0 {
         return Err("invalid empirical spectrum inputs".to_string());
     }
+    if !h_depth.is_finite() || h_depth <= 0.0 {
+        return Err(format!("invalid water depth h_depth={h_depth}"));
+    }
+    if !beta_deg.is_finite() {
+        return Err(format!("invalid wave heading beta_deg={beta_deg}"));
+    }
+    for i in 0..freq_hz.len() {
+        if !freq_hz[i].is_finite() || freq_hz[i] < 0.0 {
+            return Err(format!("invalid freq_hz[{i}]={}", freq_hz[i]));
+        }
+        if !s_f[i].is_finite() || s_f[i] < 0.0 {
+            return Err(format!("invalid s_f[{i}]={}", s_f[i]));
+        }
+        if i > 0 && !(freq_hz[i] > freq_hz[i - 1]) {
+            return Err(format!(
+                "freq_hz must be strictly increasing at index {i}: {} <= {}",
+                freq_hz[i],
+                freq_hz[i - 1]
+            ));
+        }
+    }
     let mut cdf = vec![0.0_f64; freq_hz.len()];
     for i in 0..(freq_hz.len() - 1) {
-        let df = (freq_hz[i + 1] - freq_hz[i]).max(0.0);
-        cdf[i + 1] = cdf[i] + 0.5 * (s_f[i].max(0.0) + s_f[i + 1].max(0.0)) * df;
+        let df = freq_hz[i + 1] - freq_hz[i];
+        cdf[i + 1] = cdf[i] + 0.5 * (s_f[i] + s_f[i + 1]) * df;
     }
     let m0 = *cdf.last().unwrap();
     if m0 <= 0.0 || !m0.is_finite() {

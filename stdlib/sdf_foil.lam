@@ -108,7 +108,7 @@ val HPtD2_1 = -16.41234
 val HPtD2_2 = 35.169
 val HPtD2_3 = -24.4156
 
-// Foot-point search budget (convergence study: `scripts/check_sdf_foil_py.py`): per side, the nearest 2 of
+// Foot-point search budget (convergence study: `crates/lam-sdf/tests/h105_foil_sdf_tests.rs`): per side, the nearest 2 of
 // FoilSeeds samples each start FoilNewtonSteps trust-region steps.
 val FoilSeeds = 4
 val FoilNewtonSteps = 10

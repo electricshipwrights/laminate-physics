@@ -78,7 +78,19 @@ fn grad_primal_guard_synthetic_and_live_repo() {
             }
 
             grad ok_custom_vjp {
-              def fwd(q: F64): (F64, F64) = (q, q)
+              def fwd(q: F64): (F64, F64) = (h105Sdf2PrimalWithFoot(0.0, q), q)
+              def bwd(t: F64, d: F64): F64 = helperSafe(0.0, d)
+            }
+
+            @grad
+            kernel def ok_calls_custom_vjp(q: F64): F64 = ok_custom_vjp(q)
+
+            @grad
+            kernel def bad_custom_bwd(q: F64): F64 = h105Sdf2PrimalWithFoot(0.0, q)
+
+            grad bad_custom_bwd {
+              def fwd(q: F64): (F64, F64) = (h105Sdf2PrimalWithFoot(0.0, q), q)
+              def bwd(t: F64, d: F64): F64 = helperLeaky(0.0, d)
             }
         "#
         .to_string(),
@@ -89,10 +101,15 @@ fn grad_primal_guard_synthetic_and_live_repo() {
         .iter()
         .map(|v| v.grad_def.name.clone())
         .collect();
-    let expected: BTreeSet<String> = ["bad_direct", "bad_transitive", "bad_stage_def"]
-        .into_iter()
-        .map(String::from)
-        .collect();
+    let expected: BTreeSet<String> = [
+        "bad_direct",
+        "bad_transitive",
+        "bad_stage_def",
+        "bad_custom_bwd::bwd",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
     assert_eq!(
         caught, expected,
         "synthetic @grad -> *Primal* guard mismatch"
