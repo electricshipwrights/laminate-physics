@@ -247,7 +247,6 @@ def if2SdfMomLesCore(
       val uInf = cfg._2._1.re
       val dMin = cutCellMinWidth(dC).max(1.0e-6)
       val dMin2 = dMin.sq
-      val dVol2 = (dC.x * dC.y + dC.y * dC.z + dC.z * dC.x) * (1.0 / 3.0)
       val velC = c._2._1
       val rhoC = rhoOf(alpha)
       val muMol = muOf(alpha)
@@ -284,15 +283,28 @@ def if2SdfMomLesCore(
       val (da2, g2) = ifSdfLesGradAxisCore(alpha, velC, zm1, zp1, uZmE, uZpE, opZm1, opZp1, cutZm1, cutZp1, distZm, distZp)
       val gradASq = da0 + da1 + da2
       val gradU = Mat3(g0, g1, g2)
-      val fRot = (vortOmega2(gradU) / (strainS2(gradU) + 1e-12)).min(1.0)
+      val s2 = strainS2(gradU)
+      val fRot = (vortOmega2(gradU) / (s2 + 1e-12)).min(1.0)
       val nuVreman = vremanAnisoNuSgs(gradU, dC, VremanCoeff) * fRot
-      val fFs = egorovFsDamp(gradASq, 4.0 * dVol2)
+      // Wall-modeled LES (Prandtl-Lilly) outer-BL mixing length: Vreman's B_beta invariant
+      // vanishes identically in quasi-2D planar shear layers (e.g. hull bottom / wet-transom
+      // edge), starving outer-BL momentum transport on coarse grids. Active inside the
+      // unresolved wall layer (`phi <= 2*dVol`, tapering to 0 at `4*dVol`), preserving pure
+      // Vreman LES in the free stream (`phi >= 4*dVol`), quadratic `phi^2` near-wall decay,
+      // and strictly inviscid irrotational waves (`fRot == 0`).
+      val dVol2 = (dC.x * dC.y + dC.y * dC.z + dC.z * dC.x) * (1.0 / 3.0)
+      val dVol = dVol2.sqrt
+      val wBl = ((4.0 - phi / dVol) * 0.5).clamp(0.0, 1.0)
+      val lMix = (SpaldingKappa * phi).min(0.17 * dVol)
+      val nuMix = lMix.sq * (s2 + 1e-24).sqrt * fRot * wBl
+      val dFs2 = sstStretchedFsWidth(da0, da1, da2, gradASq, dC, dMin2).sq
+      val fFs = egorovFsDamp(gradASq, 4.0 * dFs2)
       val co3d = (velC.x.abs / dC.x + velC.y.abs / dC.y + velC.z.abs / dC.z) * dt
       val wQuick = fFs * ((0.65 - co3d) * 4.0).clamp(0.0, 1.0)
 
       val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
       val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
-      val nuSgs = (nuVreman.max(utNut.im) * fFs).min(nuCap)
+      val nuSgs = (nuVreman.max(nuMix).max(utNut.im) * fFs).min(nuCap)
 
       val muC = muMol + rhoC * (nuSgs + vofAirStabNu(alpha, velC, dMin))
       val ((adv0, vd0), (wf0, dv0)) = ifSdfMomAxisUnified(velC, uInf, xm2, xm1, xp1, xp2, uXmE, uXpE, opXm1, opXp1, cutXm1, cutXp1, 0, rhoC, nuMol, muC, dXm, dC.x, dXp, dt, wQuick)
