@@ -1,0 +1,24 @@
+{
+  "id": "hydro.telemetry",
+  "name": "Hydro Telemetry Plots",
+  "version": "1.0.0",
+  "description": "Interactive sandboxed Canvas plots for 6-DOF motion, hydrodynamic forces, steady speed-sweep drag curves, and 3D CFD rudder polars with click-and-drag scrubbing.",
+  "activation": "onDemand",
+  "requires": {
+    "extensions": ["sdfRaymarch"],
+    "documents": ["user/laminate/hydro-case@^1"]
+  },
+  "contributes": {
+    "panels": [
+      {
+        "id": "hydro.telemetry.chart",
+        "title": "Telemetry",
+        "icon": "presentation-chart-line",
+        "scope": "document",
+        "kinds": ["user/laminate/hydro-case@^1"],
+        "defaultLocation": "bottom",
+        "view": "view.ts"
+      }
+    ]
+  }
+}

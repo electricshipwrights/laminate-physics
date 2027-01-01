@@ -1,0 +1,30 @@
+{
+  "id": "hydro.metrics",
+  "name": "Solver Metrics & Repro",
+  "version": "1.0.0",
+  "description": "Displays prominent solver and @grad optimization runtime breakdowns, structured hydrodynamic metrics, copyable lamx CLI repro commands, and an All Runs summary table.",
+  "activation": "onDemand",
+  "requires": {
+    "extensions": ["sdfRaymarch"],
+    "documents": ["user/laminate/hydro-case@^1"]
+  },
+  "contributes": {
+    "panels": [
+      {
+        "id": "hydro.metrics.detail",
+        "title": "Metrics & Repro",
+        "icon": "document-text",
+        "scope": "document",
+        "kinds": ["user/laminate/hydro-case@^1"],
+        "defaultLocation": "bottom"
+      },
+      {
+        "id": "hydro.metrics.allRuns",
+        "title": "All Runs",
+        "icon": "table-cells",
+        "scope": "app",
+        "defaultLocation": "bottom"
+      }
+    ]
+  }
+}

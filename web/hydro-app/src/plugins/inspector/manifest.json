@@ -1,0 +1,27 @@
+{
+  "id": "hydro.inspector",
+  "name": "Hydro Inspector",
+  "version": "1.0.0",
+  "description": "Properties panel sections for Case Controls (Wake Speed Sweep, 3D CFD Rudder Helm, Cutaway/Cut-Cell slice) and Display & Environment toggles.",
+  "activation": "onDemand",
+  "requires": {
+    "extensions": ["sdfRaymarch"],
+    "documents": ["user/laminate/hydro-case@^1"]
+  },
+  "contributes": {
+    "properties": [
+      {
+        "id": "hydro.inspector.controls",
+        "title": "Case Controls",
+        "kinds": ["user/laminate/hydro-case@^1"],
+        "order": 1
+      },
+      {
+        "id": "hydro.inspector.display",
+        "title": "Display & Environment",
+        "kinds": ["user/laminate/hydro-case@^1"],
+        "order": 10
+      }
+    ]
+  }
+}

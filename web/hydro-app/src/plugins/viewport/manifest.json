@@ -1,0 +1,45 @@
+{
+  "id": "hydro.viewport",
+  "name": "3D SDF Raymarcher",
+  "version": "1.0.0",
+  "description": "WebGL2 Format-v2 SDF brick, 6-DOF pose, wave heightfield, and volumetric wake viewport with camera presets and PNG capture.",
+  "activation": "onDemand",
+  "requires": {
+    "extensions": ["sdfRaymarch"],
+    "documents": ["user/laminate/hydro-case@^1"]
+  },
+  "contributes": {
+    "commands": [
+      { "id": "hydro.viewport.camBow", "title": "Camera: 3/4 Bow", "icon": "camera" },
+      { "id": "hydro.viewport.camBeam", "title": "Camera: Beam", "icon": "camera" },
+      { "id": "hydro.viewport.camStern", "title": "Camera: 3/4 Stern", "icon": "camera" },
+      { "id": "hydro.viewport.camTop", "title": "Camera: Top Plan", "icon": "camera" },
+      { "id": "hydro.viewport.camKeel", "title": "Camera: Under Keel", "icon": "camera" },
+      { "id": "hydro.viewport.camReset", "title": "Camera: Reset Default", "icon": "arrow-path" },
+      { "id": "hydro.viewport.savePng", "title": "Save 2× SSAA PNG", "icon": "photo" }
+    ],
+    "menus": {
+      "items": [
+        { "menu": "view", "command": "hydro.viewport.camBow", "group": "5_camera", "order": 1 },
+        { "menu": "view", "command": "hydro.viewport.camBeam", "group": "5_camera", "order": 2 },
+        { "menu": "view", "command": "hydro.viewport.camStern", "group": "5_camera", "order": 3 },
+        { "menu": "view", "command": "hydro.viewport.camTop", "group": "5_camera", "order": 4 },
+        { "menu": "view", "command": "hydro.viewport.camKeel", "group": "5_camera", "order": 5 },
+        { "menu": "view", "command": "hydro.viewport.camReset", "group": "5_camera", "order": 6 },
+        { "menu": "file", "command": "hydro.viewport.savePng", "group": "3_save", "order": 20 }
+      ]
+    },
+    "panels": [
+      {
+        "id": "hydro.viewport.main",
+        "title": "3D Raymarcher",
+        "icon": "cube",
+        "scope": "document",
+        "kinds": ["user/laminate/hydro-case@^1"],
+        "openByDefault": true,
+        "defaultLocation": "center",
+        "padding": false
+      }
+    ]
+  }
+}

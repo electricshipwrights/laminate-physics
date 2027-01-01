@@ -1,0 +1,33 @@
+{
+  "id": "hydro.playback",
+  "name": "Timeline & Playback",
+  "version": "1.0.0",
+  "description": "Synchronized 6-DOF transient playback transport, frame stepping, speed multiplier, and steady wake-speed scrubbing with keyboard shortcuts.",
+  "activation": "onDemand",
+  "requires": {
+    "extensions": ["sdfRaymarch"],
+    "documents": ["user/laminate/hydro-case@^1"]
+  },
+  "contributes": {
+    "commands": [
+      { "id": "hydro.playback.togglePlay", "title": "Play / Pause Simulation", "icon": "play" },
+      { "id": "hydro.playback.prevFrame", "title": "Previous CFD Snapshot", "icon": "backward" },
+      { "id": "hydro.playback.nextFrame", "title": "Next CFD Snapshot", "icon": "forward" }
+    ],
+    "keybindings": [
+      { "command": "hydro.playback.togglePlay", "key": "Space" },
+      { "command": "hydro.playback.prevFrame", "key": "ArrowLeft" },
+      { "command": "hydro.playback.nextFrame", "key": "ArrowRight" }
+    ],
+    "panels": [
+      {
+        "id": "hydro.playback.panel",
+        "title": "Timeline",
+        "icon": "clock",
+        "scope": "document",
+        "kinds": ["user/laminate/hydro-case@^1"],
+        "defaultLocation": "bottom"
+      }
+    ]
+  }
+}

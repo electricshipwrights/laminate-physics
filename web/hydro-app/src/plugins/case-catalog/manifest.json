@@ -1,0 +1,43 @@
+{
+  "id": "hydro.case-catalog",
+  "name": "Hydro Case Catalog",
+  "version": "1.0.0",
+  "description": "Defines the Laminate Hydro Case document kind and browsable Case Gallery of precomputed HullWave, hydrofoil, propeller, and two-phase VOF CFD runs.",
+  "activation": "onStartup",
+  "requires": {
+    "extensions": ["sdfRaymarch"]
+  },
+  "contributes": {
+    "documents": [
+      {
+        "id": "user/laminate/hydro-case",
+        "version": "1.0.0",
+        "name": "Hydro Case",
+        "description": "An interactive Laminate Physics WebGL2 hydrodynamics case (SDF brick, wave field, 6-DOF trace, and display settings).",
+        "icon": "cube",
+        "typesSource": "export type RenderMode = \"shaded\" | \"cutaway\" | \"cutcell\" | \"zebra\" | \"diag\";\nexport type RenderQuality = \"auto\" | \"0.65\" | \"1\" | \"2\";\nexport type SliceAxis = \"x\" | \"y\" | \"z\";\nexport type PlotSeries = \"angles\" | \"translation\" | \"forces\";\n\nexport interface Document {\n  caseId: string;\n  mode: RenderMode;\n  quality: RenderQuality;\n  showWater: boolean;\n  showFlowFx: boolean;\n  showEnv: boolean;\n  showLines: boolean;\n  showFloor: boolean;\n  waveAmpScale: number;\n  wakeSpeedMps: number;\n  helmDeg: number;\n  sliceAxis: SliceAxis;\n  sliceFrac: number;\n  dxCutcell: number;\n  plotSeries: PlotSeries;\n  compareOverrideId: string;\n}\n"
+      }
+    ],
+    "commands": [
+      {
+        "id": "hydro.case-catalog.selectCase",
+        "title": "Select Hydro Case",
+        "icon": "squares-2x2"
+      },
+      {
+        "id": "hydro.case-catalog.newCaseDoc",
+        "title": "Open Case in New Document",
+        "icon": "document-plus"
+      }
+    ],
+    "panels": [
+      {
+        "id": "hydro.case-catalog.gallery",
+        "title": "Cases",
+        "icon": "squares-2x2",
+        "scope": "app",
+        "defaultLocation": "left"
+      }
+    ]
+  }
+}

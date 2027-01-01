@@ -1,0 +1,60 @@
+{
+  "id": "hydro.compare",
+  "name": "A/B Split & Delta Comparison",
+  "version": "1.0.0",
+  "description": "Synchronized side-by-side A/B 3D WebGL2 partner viewport and overlaid drag-curve / 6-DOF motion-reduction comparison plots.",
+  "activation": "onDemand",
+  "requires": {
+    "extensions": ["sdfRaymarch"],
+    "documents": ["user/laminate/hydro-case@^1"]
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "hydro.compare.openSplit",
+        "title": "Open A/B Side-by-Side Viewport",
+        "icon": "view-columns"
+      },
+      {
+        "id": "hydro.compare.swapPartner",
+        "title": "Swap Active Case with A/B Partner",
+        "icon": "arrows-right-left"
+      },
+      {
+        "id": "hydro.compare.toggleSync",
+        "title": "Toggle Camera & Playback Sync Lock",
+        "icon": "lock-closed"
+      }
+    ],
+    "menus": {
+      "create": [
+        { "id": "compare", "label": "Compare", "order": 45 }
+      ],
+      "items": [
+        { "menu": "compare", "command": "hydro.compare.openSplit", "group": "1_ab", "order": 1 },
+        { "menu": "compare", "command": "hydro.compare.swapPartner", "group": "1_ab", "order": 2 },
+        { "menu": "compare", "command": "hydro.compare.toggleSync", "group": "2_sync", "order": 1 }
+      ]
+    },
+    "panels": [
+      {
+        "id": "hydro.compare.partner",
+        "title": "A/B Partner 3D",
+        "icon": "view-columns",
+        "scope": "document",
+        "kinds": ["user/laminate/hydro-case@^1"],
+        "defaultLocation": "right",
+        "padding": false
+      },
+      {
+        "id": "hydro.compare.delta",
+        "title": "A/B Comparison",
+        "icon": "chart-bar",
+        "scope": "document",
+        "kinds": ["user/laminate/hydro-case@^1"],
+        "defaultLocation": "bottom",
+        "view": "compare-view.ts"
+      }
+    ]
+  }
+}

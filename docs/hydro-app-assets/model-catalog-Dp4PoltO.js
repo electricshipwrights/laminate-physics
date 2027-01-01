@@ -1,0 +1,1 @@
+function e(e,t){return Object.fromEntries(Object.values(e).flatMap(e=>Object.values(e)).filter(e=>e.type===t).map(e=>[e.id,e]))}function t(t,n){return e(n,`chat`)}function n(t,n){return e(n,`image`)}function r(t,n){return e(n,`classifier`)}export{r as n,n as r,t};
