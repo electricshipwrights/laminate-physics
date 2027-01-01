@@ -2030,3 +2030,304 @@ pub fn check_tank_size(
         opt_out_reason: cfg.allow_confined.clone(),
     })
 }
+
+// ============================================================================
+// 6-DOF Rigid-Body FSI Integrator & Causal Acceleration Filter Diagnostics
+// (ported from `scripts/seakeeping_helpers.py` & `scripts/test_seakeeping_6dof.py`)
+// ============================================================================
+
+/// Default translational excursion clamps `(surge, sway, heave)` [m].
+pub const POS_LIMITS_M: [f64; 3] = [0.35, 0.45, 0.14];
+
+/// Default rotational excursion clamps `(roll, pitch, yaw)` [rad].
+pub const ANG_LIMITS_RAD: [f64; 3] = [
+    std::f64::consts::FRAC_PI_4,
+    std::f64::consts::FRAC_PI_4,
+    std::f64::consts::FRAC_PI_2,
+];
+
+/// Validate causal acceleration under-relaxation factor `gamma in (0, 1]`.
+pub fn validate_acc_filter_gamma(gamma: f64) -> Result<f64, String> {
+    if !gamma.is_finite() || gamma <= 0.0 || gamma > 1.0 {
+        return Err(format!("acc_filter_gamma must be in (0, 1], got {gamma}"));
+    }
+    Ok(gamma)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AccFilterDampingBias {
+    pub acc_filter_gamma: f64,
+    pub omega_n_rad_s: f64,
+    pub dt_s: f64,
+    pub filter_delay_steps: f64,
+    pub explicit_delay_steps: f64,
+    pub total_delay_steps: f64,
+    pub delta_zeta_filter: f64,
+    pub delta_zeta_total: f64,
+}
+
+/// First-order pure-restoring-force estimate of damping shift caused by causal acceleration filtering.
+pub fn acc_filter_damping_bias(
+    omega_n: f64,
+    dt: f64,
+    gamma: f64,
+) -> Result<AccFilterDampingBias, String> {
+    let g = validate_acc_filter_gamma(gamma)?;
+    if !omega_n.is_finite() || omega_n < 0.0 || !dt.is_finite() || dt <= 0.0 {
+        return Err(format!(
+            "invalid oscillator parameters: omega_n={omega_n}, dt={dt}"
+        ));
+    }
+    let filter_delay_steps = (1.0 - g) / g;
+    let explicit_delay_steps = 0.5;
+    let total_delay_steps = explicit_delay_steps + filter_delay_steps;
+    let delta_zeta_filter = -0.5 * omega_n * dt * filter_delay_steps;
+    let delta_zeta_total = -0.5 * omega_n * dt * total_delay_steps;
+    Ok(AccFilterDampingBias {
+        acc_filter_gamma: g,
+        omega_n_rad_s: omega_n,
+        dt_s: dt,
+        filter_delay_steps,
+        explicit_delay_steps,
+        total_delay_steps,
+        delta_zeta_filter,
+        delta_zeta_total,
+    })
+}
+
+fn quat_normalize(q: &mut [f64; 4]) {
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if n > 1.0e-15 {
+        let inv = 1.0 / n;
+        for c in q.iter_mut() {
+            *c *= inv;
+        }
+    } else {
+        *q = [1.0, 0.0, 0.0, 0.0];
+    }
+}
+
+fn quat_to_rot_matrix(q: [f64; 4]) -> [[f64; 3]; 3] {
+    let [qw, qx, qy, qz] = q;
+    let (xx, yy, zz) = (qx * qx, qy * qy, qz * qz);
+    let (xy, xz, yz) = (qx * qy, qx * qz, qy * qz);
+    let (wx, wy, wz) = (qw * qx, qw * qy, qw * qz);
+    [
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)],
+        [2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)],
+        [2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)],
+    ]
+}
+
+fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+/// Extracts intrinsic ZYX Euler angles `(roll, pitch, yaw)` [rad] from unit quaternion `[qw, qx, qy, qz]`.
+pub fn quat_to_euler_zyx(q: [f64; 4]) -> [f64; 3] {
+    let [qw, qx, qy, qz] = q;
+    let roll = (2.0 * (qw * qx + qy * qz)).atan2(1.0 - 2.0 * (qx * qx + qy * qy));
+    let sinp = (2.0 * (qw * qy - qz * qx)).clamp(-1.0, 1.0);
+    let pitch = sinp.asin();
+    let yaw = (2.0 * (qw * qz + qx * qy)).atan2(1.0 - 2.0 * (qy * qy + qz * qz));
+    [roll, pitch, yaw]
+}
+
+/// 6-DOF rigid-body state for explicit trapezoidal + quaternion midpoint FSI stepping.
+#[derive(Clone, Debug)]
+pub struct RigidState6Dof {
+    pub pos: [f64; 3],
+    pub quat: [f64; 4],
+    pub vel: [f64; 3],
+    pub omega: [f64; 3],
+    pub acc_eff: [f64; 3],
+    pub alpha_b_eff: [f64; 3],
+    pub clamp_hits: [usize; 6],
+    pub k_munk_nm_per_rad: f64,
+}
+
+impl Default for RigidState6Dof {
+    fn default() -> Self {
+        Self {
+            pos: [0.0; 3],
+            quat: [1.0, 0.0, 0.0, 0.0],
+            vel: [0.0; 3],
+            omega: [0.0; 3],
+            acc_eff: [0.0; 3],
+            alpha_b_eff: [0.0; 3],
+            clamp_hits: [0; 6],
+            k_munk_nm_per_rad: 0.0,
+        }
+    }
+}
+
+/// Advance 6-DOF rigid-body FSI state one timestep with optional causal acceleration filtering,
+/// soft surge/sway/yaw mooring, tare offsets, Euler-equation gyroscopic coupling, midpoint
+/// quaternion integration, and instrumented translational/angular excursion clamps.
+#[allow(clippy::too_many_arguments)]
+pub fn advance_fsi_6dof(
+    st: &mut RigidState6Dof,
+    dof_mask: u32,
+    dt: f64,
+    omega_moor: f64,
+    mass_kg: f64,
+    inertia_b: [f64; 3],
+    gamma_relax: f64,
+    force_world_n: [f64; 3],
+    moment_world_nm: [f64; 3],
+    tare_fx_fz_mx_my: [f64; 4],
+) -> Result<(), String> {
+    let g = validate_acc_filter_gamma(gamma_relax)?;
+    if !dt.is_finite() || dt <= 0.0 || !mass_kg.is_finite() || mass_kg <= 0.0 {
+        return Err(format!("invalid dt={dt} or mass_kg={mass_kg}"));
+    }
+    if !inertia_b.iter().all(|&v| v.is_finite() && v > 0.0) {
+        return Err(format!("invalid inertia_b={inertia_b:?}"));
+    }
+
+    let [_, _, yaw_cur] = quat_to_euler_zyx(st.quat);
+    let k_xy = if omega_moor > 0.0 {
+        1.25 * mass_kg * omega_moor * omega_moor
+    } else {
+        0.0
+    };
+    let c_xy = if omega_moor > 0.0 {
+        2.0 * 0.42 * (1.25 * mass_kg * k_xy).sqrt()
+    } else {
+        0.0
+    };
+    let k_psi_eff = if omega_moor > 0.0 {
+        1.25 * inertia_b[2] * omega_moor * omega_moor
+    } else {
+        0.0
+    };
+    let k_munk = if omega_moor > 0.0 && st.k_munk_nm_per_rad > 0.0 {
+        st.k_munk_nm_per_rad
+    } else {
+        0.0
+    };
+    let k_psi = k_psi_eff + k_munk;
+    let c_psi = if omega_moor > 0.0 {
+        2.0 * 0.42 * (1.25 * inertia_b[2] * k_psi_eff).sqrt()
+    } else {
+        0.0
+    };
+
+    let [fx_tare, fz_tare, mx_tare, my_tare] = tare_fx_fz_mx_my;
+    let f_net = [
+        force_world_n[0] - fx_tare - k_xy * st.pos[0] - c_xy * st.vel[0],
+        force_world_n[1] - k_xy * st.pos[1] - c_xy * st.vel[1],
+        force_world_n[2] - fz_tare,
+    ];
+    let m_world = [
+        moment_world_nm[0] - mx_tare,
+        moment_world_nm[1] - my_tare,
+        moment_world_nm[2] - k_psi * yaw_cur - c_psi * st.omega[2],
+    ];
+
+    for a in 0..3 {
+        if (dof_mask & (1 << a)) != 0 {
+            let a_raw = f_net[a] / mass_kg;
+            st.acc_eff[a] = g * a_raw + (1.0 - g) * st.acc_eff[a];
+            let v_new = st.vel[a] + dt * st.acc_eff[a];
+            st.pos[a] += 0.5 * dt * (st.vel[a] + v_new);
+            st.vel[a] = v_new;
+            if st.pos[a] > POS_LIMITS_M[a] {
+                st.pos[a] = POS_LIMITS_M[a];
+                if st.vel[a] > 0.0 {
+                    st.vel[a] = 0.0;
+                }
+                st.clamp_hits[a] += 1;
+            }
+            if st.pos[a] < -POS_LIMITS_M[a] {
+                st.pos[a] = -POS_LIMITS_M[a];
+                if st.vel[a] < 0.0 {
+                    st.vel[a] = 0.0;
+                }
+                st.clamp_hits[a] += 1;
+            }
+        } else {
+            st.acc_eff[a] = 0.0;
+            st.vel[a] = 0.0;
+        }
+    }
+
+    let r_mat = quat_to_rot_matrix(st.quat);
+    let mut wb = [0.0_f64; 3];
+    let mut mb = [0.0_f64; 3];
+    for a in 0..3 {
+        wb[a] = r_mat[0][a] * st.omega[0] + r_mat[1][a] * st.omega[1] + r_mat[2][a] * st.omega[2];
+        mb[a] = r_mat[0][a] * m_world[0] + r_mat[1][a] * m_world[1] + r_mat[2][a] * m_world[2];
+        if (dof_mask & (1 << (3 + a))) == 0 {
+            wb[a] = 0.0;
+        }
+    }
+    let gyro = [
+        (inertia_b[2] - inertia_b[1]) * wb[1] * wb[2],
+        (inertia_b[0] - inertia_b[2]) * wb[2] * wb[0],
+        (inertia_b[1] - inertia_b[0]) * wb[0] * wb[1],
+    ];
+    let mut wb_mid = [0.0_f64; 3];
+    let mut wb_new = [0.0_f64; 3];
+    for a in 0..3 {
+        if (dof_mask & (1 << (3 + a))) != 0 {
+            let alpha_raw = (mb[a] - gyro[a]) / inertia_b[a];
+            st.alpha_b_eff[a] = g * alpha_raw + (1.0 - g) * st.alpha_b_eff[a];
+            wb_new[a] = wb[a] + dt * st.alpha_b_eff[a];
+            wb_mid[a] = 0.5 * (wb[a] + wb_new[a]);
+        } else {
+            st.alpha_b_eff[a] = 0.0;
+            wb_new[a] = 0.0;
+            wb_mid[a] = 0.0;
+        }
+    }
+
+    let dth_b = [wb_mid[0] * dt, wb_mid[1] * dt, wb_mid[2] * dt];
+    let th_mag = (dth_b[0] * dth_b[0] + dth_b[1] * dth_b[1] + dth_b[2] * dth_b[2]).sqrt();
+    let dq_b = if th_mag > 1.0e-12 {
+        let s = (0.5 * th_mag).sin() / th_mag;
+        [(0.5 * th_mag).cos(), s * dth_b[0], s * dth_b[1], s * dth_b[2]]
+    } else {
+        [1.0, 0.5 * dth_b[0], 0.5 * dth_b[1], 0.5 * dth_b[2]]
+    };
+    let mut q_next = quat_mul(st.quat, dq_b);
+    quat_normalize(&mut q_next);
+    st.quat = q_next;
+
+    let mut ang_new = quat_to_euler_zyx(st.quat);
+    let mut ang_clamped = false;
+    for a in 0..3 {
+        if (dof_mask & (1 << (3 + a))) != 0 {
+            if ang_new[a] > ANG_LIMITS_RAD[a] {
+                ang_new[a] = ANG_LIMITS_RAD[a];
+                if wb_new[a] > 0.0 {
+                    wb_new[a] = 0.0;
+                }
+                st.clamp_hits[3 + a] += 1;
+                ang_clamped = true;
+            }
+            if ang_new[a] < -ANG_LIMITS_RAD[a] {
+                ang_new[a] = -ANG_LIMITS_RAD[a];
+                if wb_new[a] < 0.0 {
+                    wb_new[a] = 0.0;
+                }
+                st.clamp_hits[3 + a] += 1;
+                ang_clamped = true;
+            }
+        }
+    }
+    if ang_clamped {
+        st.quat = euler_zyx_to_quat(ang_new[0], ang_new[1], ang_new[2]);
+    }
+
+    let r_new = quat_to_rot_matrix(st.quat);
+    for i in 0..3 {
+        st.omega[i] = r_new[i][0] * wb_new[0] + r_new[i][1] * wb_new[1] + r_new[i][2] * wb_new[2];
+    }
+    Ok(())
+}

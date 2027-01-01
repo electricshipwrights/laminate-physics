@@ -1448,46 +1448,8 @@ def main() -> None:
             print(f"  Saved 4-panel SVG -> {os.path.relpath(SVG_OUT, ROOT)}")
 
             video_info = None
-            if not args.no_video and plugin.has_metal:
-                from export_hull_cad_step_and_bridge import bake_two_level_sdf_brick_via_lamp
-                from render_validation_videos import _pack_raymarch_and_encode, compile_mp4_raymarcher
-
-                bwork = user_work_dir("hull_vbs_grad_opt_video")
-                bbase = os.path.join(bwork, "hull_opt_final")
-                bake_two_level_sdf_brick_via_lamp(
-                    plugin, cur["ctrl"], model.uK, model.vK, bbase,
-                    v_chine=None, h_fine=0.010, h_coarse=0.040,
-                    cap_deck=1, cap_transom=0, cap_bow=1, backend="metal",
-                )
-                rm_bin = compile_mp4_raymarcher()
-                n_frames = 96
-                frames_meta = []
-                for k in range(n_frames):
-                    frac = k / float(n_frames)
-                    az = math.radians(-135.0 + 360.0 * frac)
-                    dist = 2.25
-                    eye = (dist * math.cos(az), dist * math.sin(az), 0.48 + 0.12 * math.sin(2.0 * math.pi * frac))
-                    frames_meta.append({
-                        "cg": (0.0, 0.0, 0.07), "pivot": (0.0, 0.0, 0.0), "quat": (1.0, 0.0, 0.0, 0.0), "demi": 0.0,
-                        "eye": eye, "look": (0.0, 0.0, 0.03), "tan_half_fov": 0.35,
-                        "world_travel": 0.0, "ship_L": 2.0, "ref_dir": 1.0, "show_refs": False,
-                    })
-                wnx, wny = 16, 16
-                wave_cfg = {
-                    "nx": wnx, "ny": wny, "origin_x": -18.0, "origin_y": -18.0,
-                    "dx": 36.0 / (wnx - 1), "dy": 36.0 / (wny - 1),
-                    "max_amp": 0.002, "amp_scale": 1.0, "sym_y": False, "active": True,
-                }
-                out_mp4 = os.path.join(ROOT, "docs", "video_hull_vbs_grad_opt.mp4")
-                out_png = os.path.join(ROOT, "docs", "hull_vbs_grad_opt_preview.png")
-                _pack_raymarch_and_encode(
-                    rm_bin, bbase, out_mp4, out_png, frames_meta, wave_cfg, np.zeros(wnx * wny, dtype=np.float32),
-                    dynamic_wave=False, width=640, height=360, fps=24, ssaa=4, bitrate=1800000,
-                )
-                video_info = {
-                    "video": os.path.relpath(out_mp4, ROOT),
-                    "preview": os.path.relpath(out_png, ROOT),
-                }
+            if not args.no_video:
+                print("  [info] Legacy Python video rendering retired; render bricks with `lamx render`.", flush=True)
 
             summary = {
                 "hull_length_m": model.L,
