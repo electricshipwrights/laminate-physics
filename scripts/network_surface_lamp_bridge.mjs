@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Live `network-surface` <-> `hull_cad.lamp` Bridge CLI
- * =====================================================
+ * Live `network-surface` <-> `lamx hull solve` Bridge CLI
+ * =======================================================
  *
  * Imports a live parametric hull family from `../network-surface` (`HULL_ZOO`),
  * evaluates its `setupParametricVariationalSurface` specification at user-supplied
- * parameters, and pipes it directly into `scripts/export_hull_cad_step_and_bridge.py`
- * (`hull_cad.lamp` on C99 + Apple Silicon Metal GPU) to produce:
- *   - Exact zero-tessellation ISO 10303-21 AP214 NURBS STEP (`chi = 2`)
+ * parameters, serializes it to a canonical `.vbs.json` (`VbsHullSpec`), and invokes
+ * native Rust `lamx hull solve` (`lam_cad/hull_cad.lay` on C99 + Apple Silicon Metal GPU)
+ * to produce:
  *   - Watertight binary STL
  *   - Two-level `formatVersion: 2` Metal GPU `SDFBrick`
  *
@@ -16,7 +16,7 @@
  *     --hull warped-planing --params 18,24,0.22 --out-dir /tmp/my_hull
  */
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -106,54 +106,89 @@ for (const ch of specObj.chines ?? []) {
 }
 
 const sym = specObj.symmetry ?? null
+const rbAxis = sym?.roundBilge ? 2 : -1
 const rbWeight = sym?.roundBilge?.weight ?? 1e7
 
-const cU = [], cV = [], cW = [], cSide = [], targets = []
-for (const g of specObj.groups) {
-  for (let i = 0; i < g.samples.length; i++) {
-    cU.push(g.samples[i].u)
-    cV.push(g.samples[i].v)
-    cW.push(g.samples[i].weight)
-    cSide.push(g.samples[i].side ?? 1)
-    targets.push(g.targets[i])
+let chineSpec = null
+for (const ch of specObj.chines ?? []) {
+  if (ch.mode === "fading") {
+    chineSpec = {
+      v: fadeV,
+      mode: "fading",
+      fade_u0: fadeU0,
+      fade_u1: fadeU1,
+      tangent_weight: fadeTanW,
+      curvature_weight: fadeCurvW,
+    }
+    break
+  } else if (ch.mode === "hard") {
+    chineSpec = { v: ch.v, mode: "hard" }
+    break
   }
 }
 
-const nu = baseSurf.nu
-const nv = baseSurf.nv
+const constraints = []
+for (const g of specObj.groups) {
+  for (let i = 0; i < g.samples.length; i++) {
+    constraints.push({
+      u: g.samples[i].u,
+      v: g.samples[i].v,
+      weight: g.samples[i].weight,
+      side: g.samples[i].side ?? 1,
+      target: g.targets[i],
+    })
+  }
+}
+
 const payload = {
   id: fam.id,
-  theta,
-  nu,
-  nv,
-  uKnots: Array.from(baseSurf.uKnots),
-  vKnots: Array.from(baseSurf.vKnots),
-  stretchWeight: specObj.stretchWeight ?? 0.05,
-  chine: fadeV > 0 ? { v: fadeV, mode: "fading", fadeU0, fadeU1 } : null,
-  fadeTangentWeight: fadeTanW,
-  fadeCurvatureWeight: fadeCurvW,
-  symmetry: sym,
-  rbWeight,
-  cU,
-  cV,
-  cW,
-  cSide,
-  targets,
+  nu: baseSurf.nu,
+  nv: baseSurf.nv,
+  u_knots: Array.from(baseSurf.uKnots),
+  v_knots: Array.from(baseSurf.vKnots),
+  stretch_weight: specObj.stretchWeight ?? 0.05,
+  chine: chineSpec,
+  symmetry: sym
+    ? {
+        edge: sym.edge === "v0" || sym.edge === 0 ? 0 : 1,
+        axis: sym.axis === "y" || sym.axis === 1 ? 1 : sym.axis === "x" || sym.axis === 0 ? 0 : 2,
+        value: sym.value ?? 0.0,
+        round_bilge_axis: rbAxis,
+        round_bilge_weight: rbWeight,
+      }
+    : null,
+  cap_deck: true,
+  cap_transom: true,
+  cap_bow: false,
+  constraints,
+}
+
+function findLamxBin() {
+  if (process.env.LAMX_BIN && existsSync(process.env.LAMX_BIN)) return process.env.LAMX_BIN
+  for (const rel of ["bazel-bin/crates/lamx/lamx", "target/release/lamx"]) {
+    const p = join(ROOT, rel)
+    if (existsSync(p)) return p
+  }
+  return "lamx"
 }
 
 const tmp = mkdtempSync(join(tmpdir(), "ns-lamp-bridge-"))
 try {
-  const specPath = join(tmp, `${fam.id}.json`)
+  const specPath = join(tmp, `${fam.id}.vbs.json`)
   writeFileSync(specPath, JSON.stringify(payload))
-  const pyArgs = [
-    join(ROOT, "scripts", "export_hull_cad_step_and_bridge.py"),
-    "--spec-json", specPath,
+  const outDir = args.outDir ? resolve(args.outDir) : tmp
+  mkdirSync(outDir, { recursive: true })
+  const lamxArgs = [
+    "hull",
+    "solve",
+    "--spec", specPath,
+    "--stl", join(outDir, `${fam.id}.stl`),
+    "--sdf", join(outDir, `${fam.id}.sdf`),
     "--h-fine", args.hFine,
     "--h-coarse", args.hCoarse,
-    "--no-video",
+    "--json",
   ]
-  if (args.outDir) pyArgs.push("--out-dir", args.outDir)
-  const out = execFileSync("python3", pyArgs, { encoding: "utf-8", stdio: ["ignore", "pipe", "inherit"] })
+  const out = execFileSync(findLamxBin(), lamxArgs, { encoding: "utf-8", stdio: ["ignore", "pipe", "inherit"] })
   process.stdout.write(out)
 } finally {
   rmSync(tmp, { recursive: true, force: true })
