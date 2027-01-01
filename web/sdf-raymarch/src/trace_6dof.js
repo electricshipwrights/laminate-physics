@@ -249,11 +249,13 @@ export async function loadTraceFromUrl(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed fetching trace ${url}: ${res.status}`);
   const json = await res.json();
-  const baseDir = dirOf(url);
+  const qIdx = url.indexOf('?');
+  const qs = qIdx >= 0 ? url.slice(qIdx) : '';
+  const baseDir = dirOf(qIdx >= 0 ? url.slice(0, qIdx) : url);
 
   // Case A: Single standalone WaveFieldArtifact
   if (json.format === 'laminate_wave_field_v1') {
-    const binUrl = resolveRelative(baseDir, json.eta_file);
+    const binUrl = resolveRelative(baseDir, json.eta_file) + qs;
     const buf = await fetchArrayBufferMaybeGzip(binUrl, 'wave binary');
     const wf = parseWaveField(json, buf, url);
     return {
@@ -281,7 +283,7 @@ export async function loadTraceFromUrl(url) {
   // Packed contiguous wavesBin (fast single HTTP fetch, raw or .gz)
   if (json.waveGrid && json.waveGrid.wavesBin) {
     const wg = json.waveGrid;
-    const binUrl = resolveRelative(baseDir, wg.wavesBin);
+    const binUrl = resolveRelative(baseDir, wg.wavesBin) + qs;
     const allFloats = new Float32Array(await fetchArrayBufferMaybeGzip(binUrl, 'packed wavesBin'));
     const nx = Number(wg.nx);
     const ny = Number(wg.ny);
@@ -326,7 +328,7 @@ export async function loadTraceFromUrl(url) {
   // Optional packed 3D CFD scalar volume (R8 uint8 per frame, raw or .gz)
   if (json.volGrid && json.volGrid.volBin) {
     const vg = json.volGrid;
-    const volUrl = resolveRelative(baseDir, vg.volBin);
+    const volUrl = resolveRelative(baseDir, vg.volBin) + qs;
     const allBytes = new Uint8Array(await fetchArrayBufferMaybeGzip(volUrl, 'packed volBin'));
     const nx = Number(vg.nx);
     const ny = Number(vg.ny);

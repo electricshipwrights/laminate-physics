@@ -521,6 +521,15 @@
         </div>
 
         <div class="timeline-panel">
+          <div class="timeline-row" id="speedControls" hidden>
+            <strong style="font-size: 13px; white-space: nowrap;">Speed</strong>
+            <input id="wakeSpeedSlider" class="scrub" type="range" min="3.0" max="8.0" step="0.1" value="7.0" aria-label="Vessel speed (m/s)">
+            <span id="wakeSpeedVal" class="ctrl-val" style="min-width: 62px; font-weight: 700; color: var(--ink);">7.0 m/s</span>
+            <button type="button" class="sm-btn" data-wake-speed="3.0">3 m/s</button>
+            <button type="button" class="sm-btn" data-wake-speed="5.0">5 m/s</button>
+            <button type="button" class="sm-btn" data-wake-speed="7.0">7 m/s</button>
+          </div>
+
           <div class="timeline-row" id="playbackControls" hidden>
             <button id="playBtn" class="sm-btn primary" type="button">Pause</button>
             <button id="stepBackBtn" class="sm-btn" type="button" title="Previous frame (Left Arrow)">Prev</button>
@@ -552,6 +561,21 @@
       </div>
 
       <aside class="ctrl-rail">
+        <div class="ctrl-card" id="rudderPanel" hidden>
+          <h3>Rudder helm (in propwash)</h3>
+          <div class="ctrl-row">
+            <label for="helmSlider">Helm angle</label>
+            <input id="helmSlider" type="range" min="-30" max="30" step="1" value="18">
+            <span id="helmVal" class="ctrl-val">+18&deg;</span>
+          </div>
+          <div class="preset-grid">
+            <button type="button" class="sm-btn" data-helm="-18">-18&deg; Port</button>
+            <button type="button" class="sm-btn" data-helm="0">0&deg; Mid</button>
+            <button type="button" class="sm-btn" data-helm="18">+18&deg; Stbd</button>
+          </div>
+          <p class="ctrl-note" id="rudderForceNote">3D viscous k-&omega; SST rudder forces update live with helm angle.</p>
+        </div>
+
         <div class="ctrl-card">
           <h3>Shader &amp; display</h3>
           <div class="ctrl-row">
@@ -585,36 +609,6 @@
             <input id="waveAmpSlider" type="range" min="0" max="3.5" step="0.05" value="1.0">
             <span id="waveAmpVal" class="ctrl-val">1.00&times;</span>
           </div>
-        </div>
-
-        <div class="ctrl-card" id="speedPanel" hidden>
-          <h3>Vessel speed (steady wake)</h3>
-          <div class="ctrl-row">
-            <label for="wakeSpeedSlider">Speed</label>
-            <input id="wakeSpeedSlider" type="range" min="3.0" max="8.0" step="0.1" value="7.0">
-            <span id="wakeSpeedVal" class="ctrl-val">7.0 m/s</span>
-          </div>
-          <div class="preset-grid" id="speedPresets">
-            <button type="button" class="sm-btn" data-wake-speed="3.0">3 m/s</button>
-            <button type="button" class="sm-btn" data-wake-speed="5.0">5 m/s</button>
-            <button type="button" class="sm-btn" data-wake-speed="7.0">7 m/s</button>
-          </div>
-          <p class="ctrl-note" id="speedPolarNote">Drag to sweep speed across precomputed nonlinear HullWave equilibria.</p>
-        </div>
-
-        <div class="ctrl-card" id="rudderPanel" hidden>
-          <h3>Rudder helm (in propwash)</h3>
-          <div class="ctrl-row">
-            <label for="helmSlider">Helm angle</label>
-            <input id="helmSlider" type="range" min="-30" max="30" step="1" value="18">
-            <span id="helmVal" class="ctrl-val">+18&deg;</span>
-          </div>
-          <div class="preset-grid">
-            <button type="button" class="sm-btn" data-helm="-18">-18&deg; Port</button>
-            <button type="button" class="sm-btn" data-helm="0">0&deg; Mid</button>
-            <button type="button" class="sm-btn" data-helm="18">+18&deg; Stbd</button>
-          </div>
-          <p class="ctrl-note" id="rudderForceNote">3D viscous k-&omega; SST rudder forces update live with helm angle.</p>
         </div>
 
         <div class="ctrl-card" id="slicePanel" hidden>
@@ -741,6 +735,6 @@ python3 -m http.server 8787 --directory docs</code></pre>
   </div>
 </footer>
 
-<script type="module" src="viewer/results_app.js"></script>
+<script type="module" src="viewer/results_app.js?v=15"></script>
 </body>
 </html>

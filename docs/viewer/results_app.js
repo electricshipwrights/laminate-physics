@@ -5,14 +5,14 @@
 import {
   computeLocalBrickBounds,
   loadBrickFromUrl,
-} from './sdf_brick.js';
-import { WebGLSdfRaymarcher } from './raymarch_gl.js';
+} from './sdf_brick.js?v=15';
+import { WebGLSdfRaymarcher } from './raymarch_gl.js?v=15';
 import {
   buildFoilRibbonTexData,
   loadTraceFromUrl,
   sampleTraceAtTime,
   traceDuration,
-} from './trace_6dof.js';
+} from './trace_6dof.js?v=15';
 
 const $ = (id) => document.getElementById(id);
 
@@ -179,14 +179,14 @@ function evalSpeedSweep(sweep, speedMps) {
 }
 
 function updateSpeedPanelUI() {
-  const panel = $('speedPanel');
-  if (!panel) return;
+  const row = $('speedControls');
+  if (!row) return;
   const sw = state.activeCase?.speedSweep ?? null;
   if (!sw || !Array.isArray(sw.points) || sw.points.length < 2) {
-    panel.hidden = true;
+    row.hidden = true;
     return;
   }
-  panel.hidden = false;
+  row.hidden = false;
   const uMin = sw.points[0].speedMps;
   const uMax = sw.points[sw.points.length - 1].speedMps;
   const sl = $('wakeSpeedSlider');
@@ -198,14 +198,6 @@ function updateSpeedPanelUI() {
   }
   const val = $('wakeSpeedVal');
   if (val) val.textContent = `${state.wakeSpeedMps.toFixed(1)} m/s`;
-  const note = $('speedPolarNote');
-  const pt = evalSpeedSweep(sw, state.wakeSpeedMps);
-  if (note && pt) {
-    note.textContent =
-      `${pt.knots.toFixed(1)} kt · Fn ${pt.fn.toFixed(2)} · ` +
-      `Rw ${(pt.rwN / 1000).toFixed(2)} kN · RT ${(pt.rtN / 1000).toFixed(2)} kN (${pt.peKw.toFixed(1)} kW) · ` +
-      `dry transom ${pt.dryPct.toFixed(0)}%`;
-  }
 }
 
 function computeRenderResolutionFor(el, isTransient) {
@@ -650,13 +642,15 @@ async function fetchCachedBrick(url, name) {
 }
 
 async function fetchCachedTrace(url) {
-  if (!traceCache.has(url)) {
-    traceCache.set(url, loadTraceFromUrl(url));
+  const v = state.manifest?.version;
+  const fetchUrl = (v && !url.includes('?')) ? `${url}?v=${v}` : url;
+  if (!traceCache.has(fetchUrl)) {
+    traceCache.set(fetchUrl, loadTraceFromUrl(fetchUrl));
   }
   try {
-    return await traceCache.get(url);
+    return await traceCache.get(fetchUrl);
   } catch (err) {
-    traceCache.delete(url);
+    traceCache.delete(fetchUrl);
     throw err;
   }
 }
@@ -1429,7 +1423,7 @@ async function init() {
   requestAnimationFrame(tick);
 
   try {
-    const res = await fetch('results-data/manifest.json');
+    const res = await fetch('results-data/manifest.json?v=15', { cache: 'no-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     state.manifest = await res.json();
     buildCasePickerAndTable(state.manifest);

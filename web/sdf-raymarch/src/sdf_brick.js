@@ -119,7 +119,8 @@ export async function fetchArrayBufferMaybeGzip(url, label = 'binary') {
   }
   const rawBuf = await res.arrayBuffer();
   const bytes = new Uint8Array(rawBuf);
-  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b && url.toLowerCase().endsWith('.gz')) {
+  const cleanPath = url.split('?')[0].toLowerCase();
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b && cleanPath.endsWith('.gz')) {
     if (typeof DecompressionStream !== 'function') {
       throw new Error(`Browser lacks DecompressionStream('gzip') required to load ${url}`);
     }
