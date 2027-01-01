@@ -1,21 +1,51 @@
 {
- "command": "python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wet_transom,wadlin,seakeeping --json-out validation/results/scorecard/raw/lit_viscous.json",
+ "command": "lamx validate run lit_viscous --bench-gpu --json-out validation/results/scorecard/raw/lit_viscous.json",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "d0a545b4f6de0feefdce73a12de1cbb5f3b210c0",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
   "mem_gb": 36,
   "os": "Darwin 24.6.0"
  },
- "lam_bin_pinned": true,
+ "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "result_sha256": "71bc358e4dbce842c764ef63aa68e510285d65480e4f30410202892f2eb81699",
- "sources_digest": "56a69318b8ef27ea3607",
+ "result_sha256": "a83b2773c590bdeec78d033c400dc207709b1c471e0ae8e1b93c7caa944da3fe",
+ "runner": "rust",
+ "sources_digest": "4bea34662a5e2364d872",
  "sources_dirty": false,
- "started_utc": "2026-12-31T15:45:11Z",
+ "started_utc": "2027-01-01T02:39:22Z",
  "status": "ok",
- "status_lines": [],
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "SUBOFF AFF-1 144x40x40 (28.7s): buoy=6877.6 N (exact 6858.9 N), 3 speeds LES+SST"
+  },
+  {
+   "status": "pass",
+   "text": "InterFoam 6-hull VOF 128x48x40 (377.6s): 8 cases (LES + SST_PLIC)"
+  },
+  {
+   "status": "pass",
+   "text": "Wet-to-dry transom VOF 128x48x40 (681.4s): 12 cases (LES + SST_PLIC)"
+  },
+  {
+   "status": "pass",
+   "text": "Wadlin NACA 641A412 112x64x128 (90.1s): Fn_h=2.286, 4 depths"
+  },
+  {
+   "status": "pass",
+   "text": "Seakeeping KCS Case 2.10 (129.8s): C0 + C2..C5"
+  },
+  {
+   "status": "pass",
+   "text": "Seakeeping ITTC S-175 (89.4s): 3 head-wave cases"
+  },
+  {
+   "status": "pass",
+   "text": "Seakeeping Fridsma Model A (952.1s): calm + 3 head waves"
+  }
+ ],
  "suite": "lit_viscous",
- "wall_s": 2590.4
+ "wall_s": 2349.2
 }

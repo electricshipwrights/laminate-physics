@@ -1,7 +1,7 @@
 {
  "command": "lamx validate run mms_consistency --json-out validation/results/scorecard/raw/mms_consistency.json",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "d0a545b4f6de0feefdce73a12de1cbb5f3b210c0",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
@@ -10,11 +10,11 @@
  },
  "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "result_sha256": "092c3ec564c2bb8ed7afc6072277334431be4bcbda3f3e10efb25ec11bcf4d32",
+ "result_sha256": "ddcb081d0b6c2d050b3858cb0747b170311aec903bf3e915e108442a86ede7d6",
  "runner": "rust",
- "sources_digest": "a8621d5fa10188ffc308",
+ "sources_digest": "356d6ed24b7730e23e6a",
  "sources_dirty": false,
- "started_utc": "2026-12-31T13:42:05Z",
+ "started_utc": "2027-01-01T01:26:01Z",
  "status": "ok",
  "status_lines": [
   {
@@ -67,7 +67,7 @@
   },
   {
    "status": "pass",
-   "text": "consistency.interfoam_reflection_symmetry: ux=8.14e-8, uy=6.10e-8, uz=4.07e-8, p=5.80e-7"
+   "text": "consistency.interfoam_reflection_symmetry: ux=1.63e-7, uy=4.13e-8, uz=4.07e-8, p=6.03e-7"
   },
   {
    "status": "pass",
@@ -75,5 +75,5 @@
   }
  ],
  "suite": "mms_consistency",
- "wall_s": 0.5
+ "wall_s": 1.6
 }

@@ -1,20 +1,82 @@
 {
- "command": "python3 scripts/validate_sdf_grid_convergence.py --strict",
+ "command": "lamx validate run sdf_grid --bench-gpu",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "d0a545b4f6de0feefdce73a12de1cbb5f3b210c0",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
   "mem_gb": 36,
   "os": "Darwin 24.6.0"
  },
- "lam_bin_pinned": true,
+ "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "sources_digest": "fcc2f0242a17cfc7ffe0",
- "sources_dirty": true,
- "started_utc": "2026-12-31T18:09:09Z",
+ "runner": "rust",
+ "sources_digest": "8c30242c0d224d80e052",
+ "sources_dirty": false,
+ "started_utc": "2027-01-01T02:27:16Z",
  "status": "ok",
- "status_lines": [],
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "Study A 1.0x_LES (112x32x32): Ct_MEA=0.01348, Ct_CV=0.01347, dMass=0.027% (1.7s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study A 1.5x_LES (168x48x48): Ct_MEA=0.00976, Ct_CV=0.00975, dMass=0.030% (1.5s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study A 2.0x_LES (224x64x64): Ct_MEA=0.00892, Ct_CV=0.00890, dMass=0.033% (3.8s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study B 1.0x_LES (96x48x48): CL=0.1331, CD=0.0313, L/D=4.26 (0.5s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study B 2.0x_LES (192x96x96): CL=0.1705, CD=0.0189, L/D=9.03 (5.8s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study C 1.0x_sst_12p (112x36x36): buoy=+1.07%, Rt=4.75 N, Ct=0.00665, dVol=0.05% (4.3s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study C 1.0x_les_12p (112x36x36): buoy=+1.07%, Rt=4.75 N, Ct=0.00665, dVol=0.05% (4.1s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study C 2.0x_sst_12p (224x72x72): buoy=+0.17%, Rt=5.13 N, Ct=0.00719, dVol=0.02% (25.3s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study C 2.0x_les_12p (224x72x72): buoy=+0.17%, Rt=5.12 N, Ct=0.00718, dVol=0.02% (23.9s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study D 1.0x_sst_12p (96x48x48): Fx=149.94 N, Fz_dyn=325.53 N, L/D=2.17, dVol=0.51% (5.0s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study D 1.0x_les_24p (96x48x48): Fx=149.01 N, Fz_dyn=323.01 N, L/D=2.17, dVol=0.51% (4.8s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study D 2.0x_sst_24p (192x96x96): Fx=138.69 N, Fz_dyn=410.46 N, L/D=2.96, dVol=0.09% (35.5s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study D 2.0x_les_24p (192x96x96): Fx=137.78 N, Fz_dyn=406.73 N, L/D=2.95, dVol=0.09% (33.1s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study E 3.0x_les_12p (288x144x144): drag=159.52 N (halves 160.83/158.22), lift=284.02 N, L/D=1.780, dVol=2.97% (win 1.84%) (536.8s)"
+  },
+  {
+   "status": "pass",
+   "text": "Study F stretched_les_mg (128x64x48): rest_buoy=+0.02% (|Fx|=1.75e-7 N), drag=2.97 N (halves 3.08/2.86), Ct=0.00417, dVol=0.00% (win 0.00%) (36.7s)"
+  }
+ ],
  "suite": "sdf_grid",
- "wall_s": 1074.6
+ "wall_s": 725.8
 }

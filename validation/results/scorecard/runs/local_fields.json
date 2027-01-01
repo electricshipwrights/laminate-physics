@@ -1,26 +1,39 @@
 {
- "command": "python3 scripts/validate_local_fields.py --json-out validation/results/scorecard/raw/local_fields.json",
+ "command": "lamx validate run local_fields --bench-gpu --json-out validation/results/scorecard/raw/local_fields.json",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "d0a545b4f6de0feefdce73a12de1cbb5f3b210c0",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
   "mem_gb": 36,
   "os": "Darwin 24.6.0"
  },
- "lam_bin_pinned": true,
+ "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "result_sha256": "55d450507f481fe15d83c5aefdf0342dc6549a936d658e427f7f0e2d3998b0eb",
- "sources_digest": "28c182021ae16f5d3679",
+ "result_sha256": "58c5f6fe2f9c6d21f5bab4fc8430d4b0b3a53fabe4772a4735d448b66198dcb1",
+ "runner": "rust",
+ "sources_digest": "56ec0e9e3c80687dc61c",
  "sources_dirty": false,
- "started_utc": "2026-12-31T13:38:12Z",
+ "started_utc": "2027-01-01T01:27:49Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "local_fields suite completed cleanly (all outputs finite)"
+   "text": "SUBOFF AFF-1 SST (4.8s): CT=3.131e-3 [Cp=0.267+Cv=2.864], Cp_RMSE=0.1671 (r=0.9950), Cf_mean_rel=+5.1%"
+  },
+  {
+   "status": "pass",
+   "text": "NACA 0012 a=0.0 deg (36.0s): CL=-0.0000 (EFD +0.000), CD=0.0071 [Cp=-0.0004+Cv=0.0075], Cp_RMSE=0.0762 (r=0.9864)"
+  },
+  {
+   "status": "pass",
+   "text": "NACA 0012 a=10.0 deg (35.1s): CL=+1.0200 (EFD +1.078), CD=0.0362 [Cp=0.0295+Cv=0.0068], Cp_RMSE=0.1730 (r=0.9877)"
+  },
+  {
+   "status": "pass",
+   "text": "KCS SST+PLIC (14.8s): CT=4.122e-3 [Cp=1.326+Cv=2.796], wake RMSE=0.0507 (r=0.9603), 1-w_n=0.799"
   }
  ],
  "suite": "local_fields",
- "wall_s": 146.9
+ "wall_s": 91.6
 }
