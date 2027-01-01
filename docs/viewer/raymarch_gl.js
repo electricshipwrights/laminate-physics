@@ -706,12 +706,12 @@ export class WebGLSdfRaymarcher {
     gl.uniform3f(u.uRibbonBoxMax, this.ribbonBoxMax[0], this.ribbonBoxMax[1], this.ribbonBoxMax[2]);
 
     const wf = opts.wakeFx;
-    if (wf && wf.foamStrength > 0) {
+    if (wf && (wf.speedMps > 0 || wf.foamStrength > 0)) {
       const struts = Array.isArray(wf.struts) ? wf.struts : [];
       gl.uniform4f(
         u.uWakeParams,
         wf.speedMps ?? 1.5,
-        wf.foamStrength ?? 0.8,
+        wf.foamStrength ?? 0.0,
         wf.hullHalfLen ?? 1.5,
         wf.plumeDepth ?? 0.0,
       );
@@ -725,7 +725,7 @@ export class WebGLSdfRaymarcher {
       gl.uniform2f(u.uStrutX, struts[0] ?? 0.0, struts[1] ?? 0.0);
     } else {
       gl.uniform4f(u.uWakeParams, 0, 0, 1, 0);
-      gl.uniform4f(u.uWakeExtra, 0, 1, 0.2, 0);
+      gl.uniform4f(u.uWakeExtra, opts.simTime ?? 0.0, 1, 0.2, 0);
       gl.uniform2f(u.uStrutX, 0, 0);
     }
 

@@ -1,5 +1,5 @@
 {
-  "version": 9,
+  "version": 10,
   "generatedBy": "scripts/build_docs_results_gallery.py",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
@@ -363,8 +363,8 @@
     },
     {
       "id": "larry-storm-hullborne",
-      "title": "Larry Catamaran Hull-Borne in Storm Seas (3-DOF Baseline)",
-      "shortTitle": "Larry Hull-Borne Storm",
+      "title": "Larry Catamaran Hull-Borne in Heavy Seas (Hs = 0.60 m, 3-DOF Baseline)",
+      "shortTitle": "Larry Hull-Borne Heavy",
       "category": "foils",
       "categoryLabel": "Hull-Borne · A/B",
       "solver": "HullWave M6 WLS",
@@ -372,10 +372,10 @@
       "brickId": "larry_2t",
       "brickUrl": "results-data/bricks/larry_2t.json",
       "traceUrl": "results-data/traces/larry_storm_hullborne.6dof.json",
-      "bytesGz": 1775089,
-      "solveWallS": 156.19,
-      "simDurationS": 5.25,
-      "tankWidthM": 24.0,
+      "bytesGz": 1887929,
+      "solveWallS": 207.29,
+      "simDurationS": 5.6,
+      "tankWidthM": 26.0,
       "compareWith": "larry-storm-foiling",
       "compareLabel": "Compare: @grad T-Foil Larry ⇄",
       "cameraAnchor": {
@@ -394,47 +394,47 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Bare 7.25 m Larry bridgedeck catamaran (2.0 t, T = 0.39 m, no foils) advancing at U = 6.5 m/s (12.6 kt) through a 24-component oblique JONSWAP sea (Hs = 0.26 m, Tp = 2.8 s, β = 150°) in a 24 m wide basin. Without foils, the cat experiences 653 mm significant heave and 10.6° significant pitch. Click Compare above to flip directly to the @grad Tandem T-Foil Larry at the exact same timestamp and camera angle.",
-      "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --speed 6.5 --hs 0.26 --tp 2.8 --heading-deg 150 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.3 --depth 14.0 --tank-width 24 --cells-per-len 14 --nz 7 --steps 150 --dt 0.035 --t-fade 0.7 --yaw180 --frame-every 2 --trace-out larry_storm_hullborne",
+      "summary": "Bare 7.25 m Larry bridgedeck catamaran (2.0 t, T = 0.39 m, no foils) advancing at U = 5.5 m/s (10.7 kt) through a 24-component oblique JONSWAP heavy sea (Hs = 0.60 m, Tp = 4.2 s, β = 150°, 0.69 m peak-to-trough) in a 26 m wide basin. Without foils, the cat experiences 10.9° significant pitch and 7.5° significant roll. Click Compare above to flip directly to the @grad Tandem T-Foil Larry at the exact same timestamp and camera angle.",
+      "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --speed 5.5 --hs 0.60 --tp 4.2 --heading-deg 150 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.35 --depth 16.0 --tank-width 26 --cells-per-len 14 --nz 7 --steps 160 --dt 0.035 --t-fade 0.7 --yaw180 --frame-every 2 --trace-out larry_storm_hullborne",
       "metrics": [
         {
-          "label": "Oblique storm sea",
-          "value": "U = 6.5 m/s (12.6 kt) · JONSWAP Hs = 0.26 m, Tp = 2.8 s, β = 150°"
+          "label": "Oblique heavy sea",
+          "value": "U = 5.5 m/s (10.7 kt) · JONSWAP Hs = 0.60 m, Tp = 4.2 s, β = 150°"
+        },
+        {
+          "label": "Wave peak-to-trough",
+          "value": "-0.34 to +0.34 m (0.69 m max)"
         },
         {
           "label": "Mean heave / range",
-          "value": "-20.0 mm (-294..+257 mm)"
-        },
-        {
-          "label": "Heave Hs",
-          "value": "652.8 mm"
+          "value": "-9.7 mm (-277..+205 mm · Hs 565 mm)"
         },
         {
           "label": "Pitch Hs / range",
-          "value": "10.59° (-3.32°..+5.94°)"
+          "value": "10.86° (-4.67°..+5.44°)"
         },
         {
           "label": "Roll Hs / range",
-          "value": "2.78° (-1.29°..+0.99°)"
+          "value": "7.50° (-2.54°..+3.48°)"
         },
         {
           "label": "Tank / duration",
-          "value": "24.0 m wide · 76f · 5.25 s (0 limit hits)"
+          "value": "26.0 m wide · 81f · 5.60 s (0 limit hits)"
         }
       ],
       "tableRow": {
         "geometry": "Larry 7.25 m bare catamaran (no foils)",
-        "regime": "U = 6.5 m/s, oblique JONSWAP Hs = 0.26 m",
-        "keyResult": "Heave Hs 653 mm, pitch 10.6°, roll 2.8°",
-        "grid": "35×30×7, 24 m wide (76f)"
+        "regime": "U = 5.5 m/s, oblique JONSWAP Hs = 0.60 m",
+        "keyResult": "Pitch Hs 10.9°, roll 7.5°, heave 565 mm",
+        "grid": "35×30×7, 26 m wide (81f)"
       },
       "wakeFx": {
-        "speedMps": 6.5,
-        "foamStrength": 0.86,
+        "speedMps": 5.5,
+        "foamStrength": 0.0,
         "hullHalfLen": 3.63,
         "sternX": 2.6,
         "wakeHalfWidth": 1.22,
-        "plumeDepth": 0.42
+        "plumeDepth": 0.0
       },
       "envMotion": {
         "buoyLaneY": 8.2,
@@ -446,8 +446,8 @@
     },
     {
       "id": "larry-storm-foiling",
-      "title": "@grad Tandem T-Foil Larry Catamaran in Storm Seas (3-DOF vs Bare)",
-      "shortTitle": "Larry T-Foil Storm Seas",
+      "title": "@grad Tandem T-Foil Larry Catamaran in Heavy Seas (Hs = 0.60 m, 3-DOF vs Bare)",
+      "shortTitle": "Larry T-Foil Heavy Seas",
       "category": "foils",
       "categoryLabel": "Hydrofoils · @grad A/B",
       "solver": "@grad VLM + HullWave M6/M7",
@@ -455,10 +455,10 @@
       "brickId": "larry_tfoil_2t",
       "brickUrl": "results-data/bricks/larry_tfoil_2t.json",
       "traceUrl": "results-data/traces/larry_storm_foiling.6dof.json",
-      "bytesGz": 1775146,
-      "solveWallS": 146.23,
-      "simDurationS": 5.25,
-      "tankWidthM": 24.0,
+      "bytesGz": 1887938,
+      "solveWallS": 165.57,
+      "simDurationS": 5.6,
+      "tankWidthM": 26.0,
       "compareWith": "larry-storm-hullborne",
       "compareLabel": "Compare: Bare Larry Catamaran ⇄",
       "cameraAnchor": {
@@ -477,50 +477,50 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "7.25 m Larry catamaran (2.0 t) fitted with tandem spanning hydrofoils optimized via reverse-mode @grad L-BFGS-B (1.06 s, VJP vs FD rel err 9.2e-10): 3.20 × 0.22 m bow main wing (x = -1.45 m, α = +4.35°) and 2.60 × 0.24 m aft stabilizer (x = +2.25 m, α = +3.30°) at z = -1.05 m on twin catamaran struts (y = ±0.85 m). Verified in the full 3D coupled M6 WLS + M7 VLM solver in the exact same oblique JONSWAP sea (U = 6.5 m/s, Hs = 0.26 m, β = 150°), it lifts the hulls +160 mm higher while slashing heave Hs by 89% (75 vs 653 mm), pitch Hs by 89% (1.20° vs 10.59°), and roll Hs by 73% (0.76° vs 2.78°). Renders 4 live trailing 3D tip-vortex ribbons (try Under Keel view).",
-      "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --tfoil-spec larry_tfoil_spec.json --speed 6.5 --hs 0.26 --tp 2.8 --heading-deg 150 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.3 --depth 14.0 --tank-width 24 --cells-per-len 14 --nz 7 --steps 150 --dt 0.035 --t-fade 0.7 --yaw180 --frame-every 2 --trace-out larry_storm_foiling",
+      "summary": "7.25 m Larry catamaran (2.0 t) fitted with tandem spanning hydrofoils optimized via reverse-mode @grad L-BFGS-B for U = 5.5 m/s (154 ms, VJP vs FD rel err 9.1e-10): 3.20 × 0.22 m bow main wing (x = -1.45 m, α = +6.21°) and 2.60 × 0.24 m aft stabilizer (x = +2.25 m, α = +4.88°) at z = -1.05 m on twin catamaran struts (y = ±0.85 m). Verified in the full 3D coupled M6 WLS + M7 VLM solver in the exact same oblique JONSWAP heavy sea (Hs = 0.60 m, Tp = 4.2 s, β = 150°), it lifts the hulls +158 mm higher while cutting pitch Hs by 48% (5.63° vs 10.86°) and roll Hs by 52% (3.59° vs 7.50°). Renders 4 live trailing 3D tip-vortex ribbons (try Under Keel view).",
+      "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --tfoil-spec larry_tfoil_spec_5p5.json --speed 5.5 --hs 0.60 --tp 4.2 --heading-deg 150 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.35 --depth 16.0 --tank-width 26 --cells-per-len 14 --nz 7 --steps 160 --dt 0.035 --t-fade 0.7 --yaw180 --frame-every 2 --trace-out larry_storm_foiling",
       "metrics": [
         {
           "label": "@grad VLM optimization",
-          "value": "1.06 s (35 L-BFGS-B iters · VJP err 9.2e-10 · e = 1.08)"
+          "value": "154 ms (35 L-BFGS-B iters · VJP err 9.1e-10 · e = 1.08)"
         },
         {
           "label": "Tandem spanning foils",
-          "value": "3.20×0.22 m bow (-1.45 m) · 2.60×0.24 m aft (+2.25 m) · z = -1.05 m"
+          "value": "3.20×0.22 m bow (+6.21°) · 2.60×0.24 m aft (+4.88°) · z = -1.05 m"
         },
         {
           "label": "Ride height lift-off",
-          "value": "+140 mm mean (+160 mm vs bare · range +102..+172 mm)"
+          "value": "+149 mm mean (+158 mm vs bare · range -62..+376 mm)"
         },
         {
-          "label": "Heave Hs (vs bare)",
-          "value": "75.0 mm (-88.5% vs 652.8 mm bare)"
+          "label": "Pitch Hs (vs bare)",
+          "value": "5.63° (-48% vs 10.86° bare · range -3.0°..+1.7°)"
         },
         {
-          "label": "Pitch / Roll Hs (vs bare)",
-          "value": "Pitch 1.20° (-88.7% vs 10.59°) · Roll 0.76° (-72.7% vs 2.78°)"
+          "label": "Roll Hs (vs bare)",
+          "value": "3.59° (-52% vs 7.50° bare · range -1.7°..+1.1°)"
         },
         {
           "label": "Tank / duration",
-          "value": "24.0 m wide · 76f · 5.25 s (0 limit hits)"
+          "value": "26.0 m wide · 81f · 5.60 s (0 limit hits)"
         }
       ],
       "tableRow": {
         "geometry": "Larry 7.25 m + @grad tandem foils (3.2 m / 2.6 m)",
-        "regime": "U = 6.5 m/s, oblique JONSWAP Hs = 0.26 m",
-        "keyResult": "Heave -89% (75 mm), pitch -89% (1.2°), roll -73%",
-        "grid": "35×30×7 + M7 VLM, 24 m wide (76f)"
+        "regime": "U = 5.5 m/s, oblique JONSWAP Hs = 0.60 m",
+        "keyResult": "Pitch -48% (5.6°), roll -52% (3.6°), +158 mm lift",
+        "grid": "35×30×7 + M7 VLM, 26 m wide (81f)"
       },
-      "optWallS": 1.063,
+      "optWallS": 0.154,
       "optLabel": "@grad opt",
-      "simLabel": "3D storm sim",
+      "simLabel": "3D sea sim",
       "wakeFx": {
-        "speedMps": 6.5,
-        "foamStrength": 0.8,
+        "speedMps": 5.5,
+        "foamStrength": 0.0,
         "hullHalfLen": 3.63,
         "sternX": 2.6,
         "wakeHalfWidth": 1.15,
-        "plumeDepth": 0.42
+        "plumeDepth": 0.0
       },
       "vortexRibbons": {
         "tips": [
@@ -549,8 +549,8 @@
             0.85
           ]
         ],
-        "speedMps": 6.5,
-        "wakeLen": 9.0,
+        "speedMps": 5.5,
+        "wakeLen": 8.5,
         "coreRadius": 0.036,
         "intensity": 1.25,
         "refForceN": 19620.0,
