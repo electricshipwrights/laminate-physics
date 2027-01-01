@@ -615,12 +615,16 @@
       <pre><code># Build lamx and pack_trace from source
 bazel build -c opt //crates/lamx:lamx //crates/lam-devtools:pack_trace
 
-# Re-run all 8 HullWave, hydrofoil &amp; VOF CFD cases and pack docs/results-data/
-python3 scripts/build_docs_results_gallery.py
+# Re-run any case using its native lamx reproCommand in docs/results-data/manifest.json
+# (hullwave steady/seakeeping, seakeeping tank, or prop opt/polar); pack VOF snapshots
+# with pack_trace and compress .waves.bin / brick .bin buffers with `gzip -9 -n`.
+# Sync viewer JS modules if updated:
+for f in shaders.js sdf_brick.js trace_6dof.js raymarch_gl.js; do
+  cp "web/sdf-raymarch/src/$f" "docs/viewer/$f"
+done
 
-# Preview locally
-python3 -m http.server 8787 --directory docs
-# Open http://localhost:8787/results.html</code></pre>
+# Preview locally with any static HTTP server (e.g. http://localhost:8787/results.html)
+python3 -m http.server 8787 --directory docs</code></pre>
     </div>
   </div>
 </section>
