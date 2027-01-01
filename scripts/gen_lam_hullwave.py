@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cli import find_lam_bin
 from sdf_brick_py import build_two_level_brick_py, sample_two_level_brick_py
-from validate_hullwave_m1 import (
+from hullwave_py_helpers import (
     A_RAD,
     CENTER,
     H_DEPTH,

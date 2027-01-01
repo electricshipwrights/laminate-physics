@@ -38,9 +38,9 @@ from gen_lam_hullwave import (
 )
 from lam_cli import find_lam_bin
 from sdf_brick_py import build_two_level_brick_py
-from validate_hullwave_m1 import KernelRunner, pack_brick_meta
-from validate_hullwave_rk4 import GRAV, RHO, build_hstencil, build_wsig, relaxation_coeff
-from validate_hullwave_steady import _column_dtn_fv, _second_diff_modes_fv
+from hullwave_py_helpers import KernelRunner, pack_brick_meta
+from hullwave_py_helpers import GRAV, RHO, build_hstencil, build_wsig, relaxation_coeff
+from hullwave_py_helpers import _column_dtn_fv, _second_diff_modes_fv
 
 
 def bake_submerged_sphere_brick(radius: float = 0.24):

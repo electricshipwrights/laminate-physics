@@ -9,8 +9,8 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from validate_hullwave_m1 import pack_brick_meta, sigma_nodes_stretched
-from validate_hullwave_rk4 import GRAV, RHO
+from hullwave_py_helpers import pack_brick_meta, sigma_nodes_stretched
+from hullwave_py_helpers import GRAV, RHO
 
 
 def make_steady_2dof_args(

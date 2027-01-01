@@ -572,8 +572,8 @@ def run_paired_heavy_seas_ab(work: Path, skip_sim: bool) -> dict:
         return json.loads(rep_path.read_text())
 
     from lam_cli import find_lam_bin
-    from validate_hullwave_m1 import bake_wigley_brick, sigma_nodes_stretched, stretched_nodes
-    from validate_hullwave_rk4 import RHO, relaxation_coeff
+    from hullwave_py_helpers import bake_wigley_brick, sigma_nodes_stretched, stretched_nodes
+    from hullwave_py_helpers import RHO, relaxation_coeff
     from validate_hullwave_surface import MetalSurfaceCoupledSolver, build_metal_surface_lib, make_wigley_tris
     import irregular_sea
     make_hullwave_foil_panels_f32 = _make_hullwave_foil_panels_f32

@@ -50,7 +50,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from lam_cli import find_lam_bin
-from validate_hullwave_m1 import KernelRunner
+from hullwave_py_helpers import KernelRunner
 from hullwave_vlm_py import (
     NP_PANEL,
     NP_RING,
@@ -511,7 +511,7 @@ def cross_check_metal_nonlinear_fs(
         bake_wigley_brick,
         make_wigley_tris,
     )
-    from validate_hullwave_m1 import sigma_nodes_stretched
+    from hullwave_py_helpers import sigma_nodes_stretched
 
     lib = build_metal_surface_lib(lam_bin, work_dir)
     brick_dummy = bake_wigley_brick()

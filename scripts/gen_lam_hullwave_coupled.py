@@ -35,13 +35,13 @@ from gen_lam_hullwave import (
 )
 from gen_lam_hullwave_rk4 import bake_surface_piercing_sphere_brick
 from lam_cli import find_lam_bin
-from validate_hullwave_m1 import (
+from hullwave_py_helpers import (
     KernelRunner,
     build_mg_hierarchy_gpu,
     pack_brick_meta,
     pack_mg_level0_cutcell,
 )
-from validate_hullwave_rk4 import (
+from hullwave_py_helpers import (
     GRAV,
     RHO,
     build_hstencil,

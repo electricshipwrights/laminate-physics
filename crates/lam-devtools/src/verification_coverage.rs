@@ -111,9 +111,10 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "hw1_cutcell_modal_rhs_f32",
         ],
         verification_scripts: &[
-            "scripts/validate_hullwave_m1.py",
-            "scripts/validate_hullwave_rk4.py",
+            "crates/lam-validate/src/hullwave_m1.rs",
+            "crates/lam-validate/src/hullwave_rk4.rs",
             "crates/lam-validate/src/hullwave_coupled.rs",
+            "crates/lam-validate/src/hullwave_steady.rs",
             "scripts/validate_hullwave_surface.py",
             "crates/lam-validate/src/mms_consistency.rs",
         ],

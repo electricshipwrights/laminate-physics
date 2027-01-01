@@ -3024,7 +3024,7 @@
     "status": "ok",
     "wall_s": 30.8
    },
-   "script": "scripts/validate_hullwave_m1.py",
+   "script": "lamx validate run hullwave_m1",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,
@@ -3050,7 +3050,7 @@
     "status": "ok",
     "wall_s": 54.6
    },
-   "script": "scripts/validate_hullwave_rk4.py",
+   "script": "lamx validate run hullwave_rk4",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,
@@ -3102,7 +3102,7 @@
     "status": "ok",
     "wall_s": 0.2
    },
-   "script": "scripts/validate_hullwave_steady.py",
+   "script": "lamx validate run hullwave_steady",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,

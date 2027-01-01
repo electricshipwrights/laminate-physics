@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from gen_lam_hullwave_vlm_grad import pack_multifoil_surfaces
 from lam_sim import _clang_cmd
-from validate_hullwave_m1 import KernelRunner
+from hullwave_py_helpers import KernelRunner
 
 RHO_W = 1000.0
 _TRAPEZOID = getattr(np, "trapezoid", getattr(np, "trapz", None))
