@@ -24,6 +24,29 @@ impl Inflate {
     pub fn adler32(bytes: &[u8]) -> u32 {
         adler32(bytes)
     }
+
+    pub fn crc32(bytes: &[u8]) -> u32 {
+        crc32(bytes)
+    }
+
+    /// Decompresses a raw DEFLATE (RFC 1951) stream with an optional exact expected size.
+    pub fn deflate_raw(
+        data: &[u8],
+        expected_size: Option<usize>,
+        max_output: usize,
+    ) -> Result<Vec<u8>, CadError> {
+        deflate_raw(data, expected_size, max_output)
+    }
+
+    /// Decompresses a single-member gzip (RFC 1952) stream and verifies its CRC-32 and ISIZE.
+    pub fn gzip(data: &[u8]) -> Result<Vec<u8>, CadError> {
+        gzip(data)
+    }
+
+    /// Extracts and CRC-verifies a single named entry from a ZIP archive (Stored or DEFLATE).
+    pub fn zip_extract_member(archive: &[u8], member: &str) -> Result<Vec<u8>, CadError> {
+        zip_extract_member(archive, member)
+    }
 }
 
 const LENGTH_BASE: [usize; 29] = [
@@ -110,6 +133,265 @@ pub fn adler32(bytes: &[u8]) -> u32 {
         b %= 65521;
     }
     (b << 16) | a
+}
+
+/// Standard IEEE 802.3 CRC-32 (used by gzip and ZIP).
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Decompresses a raw DEFLATE (RFC 1951) stream.
+pub fn deflate_raw(
+    data: &[u8],
+    expected_size: Option<usize>,
+    max_output: usize,
+) -> Result<Vec<u8>, CadError> {
+    let cap = max_output.min(Inflate::MAX_OUTPUT);
+    let limit = match expected_size {
+        Some(n) => {
+            if n > cap || n / Inflate::MAX_RATIO > data.len().max(1) {
+                return Err(CadError::Malformed(format!(
+                    "compressed buffer declares {n} bytes, exceeding safe limit for {} input bytes",
+                    data.len()
+                )));
+            }
+            n
+        }
+        None => data
+            .len()
+            .saturating_mul(Inflate::MAX_RATIO)
+            .min(cap),
+    };
+    let mut decoder = Decoder::new(data, limit);
+    decoder.run()?;
+    if let Some(n) = expected_size
+        && decoder.out.len() != n
+    {
+        return Err(CadError::Malformed(format!(
+            "compressed buffer inflates to {} bytes, expected {n}",
+            decoder.out.len()
+        )));
+    }
+    Ok(decoder.out)
+}
+
+/// Decompresses a gzip (RFC 1952) byte buffer and validates its CRC-32 and ISIZE trailer.
+pub fn gzip(data: &[u8]) -> Result<Vec<u8>, CadError> {
+    if data.len() < 18 {
+        return Err(CadError::Malformed("gzip buffer is too short".to_string()));
+    }
+    if data[0] != 0x1F || data[1] != 0x8B || data[2] != 8 {
+        return Err(CadError::Malformed(
+            "buffer is not a DEFLATE gzip stream".to_string(),
+        ));
+    }
+    let flg = data[3];
+    if (flg & 0xE0) != 0 {
+        return Err(CadError::Malformed(
+            "gzip header has reserved flag bits set".to_string(),
+        ));
+    }
+    let mut pos = 10usize;
+    let trailer = data.len() - 8;
+    if (flg & 0x04) != 0 {
+        // FEXTRA
+        if pos + 2 > trailer {
+            return Err(CadError::Malformed("truncated gzip FEXTRA".to_string()));
+        }
+        let xlen = usize::from(u16::from_le_bytes([data[pos], data[pos + 1]]));
+        pos += 2;
+        if pos + xlen > trailer {
+            return Err(CadError::Malformed("truncated gzip FEXTRA payload".to_string()));
+        }
+        pos += xlen;
+    }
+    if (flg & 0x08) != 0 {
+        // FNAME (zero-terminated)
+        let end = data[pos..trailer]
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| CadError::Malformed("unterminated gzip FNAME".to_string()))?;
+        pos += end + 1;
+    }
+    if (flg & 0x10) != 0 {
+        // FCOMMENT (zero-terminated)
+        let end = data[pos..trailer]
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| CadError::Malformed("unterminated gzip FCOMMENT".to_string()))?;
+        pos += end + 1;
+    }
+    if (flg & 0x02) != 0 {
+        // FHCRC
+        if pos + 2 > trailer {
+            return Err(CadError::Malformed("truncated gzip FHCRC".to_string()));
+        }
+        pos += 2;
+    }
+    if pos >= trailer {
+        return Err(CadError::Malformed("empty gzip DEFLATE payload".to_string()));
+    }
+    let out = deflate_raw(&data[pos..trailer], None, Inflate::MAX_OUTPUT)?;
+    let expected_crc = u32::from_le_bytes([
+        data[trailer],
+        data[trailer + 1],
+        data[trailer + 2],
+        data[trailer + 3],
+    ]);
+    let expected_isize = u32::from_le_bytes([
+        data[trailer + 4],
+        data[trailer + 5],
+        data[trailer + 6],
+        data[trailer + 7],
+    ]);
+    if crc32(&out) != expected_crc {
+        return Err(CadError::Malformed("gzip CRC-32 mismatch".to_string()));
+    }
+    if (out.len() as u32) != expected_isize {
+        return Err(CadError::Malformed(format!(
+            "gzip ISIZE mismatch: got {} (mod 2^32 {}), expected {expected_isize}",
+            out.len(),
+            out.len() as u32
+        )));
+    }
+    Ok(out)
+}
+
+fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, CadError> {
+    let s = buf
+        .get(off..off + 2)
+        .ok_or_else(|| CadError::Malformed("unexpected EOF reading u16".to_string()))?;
+    Ok(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, CadError> {
+    let s = buf
+        .get(off..off + 4)
+        .ok_or_else(|| CadError::Malformed("unexpected EOF reading u32".to_string()))?;
+    Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Extracts a named entry from a ZIP archive (supports Stored method 0 and DEFLATE method 8).
+pub fn zip_extract_member(archive: &[u8], member: &str) -> Result<Vec<u8>, CadError> {
+    if archive.len() < 22 {
+        return Err(CadError::Malformed("ZIP archive is too short".to_string()));
+    }
+    let min_eocd = archive.len().saturating_sub(22 + 65_535);
+    let mut eocd_pos = None;
+    for pos in (min_eocd..=archive.len() - 22).rev() {
+        if archive[pos..pos + 4] == [0x50, 0x4B, 0x05, 0x06] {
+            let comment_len = usize::from(read_u16_le(archive, pos + 20)?);
+            if pos + 22 + comment_len == archive.len() {
+                eocd_pos = Some(pos);
+                break;
+            }
+        }
+    }
+    let eocd = eocd_pos.ok_or_else(|| {
+        CadError::Malformed("ZIP End-of-Central-Directory signature not found".to_string())
+    })?;
+    let total_entries = usize::from(read_u16_le(archive, eocd + 10)?);
+    let cd_size = read_u32_le(archive, eocd + 12)? as usize;
+    let cd_offset = read_u32_le(archive, eocd + 16)? as usize;
+    let cd_end = cd_offset
+        .checked_add(cd_size)
+        .ok_or_else(|| CadError::Malformed("ZIP central directory overflow".to_string()))?;
+    if cd_end > archive.len() {
+        return Err(CadError::Malformed(
+            "ZIP central directory extends past EOF".to_string(),
+        ));
+    }
+
+    let mut pos = cd_offset;
+    for _ in 0..total_entries {
+        if pos + 46 > cd_end || archive[pos..pos + 4] != [0x50, 0x4B, 0x01, 0x02] {
+            return Err(CadError::Malformed(
+                "invalid ZIP central directory entry".to_string(),
+            ));
+        }
+        let method = read_u16_le(archive, pos + 10)?;
+        let expected_crc = read_u32_le(archive, pos + 16)?;
+        let comp_size = read_u32_le(archive, pos + 20)? as usize;
+        let uncomp_size = read_u32_le(archive, pos + 24)? as usize;
+        let name_len = usize::from(read_u16_le(archive, pos + 28)?);
+        let extra_len = usize::from(read_u16_le(archive, pos + 30)?);
+        let comment_len = usize::from(read_u16_le(archive, pos + 32)?);
+        let local_off = read_u32_le(archive, pos + 42)? as usize;
+        let name_end = pos + 46 + name_len;
+        if name_end > cd_end {
+            return Err(CadError::Malformed("truncated ZIP entry name".to_string()));
+        }
+        let entry_name = std::str::from_utf8(&archive[pos + 46..name_end])
+            .map_err(|_| CadError::Malformed("non-UTF-8 ZIP entry name".to_string()))?;
+        let next_pos = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or_else(|| CadError::Malformed("ZIP entry offset overflow".to_string()))?;
+        if next_pos > cd_end {
+            return Err(CadError::Malformed("truncated ZIP central directory".to_string()));
+        }
+
+        if entry_name == member {
+            if local_off + 30 > archive.len()
+                || archive[local_off..local_off + 4] != [0x50, 0x4B, 0x03, 0x04]
+            {
+                return Err(CadError::Malformed(format!(
+                    "invalid ZIP local file header for `{member}`"
+                )));
+            }
+            let l_name_len = usize::from(read_u16_le(archive, local_off + 26)?);
+            let l_extra_len = usize::from(read_u16_le(archive, local_off + 28)?);
+            let data_start = local_off
+                .checked_add(30)
+                .and_then(|v| v.checked_add(l_name_len))
+                .and_then(|v| v.checked_add(l_extra_len))
+                .ok_or_else(|| CadError::Malformed("ZIP local data offset overflow".to_string()))?;
+            let data_end = data_start
+                .checked_add(comp_size)
+                .ok_or_else(|| CadError::Malformed("ZIP data length overflow".to_string()))?;
+            if data_end > archive.len() {
+                return Err(CadError::Malformed(format!(
+                    "ZIP entry `{member}` data extends past EOF"
+                )));
+            }
+            let comp = &archive[data_start..data_end];
+            let out = match method {
+                0 => {
+                    if comp_size != uncomp_size {
+                        return Err(CadError::Malformed(format!(
+                            "stored ZIP entry `{member}` size mismatch ({comp_size} vs {uncomp_size})"
+                        )));
+                    }
+                    comp.to_vec()
+                }
+                8 => deflate_raw(comp, Some(uncomp_size), Inflate::MAX_OUTPUT)?,
+                other => {
+                    return Err(CadError::Malformed(format!(
+                        "unsupported ZIP compression method {other} for `{member}`"
+                    )));
+                }
+            };
+            if crc32(&out) != expected_crc {
+                return Err(CadError::Malformed(format!(
+                    "ZIP CRC-32 mismatch for `{member}`"
+                )));
+            }
+            return Ok(out);
+        }
+        pos = next_pos;
+    }
+
+    Err(CadError::Malformed(format!(
+        "member `{member}` not found in ZIP archive"
+    )))
 }
 
 /// Canonical Huffman code as a direct lookup table indexed by the next `max_bits` input bits
@@ -397,6 +679,109 @@ impl<'a> Decoder<'a> {
                 self.out.push(byte);
                 from += 1;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored_deflate(payload: &[u8]) -> Vec<u8> {
+        let len = payload.len() as u16;
+        let nlen = !len;
+        let mut out = vec![0x01]; // final stored block
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&nlen.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn make_gzip(payload: &[u8], fname: Option<&str>) -> Vec<u8> {
+        let mut gz = vec![0x1F, 0x8B, 8, if fname.is_some() { 0x08 } else { 0x00 }];
+        gz.extend_from_slice(&[0, 0, 0, 0, 0, 255]);
+        if let Some(name) = fname {
+            gz.extend_from_slice(name.as_bytes());
+            gz.push(0);
+        }
+        gz.extend_from_slice(&stored_deflate(payload));
+        gz.extend_from_slice(&crc32(payload).to_le_bytes());
+        gz.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        gz
+    }
+
+    fn make_zip(name: &str, payload: &[u8], method: u16) -> Vec<u8> {
+        let comp = match method {
+            0 => payload.to_vec(),
+            8 => stored_deflate(payload),
+            _ => unreachable!(),
+        };
+        let crc = crc32(payload);
+        let name_b = name.as_bytes();
+        let mut z = Vec::new();
+        // Local file header
+        z.extend_from_slice(&[0x50, 0x4B, 0x03, 0x04]);
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&method.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&crc.to_le_bytes());
+        z.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(name_b);
+        z.extend_from_slice(&comp);
+        // Central directory header
+        let cd_off = z.len() as u32;
+        z.extend_from_slice(&[0x50, 0x4B, 0x01, 0x02]);
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&method.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&crc.to_le_bytes());
+        z.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(name_b);
+        let cd_size = (z.len() as u32) - cd_off;
+        // EOCD
+        z.extend_from_slice(&[0x50, 0x4B, 0x05, 0x06]);
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&1u16.to_le_bytes());
+        z.extend_from_slice(&1u16.to_le_bytes());
+        z.extend_from_slice(&cd_size.to_le_bytes());
+        z.extend_from_slice(&cd_off.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z
+    }
+
+    #[test]
+    fn crc32_gzip_and_zip_round_trip() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+
+        let payload = b"laminate-physics pure rust inflate check";
+        let gz = make_gzip(payload, Some("hull.stl"));
+        assert_eq!(Inflate::gzip(&gz).unwrap(), payload);
+
+        // Corrupt CRC must fail
+        let mut bad_gz = gz.clone();
+        let n = bad_gz.len();
+        bad_gz[n - 8] ^= 0xFF;
+        assert!(Inflate::gzip(&bad_gz).is_err());
+
+        for method in [0u16, 8u16] {
+            let z = make_zip("dir/hull.igs", payload, method);
+            assert_eq!(Inflate::zip_extract_member(&z, "dir/hull.igs").unwrap(), payload);
+            assert!(Inflate::zip_extract_member(&z, "missing.igs").is_err());
         }
     }
 }

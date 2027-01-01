@@ -57,7 +57,7 @@ pub fn default_hull_spacing(name: &str) -> Option<f64> {
 
 /// Exact point-to-triangle squared Euclidean distance (Ericson, *Real-Time Collision Detection*, §5.1.5).
 #[inline]
-fn point_tri_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+pub(crate) fn point_tri_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
     let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
@@ -468,6 +468,30 @@ fn pad_3d_quadratic_linear(vals: &[f64], dims: [usize; 3], sym_axis: i32) -> Vec
     out
 }
 
+/// Common interface for symmetric (`y >= 0` starboard-folded) exact hull SDF solids
+/// baked into format-v2 two-level `SDFBrick` files and verified by [`check_brick_hull`].
+pub trait SdfHullSolid: Sync {
+    fn bbox(&self) -> ([f64; 3], [f64; 3]);
+    fn triangles(&self) -> &[([f64; 3], [f64; 3], [f64; 3])];
+    fn signed_distance(&self, p: [f64; 3]) -> f64;
+    fn volume_below(&self, z_cut: f64) -> f64;
+}
+
+impl SdfHullSolid for OffsetHull {
+    fn bbox(&self) -> ([f64; 3], [f64; 3]) {
+        OffsetHull::bbox(self)
+    }
+    fn triangles(&self) -> &[([f64; 3], [f64; 3], [f64; 3])] {
+        &self.tris
+    }
+    fn signed_distance(&self, p: [f64; 3]) -> f64 {
+        OffsetHull::signed_distance(self, p)
+    }
+    fn volume_below(&self, z_cut: f64) -> f64 {
+        OffsetHull::volume_below(self, z_cut)
+    }
+}
+
 /// Baked format-v2 two-level `SDFBrickArtifact` together with `eps_sdf` and elapsed bake time.
 pub struct BakedOffsetBrick {
     pub brick: SdfBrickArtifact,
@@ -475,11 +499,21 @@ pub struct BakedOffsetBrick {
     pub bake_ms: f64,
 }
 
-/// Bakes a symmetric (`sym_axis = 1, sym_value = 0`) format-v2 two-level brick matching
-/// `scripts/hull_sdf_baker.py:bake_two_level_brick` (`eps = 0.85*2h`, `band = eps + 1.5h`,
-/// `pad = max(3h, 2.5*eps)`, coarse spacing `coarse_factor * h` padded by `2 * H`).
+/// Bakes a symmetric (`sym_axis = 1, sym_value = 0`) format-v2 two-level brick for an [`OffsetHull`].
 pub fn bake_offset_hull_two_level(
     hull: &OffsetHull,
+    h: f64,
+    coarse_factor: usize,
+    block_size: usize,
+) -> Result<BakedOffsetBrick, String> {
+    bake_hull_two_level(hull, h, coarse_factor, block_size)
+}
+
+/// Bakes a symmetric (`sym_axis = 1, sym_value = 0`) format-v2 two-level brick for any
+/// [`SdfHullSolid`] (`eps = 0.85*2h`, `band = eps + 1.5h`, `pad = max(3h, 2.5*eps)`,
+/// coarse spacing `coarse_factor * h` padded by `2 * H`).
+pub fn bake_hull_two_level<H: SdfHullSolid>(
+    hull: &H,
     h: f64,
     coarse_factor: usize,
     block_size: usize,
@@ -518,19 +552,32 @@ pub fn bake_offset_hull_two_level(
     let cny = (((c_hi[1] - c_lo[1]) / h_c).ceil() as usize + 1).max(3);
     let cnz = (((c_hi[2] - c_lo[2]) / h_c).ceil() as usize + 1).max(3);
 
-    // 1. Coarse level
+    // 1. Coarse level (parallel across x-slices)
+    let n_threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(16);
     let mut c_vals = vec![0.0; cnx * cny * cnz];
-    for ix in 0..cnx {
-        let x = c_lo[0] + (ix as f64) * h_c;
-        for iy in 0..cny {
-            let y = c_lo[1] + (iy as f64) * h_c;
-            let row = (ix * cny + iy) * cnz;
-            for iz in 0..cnz {
-                let z = c_lo[2] + (iz as f64) * h_c;
-                c_vals[row + iz] = hull.signed_distance([x, y, z]);
-            }
+    let c_slab = cny * cnz;
+    let c_chunk_x = cnx.div_ceil(n_threads).max(1);
+    std::thread::scope(|s| {
+        for (ti, slab) in c_vals.chunks_mut(c_chunk_x * c_slab).enumerate() {
+            let ix_start = ti * c_chunk_x;
+            s.spawn(move || {
+                for (local_ix, x_plane) in slab.chunks_mut(c_slab).enumerate() {
+                    let x = c_lo[0] + ((ix_start + local_ix) as f64) * h_c;
+                    for iy in 0..cny {
+                        let y = c_lo[1] + (iy as f64) * h_c;
+                        let row = iy * cnz;
+                        for iz in 0..cnz {
+                            let z = c_lo[2] + (iz as f64) * h_c;
+                            x_plane[row + iz] = hull.signed_distance([x, y, z]);
+                        }
+                    }
+                }
+            });
         }
-    }
+    });
     let coarse_f32: Vec<f32> = pad_3d_quadratic_linear(&c_vals, [cnx, cny, cnz], 1)
         .into_iter()
         .map(|v| v as f32)
@@ -566,7 +613,7 @@ pub fn bake_offset_hull_two_level(
         }
     }
 
-    // 3. Evaluate only fine nodes needed by active blocks (including 1-ring ghosts)
+    // 3. Evaluate only fine nodes needed by active blocks (including 1-ring ghosts), parallel across x-slices
     let mut need = vec![false; nx * ny * nz];
     for &(bx, by, bz) in &active_blocks {
         let ix0 = (bx * b).saturating_sub(1);
@@ -585,19 +632,31 @@ pub fn bake_offset_hull_two_level(
         }
     }
     let mut f_vals = vec![f64::NAN; nx * ny * nz];
-    for ix in 0..nx {
-        let x = origin[0] + (ix as f64) * h;
-        for iy in 0..ny {
-            let y = origin[1] + (iy as f64) * h;
-            let row = (ix * ny + iy) * nz;
-            for iz in 0..nz {
-                if need[row + iz] {
-                    let z = origin[2] + (iz as f64) * h;
-                    f_vals[row + iz] = hull.signed_distance([x, y, z]);
+    let f_slab = ny * nz;
+    let f_chunk_x = nx.div_ceil(n_threads).max(1);
+    let need_ref = &need;
+    std::thread::scope(|s| {
+        for (ti, slab) in f_vals.chunks_mut(f_chunk_x * f_slab).enumerate() {
+            let ix_start = ti * f_chunk_x;
+            s.spawn(move || {
+                for (local_ix, x_plane) in slab.chunks_mut(f_slab).enumerate() {
+                    let ix = ix_start + local_ix;
+                    let x = origin[0] + (ix as f64) * h;
+                    let need_plane = &need_ref[ix * f_slab..(ix + 1) * f_slab];
+                    for iy in 0..ny {
+                        let y = origin[1] + (iy as f64) * h;
+                        let row = iy * nz;
+                        for iz in 0..nz {
+                            if need_plane[row + iz] {
+                                let z = origin[2] + (iz as f64) * h;
+                                x_plane[row + iz] = hull.signed_distance([x, y, z]);
+                            }
+                        }
+                    }
                 }
-            }
+            });
         }
-    }
+    });
     let f_padded = pad_3d_quadratic_linear(&f_vals, [nx, ny, nz], 1);
     let e = b + 2;
     let py = ny + 2;
@@ -781,7 +840,7 @@ fn fine_slot_for_point(brick: &SdfBrickArtifact, p: [f64; 3]) -> i32 {
     brick.slots[((ix / b) * bdy + (iy / b)) * bdz + (iz / b)]
 }
 
-fn percentile_sorted(sorted: &[f64], p_pct: f64) -> f64 {
+pub(crate) fn percentile_sorted(sorted: &[f64], p_pct: f64) -> f64 {
     if sorted.is_empty() {
         return f64::INFINITY;
     }
@@ -795,6 +854,18 @@ fn percentile_sorted(sorted: &[f64], p_pct: f64) -> f64 {
 /// Verifies a baked format-v2 two-level brick on disk against its exact [`OffsetHull`] oracle.
 pub fn check_brick(
     hull: &OffsetHull,
+    volume_ref_m3: Option<f64>,
+    base_path: &Path,
+    n_pts: usize,
+    seed: u64,
+    gates: BrickCheckGates,
+) -> Result<BrickCheckReport, String> {
+    check_brick_hull(hull, volume_ref_m3, base_path, n_pts, seed, gates)
+}
+
+/// Verifies a baked format-v2 two-level brick on disk against any [`SdfHullSolid`] oracle.
+pub fn check_brick_hull<H: SdfHullSolid>(
+    hull: &H,
     volume_ref_m3: Option<f64>,
     base_path: &Path,
     n_pts: usize,
@@ -819,9 +890,13 @@ pub fn check_brick(
     ];
 
     // Cumulative triangle area CDF for area-weighted near-surface sampling
-    let mut cdf = Vec::with_capacity(hull.tris.len());
+    let tris = hull.triangles();
+    if tris.is_empty() {
+        return Err("hull has zero triangles".to_string());
+    }
+    let mut cdf = Vec::with_capacity(tris.len());
     let mut area_sum = 0.0;
-    for &(a, b, c) in &hull.tris {
+    for &(a, b, c) in tris {
         let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
         let cr = [
@@ -838,8 +913,8 @@ pub fn check_brick(
     let spread = 2.0 * band;
     for _ in 0..n_pts {
         let target = rng.uniform01() * area_sum;
-        let ti = cdf.partition_point(|&v| v < target).min(hull.tris.len() - 1);
-        let (a, b, c) = hull.tris[ti];
+        let ti = cdf.partition_point(|&v| v < target).min(tris.len() - 1);
+        let (a, b, c) = tris[ti];
         let s = rng.uniform01().sqrt();
         let r2 = rng.uniform01();
         let w0 = 1.0 - s;
@@ -865,6 +940,66 @@ pub fn check_brick(
         ]);
     }
 
+    let n_threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(16);
+    let pt_chunk = pts.len().div_ceil(n_threads).max(1);
+    let br_ref = &br;
+    let partials = std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        for chunk in pts.chunks(pt_chunk) {
+            handles.push(s.spawn(move || {
+                let mut in_band_pts = 0usize;
+                let mut miss = 0usize;
+                let mut sign_wrong = 0usize;
+                let mut non_fin = 0usize;
+                let mut errs = Vec::new();
+                let mut out_max = 0.0_f64;
+                let mut in_max = 0.0_f64;
+                for &p in chunk {
+                    let phi_x = hull.signed_distance(p);
+                    let phi_b = br_ref.sample_phi(p);
+                    if !phi_x.is_finite() || !phi_b.is_finite() {
+                        non_fin += 1;
+                    }
+                    let a = phi_x.abs();
+                    let err = if phi_x.is_finite() && phi_b.is_finite() {
+                        (phi_b - phi_x).abs()
+                    } else {
+                        f64::INFINITY
+                    };
+                    if a < band {
+                        in_band_pts += 1;
+                        if fine_slot_for_point(br_ref, p) < 0 {
+                            miss += 1;
+                        }
+                        errs.push(err);
+                    }
+                    if a > h && (!phi_b.is_finite() || (phi_b > 0.0) != (phi_x > 0.0) || (phi_b == 0.0)) {
+                        sign_wrong += 1;
+                    }
+                    if phi_x > band {
+                        let rel = err / phi_x;
+                        if !rel.is_finite() || rel > out_max {
+                            out_max = rel;
+                        }
+                    } else if phi_x < -band {
+                        let rel = err / (-phi_x);
+                        if !rel.is_finite() || rel > in_max {
+                            in_max = rel;
+                        }
+                    }
+                }
+                (in_band_pts, miss, sign_wrong, non_fin, errs, out_max, in_max)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("check_brick worker panicked"))
+            .collect::<Vec<_>>()
+    });
+
     let mut in_band_points = 0usize;
     let mut in_band_not_in_stored_block = 0usize;
     let mut sign_wrong_beyond_h = 0usize;
@@ -872,39 +1007,17 @@ pub fn check_brick(
     let mut err_band = Vec::new();
     let mut out_rel_max = 0.0_f64;
     let mut in_rel_max = 0.0_f64;
-
-    for &p in &pts {
-        let phi_x = hull.signed_distance(p);
-        let phi_b = br.sample_phi(p);
-        if !phi_x.is_finite() || !phi_b.is_finite() {
-            non_finite_samples += 1;
+    for (ib, miss, sw, nf, mut errs, om, im) in partials {
+        in_band_points += ib;
+        in_band_not_in_stored_block += miss;
+        sign_wrong_beyond_h += sw;
+        non_finite_samples += nf;
+        err_band.append(&mut errs);
+        if !om.is_finite() || om > out_rel_max {
+            out_rel_max = om;
         }
-        let a = phi_x.abs();
-        let err = if phi_x.is_finite() && phi_b.is_finite() {
-            (phi_b - phi_x).abs()
-        } else {
-            f64::INFINITY
-        };
-        if a < band {
-            in_band_points += 1;
-            if fine_slot_for_point(&br, p) < 0 {
-                in_band_not_in_stored_block += 1;
-            }
-            err_band.push(err);
-        }
-        if a > h && (!phi_b.is_finite() || (phi_b > 0.0) != (phi_x > 0.0) || (phi_b == 0.0)) {
-            sign_wrong_beyond_h += 1;
-        }
-        if phi_x > band {
-            let rel = err / phi_x;
-            if !rel.is_finite() || rel > out_rel_max {
-                out_rel_max = rel;
-            }
-        } else if phi_x < -band {
-            let rel = err / (-phi_x);
-            if !rel.is_finite() || rel > in_rel_max {
-                in_rel_max = rel;
-            }
+        if !im.is_finite() || im > in_rel_max {
+            in_rel_max = im;
         }
     }
 

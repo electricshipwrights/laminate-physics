@@ -1132,6 +1132,69 @@ impl MeshArtifact {
         w.flush().map_err(|e| e.to_string())
     }
 
+    /// Parses binary or ASCII STL bytes directly into `f64` triangles `[x0,y0,z0, x1,y1,z1, x2,y2,z2]`.
+    pub fn read_stl_bytes_f64(data: &[u8], label: &str) -> Result<Vec<[f64; 9]>, String> {
+        if data.len() >= 84 {
+            let tri_cnt = u32::from_le_bytes(data[80..84].try_into().unwrap()) as usize;
+            if 84usize.saturating_add(tri_cnt.saturating_mul(50)) == data.len() {
+                let mut tris = Vec::with_capacity(tri_cnt);
+                for i in 0..tri_cnt {
+                    let base = 84 + i * 50 + 12; // skip 12B facet normal
+                    let mut tri = [0.0f64; 9];
+                    for (k, slot) in tri.iter_mut().enumerate() {
+                        let off = base + k * 4;
+                        let v = f32::from_le_bytes(data[off..off + 4].try_into().unwrap()) as f64;
+                        if !v.is_finite() {
+                            return Err(format!("{label}: non-finite float in binary STL triangle {i}"));
+                        }
+                        *slot = v;
+                    }
+                    tris.push(tri);
+                }
+                return Ok(tris);
+            }
+        }
+
+        // Fallback: ASCII STL parser
+        let text = std::str::from_utf8(data)
+            .map_err(|_| format!("{label}: unrecognized binary/ASCII STL"))?;
+        let mut verts: Vec<f64> = Vec::new();
+        for (line_no, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("vertex")
+                && rest.starts_with(char::is_whitespace)
+            {
+                let toks: Vec<&str> = rest.split_whitespace().collect();
+                if toks.len() != 3 {
+                    return Err(format!(
+                        "{label}:{}: expected 3 floats after `vertex`, got {}",
+                        line_no + 1,
+                        toks.len()
+                    ));
+                }
+                for tok in toks {
+                    let v: f64 = tok.parse().map_err(|e| {
+                        format!("{label}:{}: invalid vertex float `{tok}`: {e}", line_no + 1)
+                    })?;
+                    if !v.is_finite() {
+                        return Err(format!(
+                            "{label}:{}: non-finite vertex coordinate `{tok}`",
+                            line_no + 1
+                        ));
+                    }
+                    verts.push(v);
+                }
+            }
+        }
+        if verts.is_empty() || verts.len() % 9 != 0 {
+            return Err(format!("{label}: no valid triangles found in STL"));
+        }
+        Ok(verts
+            .chunks_exact(9)
+            .map(|c| c.try_into().unwrap())
+            .collect())
+    }
+
     pub fn read_stl(path: &Path) -> Result<Self, String> {
         let mut data = Vec::new();
         File::open(path)

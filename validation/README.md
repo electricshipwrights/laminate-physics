@@ -27,7 +27,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To guarantee 
 
 **Explicitly excluded from this repository:**
 - Unlicensed / all-rights-reserved third-party repositories (e.g. `S60_reference.igs` without a license), paywalled/on-request journal/tank datasets (see `CATALOG.md` §4 & `sources/LICENSE_AUDIT.md` §4), copyrighted paper/thesis PDFs, oversized raw files (> 50 MB) or CFD field dumps, and private craft design geometries.
-- Baked binary SDF bricks (`validation/bricks/`, gitignored) — reproducible offline directly from `validation/literature/` and `validation/sources/` via [`crates/lam-sdf/src/bin/bake_reference_bricks.rs`](../crates/lam-sdf/src/bin/bake_reference_bricks.rs) (`bazel run -c opt //crates/lam-sdf:bake_reference_bricks`) and [`scripts/bake_cad_bricks.py`](../scripts/bake_cad_bricks.py) (see [`bricks/README.md`](bricks/README.md)).
+- Baked binary SDF bricks (`validation/bricks/`, gitignored) — reproducible offline directly from `validation/literature/` and `validation/sources/` via [`crates/lam-sdf/src/bin/bake_reference_bricks.rs`](../crates/lam-sdf/src/bin/bake_reference_bricks.rs) (`bazel run -c opt //crates/lam-sdf:bake_reference_bricks`) and [`crates/lam-sdf/src/bin/bake_cad_bricks.rs`](../crates/lam-sdf/src/bin/bake_cad_bricks.rs) (`bazel run -c opt //crates/lam-sdf:bake_cad_bricks`) (see [`bricks/README.md`](bricks/README.md)).
 
 ---
 

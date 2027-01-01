@@ -152,7 +152,7 @@ fn load_scaled_cad_hull(
         .join(format!("validation/bricks/{brick_name}.json"));
     if !base.is_file() {
         return Err(format!(
-            "missing required baked SDF brick `{}` (run scripts/bake_cad_bricks.py to populate validation/bricks/)",
+            "missing required baked SDF brick `{}` (run `bazel run -c opt //crates/lam-sdf:bake_cad_bricks` to populate validation/bricks/)",
             base.display()
         ));
     }

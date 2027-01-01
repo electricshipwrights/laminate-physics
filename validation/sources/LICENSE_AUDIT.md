@@ -1,7 +1,7 @@
 # Validation Sources — Comprehensive License & Provenance Audit
 
 **Audit date:** 2026-12-25 (verified live against upstream Zenodo, 4TU.ResearchData, GitHub, UCI, OpenFOAM, Tokyo 2015 NMRI, SIMMAN 2008, SVA Potsdam, DTIC/Archive.org, HAL, MDPI, Strathprints, Glasgow Enlighten, and Wayback Machine endpoints)  
-**Scope:** Every dataset referenced across all **36 JSON files** in [`validation/literature/`](../literature/), [`validation/literature/CATALOG.md`](../literature/CATALOG.md), [`validation/remote_sources.json`](../remote_sources.json), [`validation/README.md`](../README.md), and [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py) (**38 datasets total**, including KVLCC2, DTC, PPTC VP1304, DTNSRDC CPP Suite, Wageningen B-Series, DSYHS RAW, Hulme 1982, ACE Sea State, Modern S-175, and the AMC NACA 0009 hydrofoil).
+**Scope:** Every dataset referenced across all **36 JSON files** in [`validation/literature/`](../literature/), [`validation/literature/CATALOG.md`](../literature/CATALOG.md), [`validation/remote_sources.json`](../remote_sources.json), [`validation/README.md`](../README.md), and [`crates/lam-sdf/src/cad_bricks.rs`](../../crates/lam-sdf/src/cad_bricks.rs) (**38 datasets total**, including KVLCC2, DTC, PPTC VP1304, DTNSRDC CPP Suite, Wageningen B-Series, DSYHS RAW, Hulme 1982, ACE Sea State, Modern S-175, and the AMC NACA 0009 hydrofoil).
 
 ---
 
@@ -21,7 +21,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 | Raw source files archived | **61** (plus this manifest) |
 | Total archived payload size | **55,490,846 bytes (55.49 MB)** |
 | Largest single file | `dsyhs/dsyhs_geometries_igs.zip` (**16.19 MB**) |
-| Integrity checks | **61 / 61** valid ZIP/GZIP/XLS/XLSX/MAT/STL/CSV/TEXT; **100%** match pinned SHA-256 hashes in `validation/literature/*.json`, `validation/remote_sources.json` & `scripts/bake_cad_bricks.py` |
+| Integrity checks | **61 / 61** valid ZIP/GZIP/XLS/XLSX/MAT/STL/CSV/TEXT; **100%** match pinned SHA-256 hashes in `validation/literature/*.json`, `validation/remote_sources.json` & `crates/lam-sdf/src/cad_bricks.rs` |
 
 > [!NOTE]
 > **License notice for downstream users:** While most archived files are `CC0-1.0`, `US Gov Public Domain`, `MIT`, or `CC-BY-4.0`, this directory also includes:
@@ -104,7 +104,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 ### A. Benchmark Ship Hulls (ITTC / Tokyo 2015 / Gothenburg 2010 / SIMMAN 2008)
 
-#### 1. KCS — KRISO Container Ship (`t2015_kcs_seakeeping.json`, `literature_validation.json`, `bake_cad_bricks.py`)
+#### 1. KCS — KRISO Container Ship (`t2015_kcs_seakeeping.json`, `literature_validation.json`, `bake_cad_bricks`)
 - **Upstream URLs:**
   - CAD: `https://t2015.nmri.go.jp/file/Geometry_IGES_files/kcs/KCS_hull_SVA.zip`
   - EFD Case 2.7: `https://t2015.nmri.go.jp/Instructions_KCS/Case_2.7/U_prop_EFD.dat`, `uvw_prop_EFD.dat`
@@ -113,7 +113,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 - **Verified License / Terms:** Publicly distributed Tokyo 2015 CFD Workshop benchmark (NMRI / KRISO / SVA / FORCE / Osaka Univ.). No proprietary redistribution ban or license restriction stated on `t2015.nmri.go.jp/kcs.html` or `kcs_gc.html`.
 - **Archived in `validation/sources/kcs/`:** `KCS_hull_SVA.zip`, `Case2.10-2.zip`, `Case2.11-2_20151112.zip`, `U_prop_EFD.dat`, `uvw_prop_EFD.dat` (626.6 KB total).
 
-#### 2. JBC — Japan Bulk Carrier (`t2015_jbc_wave_wake.json`, `literature_validation.json`, `bake_cad_bricks.py`)
+#### 2. JBC — Japan Bulk Carrier (`t2015_jbc_wave_wake.json`, `literature_validation.json`, `bake_cad_bricks`)
 - **Upstream URLs:**
   - CAD: `https://t2015.nmri.go.jp/file/Geometry_IGES_files/jbc/JBC_IGES.zip` (contains bare hull, stern duct, boss, boss cap, spacer, propeller IGES, and CAD note PDF)
   - EFD Case 1.3a wave profile: `https://t2015.nmri.go.jp/Instructions_JBC/instruction_JBC_files/Case_1.3a-5.zip`
@@ -121,7 +121,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 - **Verified License / Terms:** Publicly distributed Tokyo 2015 CFD Workshop benchmark (NMRI / YNU / SRC). No proprietary redistribution restriction stated on `t2015.nmri.go.jp/jbc.html` or `jbc_gc.html`.
 - **Archived in `validation/sources/jbc/`:** `JBC_IGES.zip`, `Case_1.3a-5.zip`, `Open_Water_Tests_for_JBC_NMRI.txt` (2.56 MB total).
 
-#### 3. ONR Tumblehome (ONRT Model 5613) (`t2015_onrt_5613.json`, `bake_cad_bricks.py`)
+#### 3. ONR Tumblehome (ONRT Model 5613) (`t2015_onrt_5613.json`, `bake_cad_bricks`)
 - **Upstream URLs:**
   - CAD: `https://t2015.nmri.go.jp/file/Geometry_IGES_files/onrt/onrt_wo_gap.zip`
   - EFD Cases 3.12 & 3.13: `https://t2015.nmri.go.jp/Instructions_ONRT/Case_3.12/Case3.12-000.zip` and `Case_3.13/{045,090,135,180}/Case3.13-{045,090,135,180}.zip`
@@ -129,7 +129,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 - **Verified License / Terms:** Explicitly stated on `https://t2015.nmri.go.jp/onrt.html` as *"a preliminary design of a modern surface combatant, which is publically accessible for fundamental research."* (ONR / IIHR / NMRI open research benchmark).
 - **Archived in `validation/sources/onrt_5613/`:** `onrt_wo_gap.zip` + all 5 heading EFD archives `Case3.12-000.zip`, `Case3.13-045.zip`, `Case3.13-090.zip`, `Case3.13-135.zip`, `Case3.13-180.zip` (3.11 MB total).
 
-#### 4. DTMB 5415 / 5512 Surface Combatant (`dtmb5415_roll_decay_pmm.json`, `literature_validation.json`, `bake_cad_bricks.py`)
+#### 4. DTMB 5415 / 5512 Surface Combatant (`dtmb5415_roll_decay_pmm.json`, `literature_validation.json`, `bake_cad_bricks`)
 - **Upstream URLs:**
   - Hull CAD: `http://www.simman2008.dk/Technical%20data/ships/Frigate%205415/ship%20data/Geometry/hull%20(FORCE%202004,%20IIHR%202005,%20INSEAN%202005)/5415%20hull%20(FORCE%202004,%20IIHR%202005,%20INSEAN%202005).zip`
   - Bilge keels CAD: `http://www.simman2008.dk/Technical%20data/ships/Frigate%205415/ship%20data/Geometry/bilge%20keels%20(FORCE%202004,%20IIHR%202005,%20INSEAN%202005)/5415%20bilge%20keels.zip`
@@ -138,12 +138,12 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 - **Archived in `validation/sources/dtmb5415/`:** `5415_hull_(FORCE_2004,_IIHR_2005,_INSEAN_2005).zip` and `5415_bilge_keels.zip` (70.3 KB total).
 - **Not archived:** Journal/report PDFs (not raw CAD or tabular DAT/CSV archives; all extracted factual roll-decay and PMM tables live in `dtmb5415_roll_decay_pmm.json`).
 
-#### 5. KVLCC2 — KRISO Very Large Crude Carrier (`bake_cad_bricks.py`, `CATALOG.md`)
+#### 5. KVLCC2 — KRISO Very Large Crude Carrier (`bake_cad_bricks`, `CATALOG.md`)
 - **Upstream URL:** `http://www.simman2008.dk/KVLCC/KVLCC2/KVLCC2-Hull.zip`
 - **Verified License / Terms:** Publicly distributed SIMMAN 2008 / Gothenburg 2010 / Tokyo 2015 benchmark hull (KRISO / MOERI). No redistribution restriction stated.
 - **Archived in `validation/sources/kvlcc2/`:** `KVLCC2-Hull.zip` (1.35 MB).
 
-#### 6. DTC — Duisburg Test Case (`literature_validation.json`, `bake_cad_bricks.py`)
+#### 6. DTC — Duisburg Test Case (`literature_validation.json`, `bake_cad_bricks`)
 - **Upstream URL:** `https://develop.openfoam.com/Development/openfoam/-/raw/master/tutorials/multiphase/interFoam/RAS/DTCHull/constant/triSurface/DTC-scaled.stl.gz`
 - **Verified License / Terms:** **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** via OpenFOAM (verified against OpenFOAM `COPYING`; original hull form by SVA Potsdam / Univ. of Duisburg-Essen, el Moctar et al. 2012). Eligible under Electric Shipwrights non-commercial archival policy.
 - **Archived in `validation/sources/dtc/`:** `DTC-scaled.stl.gz` (3.53 MB) and `COPYING` (GPL-3.0 text, 35.6 KB).
@@ -195,7 +195,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 ### C. Sailing Yachts, Catamarans & SWATH Craft
 
-#### 15. Delft Systematic Yacht Hull Series — DSYHS (`dsyhs_yachts.json`, `literature_validation.json`, `bake_cad_bricks.py`)
+#### 15. Delft Systematic Yacht Hull Series — DSYHS (`dsyhs_yachts.json`, `literature_validation.json`, `bake_cad_bricks`)
 - **Upstream URLs & Verified Licenses:**
   - 4TU Geometries (`10.4121/21501330.v1`): `https://data.4tu.nl/ndownloader/items/555b6bdc-0352-4287-bc1c-a47eb62ec901/versions/1` — **verified `CC0-1.0`** via 4TU v2 API (`geometriesIGSmodelscale.zip`, 61 IGES files).
   - 4TU Hydrostatics (`10.4121/21501375.v1`): `https://data.4tu.nl/ndownloader/items/e198553e-0130-45d4-88cc-680d9f441b9b/versions/1` — **verified `CC0-1.0`** via 4TU v2 API (`DSYHS_hydrostatics_modelscale.xlsx` + `DSYHS_hydrostatics_fullscale.xlsx`).
@@ -235,7 +235,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 - **Verified License / Terms:** **US Government Public Domain** (ONR-funded DTIC Approved for Public Release). Exact Fig. 1 analytical equations, Model A offsets, Table 1, and all 102 Table 2 head-wave rows are embedded in `fridsma_planing_series.json`.
 - **Archived in `validation/sources/`:** None required (scanned PDF reports only; no separate CAD or DAT archive).
 
-#### 21. USNA N15 Double-Stepped Planing Hull (`usna_n15_stepped_planing.json`, `bake_cad_bricks.py`)
+#### 21. USNA N15 Double-Stepped Planing Hull (`usna_n15_stepped_planing.json`, `bake_cad_bricks`)
 - **Upstream URL:** Zenodo Record `23017862` (`https://doi.org/10.5281/zenodo.23017862`), Franciosa, Morabito, Beaver & Brizzolara (2026), *JMSE* 14(19):1856 (`10.3390/jmse14191856`).
 - **Verified License / Terms:** **verified `CC-BY-4.0`** (open access) via Zenodo REST API.
 - **Archived in `validation/sources/usna_n15/`:** `N15_model.stl` (5.30 MB; upstream key `N15 model.stl`), `processed_dataset.mat` (7.74 MB), `README.txt` (7.6 KB) — 13.04 MB total.
@@ -371,7 +371,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 ## 5. Offline Reproducibility & Verification
 
-Every CAD archive archived in `validation/sources/` has the **exact byte-for-byte SHA-256** pinned in `scripts/bake_cad_bricks.py`:
+Every CAD archive archived in `validation/sources/` has the **exact byte-for-byte SHA-256** pinned in `crates/lam-sdf/src/cad_bricks.rs`:
 
 - `validation/sources/kcs/KCS_hull_SVA.zip`
 - `validation/sources/jbc/JBC_IGES.zip`

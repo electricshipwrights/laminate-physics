@@ -2,7 +2,7 @@ name: Validation scorecard
 
 # Re-measures the validation suites on Apple Metal and proposes the refreshed scorecard as a pull
 # request. GitHub-hosted runners have no Metal GPU, so this needs a self-hosted Apple Silicon runner
-# with Xcode, Bazel, Go, numpy, and OpenCASCADE (`DRAWEXE`, for the CAD bricks).
+# with Xcode, Bazel, and Go (all 24 reference/CAD SDF bricks and 33 scorecard suites run in Rust).
 #
 # It is opt-in: the job is skipped until the repository variable SCORECARD_RUNNER is "true". There is
 # no schedule; to keep the scorecard current, add one below once a runner is registered, for example
@@ -43,7 +43,7 @@ jobs:
       - name: Bake the reference and CAD bricks
         run: |
           bazel run -c opt //crates/lam-sdf:bake_reference_bricks
-          python3 scripts/bake_cad_bricks.py
+          bazel run -c opt //crates/lam-sdf:bake_cad_bricks
 
       - name: Run, score and render
         env:
