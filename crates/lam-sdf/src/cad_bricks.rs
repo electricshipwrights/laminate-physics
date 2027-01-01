@@ -624,21 +624,23 @@ impl TriBvh {
         }
         let beta2 = beta * beta;
         let mut omega = 0.0_f64;
-        let mut stack = [0usize; 96];
-        let mut sp = 1usize;
-        stack[0] = 0;
-        while sp > 0 {
-            sp -= 1;
-            let node = self.nodes[stack[sp]];
+        let mut stack = Vec::with_capacity(64);
+        stack.push(0usize);
+        while let Some(ni) = stack.pop() {
+            let node = self.nodes[ni];
             let dx = node.centroid[0] - p[0];
             let dy = node.centroid[1] - p[1];
             let dz = node.centroid[2] - p[2];
             let d2 = dx * dx + dy * dy + dz * dz;
-            if node.count == 0 && d2 > beta2 * node.radius * node.radius {
-                let d = d2.sqrt();
-                let inv_d3 = 1.0 / (d2 * d);
-                omega += (node.area_vec[0] * dx + node.area_vec[1] * dy + node.area_vec[2] * dz) * inv_d3;
-                continue;
+            if node.count == 0 && node.radius > 0.0 && d2 > beta2 * node.radius * node.radius {
+                let d3 = d2 * d2.sqrt();
+                if d3 > 0.0 && d3.is_finite() {
+                    let term = (node.area_vec[0] * dx + node.area_vec[1] * dy + node.area_vec[2] * dz) / d3;
+                    if term.is_finite() {
+                        omega += term;
+                        continue;
+                    }
+                }
             }
             if node.count > 0 {
                 let start = node.first as usize;
@@ -649,11 +651,8 @@ impl TriBvh {
                 }
             } else {
                 let li = node.first as usize;
-                if sp + 2 <= stack.len() {
-                    stack[sp] = li + 1;
-                    stack[sp + 1] = li;
-                    sp += 2;
-                }
+                stack.push(li + 1);
+                stack.push(li);
             }
         }
         omega * (1.0 / (4.0 * std::f64::consts::PI))
@@ -665,13 +664,10 @@ impl TriBvh {
             return f64::INFINITY;
         }
         let mut best_d2 = f64::INFINITY;
-        let mut stack = [(0usize, 0.0_f64); 96];
-        let mut sp = 1usize;
-        stack[0] = (0, aabb_point_dist2(p, self.nodes[0].lo, self.nodes[0].hi));
+        let mut stack = Vec::with_capacity(64);
+        stack.push((0usize, aabb_point_dist2(p, self.nodes[0].lo, self.nodes[0].hi)));
 
-        while sp > 0 {
-            sp -= 1;
-            let (ni, lb) = stack[sp];
+        while let Some((ni, lb)) = stack.pop() {
             if lb >= best_d2 {
                 continue;
             }
@@ -692,22 +688,18 @@ impl TriBvh {
                 let dl = aabb_point_dist2(p, self.nodes[li].lo, self.nodes[li].hi);
                 let dr = aabb_point_dist2(p, self.nodes[ri].lo, self.nodes[ri].hi);
                 if dl <= dr {
-                    if dr < best_d2 && sp < stack.len() {
-                        stack[sp] = (ri, dr);
-                        sp += 1;
+                    if dr < best_d2 {
+                        stack.push((ri, dr));
                     }
-                    if dl < best_d2 && sp < stack.len() {
-                        stack[sp] = (li, dl);
-                        sp += 1;
+                    if dl < best_d2 {
+                        stack.push((li, dl));
                     }
                 } else {
-                    if dl < best_d2 && sp < stack.len() {
-                        stack[sp] = (li, dl);
-                        sp += 1;
+                    if dl < best_d2 {
+                        stack.push((li, dl));
                     }
-                    if dr < best_d2 && sp < stack.len() {
-                        stack[sp] = (ri, dr);
-                        sp += 1;
+                    if dr < best_d2 {
+                        stack.push((ri, dr));
                     }
                 }
             }
@@ -871,6 +863,7 @@ pub struct ClosedMeshHull {
     full_tris: Vec<([f64; 3], [f64; 3], [f64; 3])>,
     bvh: TriBvh,
     full_bvh: Option<TriBvh>,
+    winding_sign: f64,
     ray_y: Option<RayParityGrid>,
     bbox: ([f64; 3], [f64; 3]),
 }
@@ -880,6 +873,7 @@ impl ClosedMeshHull {
         let mut full_tris = Vec::with_capacity(raw_tris.len());
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
+        let mut signed_vol6 = 0.0_f64;
         for t in raw_tris {
             if !t.iter().all(|v| v.is_finite()) {
                 return Err("non-finite vertex coordinate in ClosedMeshHull".to_string());
@@ -902,6 +896,9 @@ impl ClosedMeshHull {
                         hi[k] = hi[k].max(v[k]);
                     }
                 }
+                signed_vol6 += a[0] * (b[1] * c[2] - b[2] * c[1])
+                    + a[1] * (b[2] * c[0] - b[0] * c[2])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0]);
                 full_tris.push((a, b, c));
             }
         }
@@ -922,6 +919,7 @@ impl ClosedMeshHull {
         } else {
             (None, Some(TriBvh::build(&full_tris)))
         };
+        let winding_sign = if signed_vol6 < 0.0 { -1.0 } else { 1.0 };
         let full_tris_count = full_tris.len();
         let bbox = ([lo[0], 0.0, lo[2]], [hi[0], lo[1].abs().max(hi[1].abs()), hi[2]]);
         Ok(Self {
@@ -931,6 +929,7 @@ impl ClosedMeshHull {
             full_tris,
             bvh,
             full_bvh,
+            winding_sign,
             ray_y,
             bbox,
         })
@@ -951,7 +950,7 @@ impl ClosedMeshHull {
         if let Some(ref ry) = self.ray_y {
             ry.parity(q)
         } else if let Some(ref fbvh) = self.full_bvh {
-            fbvh.winding_number(q, &self.full_tris, 2.2) > 0.5
+            (self.winding_sign * fbvh.winding_number(q, &self.full_tris, 2.2)) > 0.5
         } else {
             false
         }
@@ -1058,7 +1057,7 @@ pub fn resolve_cad_bytes(
                 .map_err(|e| format!("mkdir {}: {e}", cache_sub.display()))?;
             let dst = cache_sub.join(spec.archive_name);
             if !dst.is_file() {
-                let tmp = cache_sub.join(format!("{}.part", spec.archive_name));
+                let tmp = cache_sub.join(format!("{}.{}.part", spec.archive_name, std::process::id()));
                 eprintln!("[{}] downloading {}", spec.name, spec.url);
                 let status = Command::new("curl")
                     .args(["-fsSL", "--max-time", "120", "-o"])
@@ -1214,10 +1213,13 @@ pub fn sample_half_breadth(tris: &[[f64; 9]], xs: &[f64], zs: &[f64], rel_eps: f
             continue;
         }
         let d = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
-        if d == 0.0 {
+        if !d.is_finite() || d.abs() <= 1.0e-30 {
             continue;
         }
         let inv_d = 1.0 / d;
+        if !inv_d.is_finite() {
+            continue;
+        }
         for (i, &px) in xs.iter().enumerate().take(i1).skip(i0) {
             let row = i * nz;
             for (j, &pz) in zs.iter().enumerate().take(j1).skip(j0) {
@@ -1286,6 +1288,14 @@ pub fn build_offset_hull_from_mesh(
     h: f64,
     table_spacing_over_h: f64,
 ) -> Result<(OffsetHull, usize, Vec<[f64; 9]>), String> {
+    if !h.is_finite() || h <= 0.0 {
+        return Err(format!("fine spacing h must be finite and > 0 (got {h})"));
+    }
+    if !table_spacing_over_h.is_finite() || table_spacing_over_h <= 0.0 {
+        return Err(format!(
+            "table_spacing_over_h must be finite and > 0 (got {table_spacing_over_h})"
+        ));
+    }
     if body_tris.is_empty() {
         return Err("empty body-frame triangle mesh".to_string());
     }
@@ -1314,8 +1324,13 @@ pub fn build_offset_hull_from_mesh(
             z1 = z1.max(t[k + 2]);
         }
     }
+    if !(x1 > x0) || !(z_base < 0.0 && z1 > 0.0) {
+        return Err(format!(
+            "invalid body-frame hull extents: x=[{x0}, {x1}], z=[{z_base}, {z1}]"
+        ));
+    }
     let d = table_spacing_over_h * h;
-    let xs = linspace(x0, x1, (((x1 - x0) / d).ceil() as usize) + 1);
+    let xs = linspace(x0, x1, (((x1 - x0) / d).ceil() as usize + 1).max(2));
     let nb = (((-z_base) / d).ceil() as usize + 1).max(2);
     let na = ((z1 / d).ceil() as usize + 1).max(2);
     let zb = linspace(z_base, 0.0, nb);
@@ -1323,13 +1338,17 @@ pub fn build_offset_hull_from_mesh(
     let mut zs = zb;
     zs.extend_from_slice(&za[1..]);
 
-    let eps = 1.0e-6 * (x1 - x0);
+    let eps_base = 1.0e-6 * (x1 - x0);
+    let eps_x0 = eps_base.min(0.25 * (xs[1] - xs[0]));
+    let eps_x1 = eps_base.min(0.25 * (xs[xs.len() - 1] - xs[xs.len() - 2]));
+    let eps_z0 = eps_base.min(0.25 * (zs[1] - zs[0]));
+    let eps_z1 = eps_base.min(0.25 * (zs[zs.len() - 1] - zs[zs.len() - 2]));
     let mut xq = xs.clone();
     let mut zq = zs.clone();
-    xq[0] += eps;
-    *xq.last_mut().unwrap() -= eps;
-    zq[0] += eps;
-    *zq.last_mut().unwrap() -= eps;
+    xq[0] += eps_x0;
+    *xq.last_mut().unwrap() -= eps_x1;
+    zq[0] += eps_z0;
+    *zq.last_mut().unwrap() -= eps_z1;
 
     let mut hb = sample_half_breadth(&kept, &xq, &zq, 1.0e-9);
     let holes = fill_holes(&mut hb, xs.len(), zs.len(), 10);
@@ -1431,7 +1450,9 @@ pub fn bake_and_check_cad_hull(
     no_check: bool,
     n_check_pts: usize,
 ) -> Result<CadBrickRunResult, String> {
-    fs::create_dir_all(out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
+    if !check_only {
+        fs::create_dir_all(out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
+    }
     let base = out_dir.join(spec.name);
     let h = if check_only {
         let json_path = PathBuf::from(format!("{}.json", base.display()));
@@ -1445,6 +1466,9 @@ pub fn bake_and_check_cad_hull(
     } else {
         spec.default_h * spacing_scale
     };
+    if !h.is_finite() || h <= 0.0 {
+        return Err(format!("invalid spacing h={h} for {}", spec.name));
+    }
 
     let resolved = resolve_cad_bytes(spec, sources_dir, cad_override)?;
     let raw_tris = tessellate_cad_bytes(&resolved, spec)?;

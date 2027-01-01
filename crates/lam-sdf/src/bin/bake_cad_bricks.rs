@@ -150,6 +150,10 @@ fn main() -> ExitCode {
         eprintln!("--cad needs exactly one hull in --only");
         return ExitCode::from(2);
     }
+    if check_only && no_check {
+        eprintln!("--check-only and --no-check cannot be used together");
+        return ExitCode::from(2);
+    }
 
     let mut all_ok = true;
     for name in &names {
@@ -247,6 +251,12 @@ fn main() -> ExitCode {
                 fid.cad_frac_beyond_half_h * 100.0,
                 fid.cad_vertices,
             );
+            if !(fid.cad_dist_p99_over_h <= 0.5) {
+                eprintln!(
+                    "[{name}]   GATE FAILURES: cad_dist_p99_over_h={:.4} > 0.5",
+                    fid.cad_dist_p99_over_h
+                );
+            }
         }
     }
     if all_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }

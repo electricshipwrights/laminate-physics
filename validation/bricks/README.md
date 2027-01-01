@@ -100,7 +100,7 @@ bazel run -c opt //crates/lam-sdf:bake_cad_bricks -- --only jbc --cad ~/Download
 All eleven use x = 0 at the FP (stern towards +x) and z = 0 on the design waterline.
 
 **How the CAD becomes a solid.**
-- **Single-valued hulls (9 bricks):** The workshop IGES files are open surface patches with small gaps and, in 5415's case, overlapping patches. Because each bare hull is a single-valued half-breadth `y = h(x, z)`, the script casts +y rays from the centreplane at the nodes of an `(x, z)` grid with spacing `h/2` and keeps the outermost hit (isolated holes are filled from neighbours and counted in `reference.table_holes_filled`).
+- **Single-valued hulls (9 bricks):** The workshop IGES files are open surface patches with small gaps and, in 5415's case, overlapping patches. Because each bare hull is a single-valued half-breadth `y = h(x, z)`, the baker casts +y rays from the centreplane at the nodes of an `(x, z)` grid with spacing `h/2` and keeps the outermost hit (isolated holes are filled from neighbours and counted in `reference.table_holes_filled`).
 - **Non-single-valued & appended hulls (`usna_n15`, `onrt_5613`):** Overhanging ventilated planing steps and external appendages (skeg, bilge keels, twin shafts/struts/rudders) cannot be represented as `y = h(x, z)`. [`ClosedMeshHull`](../../crates/lam-sdf/src/cad_bricks.rs) computes exact unsigned point-to-triangle distance directly against the 3D starboard triangle mesh via a 3D BVH and determines sign via fast 2D-binned Möller–Trumbore ray parity for watertight STL (`usna_n15`) or Barnes–Hut dipole Generalized Winding Number (`w(p) > 0.5`) for non-watertight appended IGES (`onrt_5613`).
 
 **Extra checks.** Besides the checks above, every single-valued CAD mesh vertex is measured against the table surface (`p99 ≤ h/2`), and every brick's displaced volume is compared against the workshop's published displacement.
@@ -117,7 +117,7 @@ All eleven use x = 0 at the FP (stern towards +x) and z = 0 on the design waterl
 | `dsyhs_sysser19` | table / 5 mm | 0 | 0.01h / 0.25h | −1.07% | 2.6% |
 | `dsyhs_sysser20` | table / 5 mm | 0 | 0.01h / 0.23h | −0.92% | 3.4% |
 | `usna_n15` | direct STL / 5 mm | — (watertight) | 0.18h / 0.45h | −0.01% | 4.2% |
-| `onrt_5613` | direct IGES / 5 mm | — (3-axis parity) | 0.18h / 1.16h | +0.46% | 8.1% |
+| `onrt_5613` | direct IGES / 5 mm | — (Barnes–Hut GWN) | 0.16h / 0.47h | +1.22% | 11.5% |
 
 5415's deep-interior relative error reaches 11% (inside the hull, beyond the band: reported, not
 part of the contract).

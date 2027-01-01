@@ -84,3 +84,83 @@ fn bake_and_verify_cad_brick_pipeline_across_all_4_modes() {
         );
     }
 }
+
+fn box_tris(lo: [f64; 3], hi: [f64; 3], flip_winding: bool) -> Vec<[f64; 9]> {
+    let [x0, y0, z0] = lo;
+    let [x1, y1, z1] = hi;
+    let v = [
+        [x0, y0, z0],
+        [x1, y0, z0],
+        [x1, y1, z0],
+        [x0, y1, z0],
+        [x0, y0, z1],
+        [x1, y0, z1],
+        [x1, y1, z1],
+        [x0, y1, z1],
+    ];
+    let faces = [
+        (0, 2, 1),
+        (0, 3, 2),
+        (4, 5, 6),
+        (4, 6, 7),
+        (0, 1, 5),
+        (0, 5, 4),
+        (2, 3, 7),
+        (2, 7, 6),
+        (0, 4, 7),
+        (0, 7, 3),
+        (1, 2, 6),
+        (1, 6, 5),
+    ];
+    faces
+        .into_iter()
+        .map(|(a, b, c)| {
+            let (p0, p1, p2) = if flip_winding {
+                (v[a], v[c], v[b])
+            } else {
+                (v[a], v[b], v[c])
+            };
+            [p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]]
+        })
+        .collect()
+}
+
+#[test]
+fn closed_mesh_hull_bvh_gwn_half_breadth_and_stl_unit_checks() {
+    use lam_artifacts::MeshArtifact;
+    use lam_sdf::cad_bricks::{ClosedMeshHull, fill_holes, sample_half_breadth};
+    use lam_sdf::reference_bricks::SdfHullSolid;
+
+    // 1. Watertight box and inward-oriented non-watertight (GWN) box
+    let tris = box_tris([-1.0, -0.5, -0.4], [1.0, 0.5, 0.4], false);
+    let wt = ClosedMeshHull::new(&tris, true).expect("watertight box");
+    assert!(wt.inside([0.0, 0.0, 0.0]));
+    assert!(!wt.inside([0.0, 0.6, 0.0]));
+    assert!((wt.signed_distance([0.0, 0.0, 0.0]) + 0.4).abs() < 1e-12);
+    assert!((wt.signed_distance([0.0, 0.8, 0.0]) - 0.3).abs() < 1e-12);
+    assert!((wt.volume_below(0.0) - (2.0 * 1.0 * 0.4)).abs() < 0.02);
+
+    let flipped = box_tris([-1.0, -0.5, -0.4], [1.0, 0.5, 0.4], true);
+    let gwn = ClosedMeshHull::new(&flipped, false).expect("gwn flipped box");
+    assert!(gwn.inside([0.0, 0.0, 0.0]));
+    assert!(!gwn.inside([0.0, 0.6, 0.0]));
+    assert!((gwn.signed_distance([0.0, 0.0, 0.0]) + 0.4).abs() < 1e-12);
+
+    // 2. sample_half_breadth + fill_holes
+    let xs = [-1.0, -0.5, 0.0, 0.5, 1.0];
+    let zs = [-0.4, -0.2, 0.0, 0.2, 0.4];
+    let mut hb = sample_half_breadth(&tris, &xs, &zs, 1e-9);
+    assert!((hb[2 * zs.len() + 2] - 0.5).abs() < 1e-12);
+    hb[2 * zs.len() + 2] = 0.0;
+    let filled = fill_holes(&mut hb, xs.len(), zs.len(), 10);
+    assert_eq!(filled, 1);
+    assert!((hb[2 * zs.len() + 2] - 0.5).abs() < 1e-12);
+
+    // 3. read_stl_bytes_f64: ASCII (case-insensitive + non-UTF-8 header), empty binary rejection
+    let mut ascii = b"solid \xFFhull\nfacet normal 0 0 1\nouter loop\nVERTEX 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid\n".to_vec();
+    let parsed = MeshArtifact::read_stl_bytes_f64(&ascii, "ascii.stl").expect("ascii stl");
+    assert_eq!(parsed.len(), 1);
+    ascii.clear();
+    ascii.resize(84, 0); // 0-triangle binary STL must fail
+    assert!(MeshArtifact::read_stl_bytes_f64(&ascii, "empty.stl").is_err());
+}
