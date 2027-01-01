@@ -1,4 +1,4 @@
-load("//bazel:lam.bzl", "lam_corpus", "lam_kernel", "lam_library")
+load("//bazel:lam.bzl", "lam_corpus", "lam_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -175,24 +175,6 @@ lam_corpus(
     grad_size = "enormous",
     grad_timeout = "eternal",
 )
-
-# Prebuilt C99 f64 kernel runners for CAD foiling co-design demos (`demo_cad_foiling_codesign_step`).
-[
-    lam_kernel(
-        name = name,
-        corpus = corpus,
-        deps = [corpus_lib],
-        entry = entry,
-        io_dtype = "f64",
-        allow_cli_dims = True,
-    )
-    for name, corpus, corpus_lib, entry in [
-        ("hw_grad_steady_2dof_wave_drag_f64_c99", "hullwave_grad_2dof.lay", ":hullwave_grad_2dof_lib", "hw_grad_steady_2dof_wave_drag_f64"),
-        ("hw_grad_steady_2dof_foiling_drag_f64_c99", "hullwave_grad_foiling.lay", ":hullwave_grad_foiling_lib", "hw_grad_steady_2dof_foiling_drag_f64"),
-        ("hw_grad_steady_2dof_foiling_drag_f64_vjp_c99", "hullwave_grad_foiling.lay", ":hullwave_grad_foiling_lib", "hw_grad_steady_2dof_foiling_drag_f64.vjp"),
-        ("hw_foiling_steady_2dof_diag_f64_c99", "hullwave_grad_foiling.lay", ":hullwave_grad_foiling_lib", "hw_foiling_steady_2dof_diag_f64"),
-    ]
-]
 
 lam_corpus(
     name = "hullwave_surface",

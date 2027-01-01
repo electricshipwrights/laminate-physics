@@ -1,4 +1,4 @@
-load("//bazel:lam.bzl", "lam_fixture_check_test", "lam_py_binary", "lam_py_test")
+load("//bazel:lam.bzl", "lam_fixture_check_test", "lam_py_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -116,62 +116,4 @@ lam_py_test(
     needs_lam = False,
     size = "medium",
     tags = ["validation"],
-)
-
-lam_py_test(
-    name = "demo_cad_foiling_codesign_step_test",
-    script = "demo_cad_foiling_codesign_step.py",
-    script_args = [
-        "--no-metal-check",
-        "--maxiter",
-        "6",
-        "--cad-out-dir",
-        "{TEST_TMPDIR}/cad",
-        "--json-out",
-        "{TEST_TMPDIR}/e2e_cad_foiling_codesign_step.json",
-    ],
-    data = [
-        ":all_scripts",
-        "//validation:all_data",
-    ],
-    lam_deps = [
-        "//lam_cad:hull_cad_lib",
-        "//lam_hullwave:hullwave_grad_2dof_lib",
-        "//lam_hullwave:hullwave_grad_foiling_lib",
-    ],
-    prebuilt = [
-        "//lam_hullwave:hw_grad_steady_2dof_wave_drag_f64_c99",
-        "//lam_hullwave:hw_grad_steady_2dof_foiling_drag_f64_c99",
-        "//lam_hullwave:hw_grad_steady_2dof_foiling_drag_f64_vjp_c99",
-        "//lam_hullwave:hw_foiling_steady_2dof_diag_f64_c99",
-    ],
-    size = "large",
-    timeout = "long",
-    tags = ["validation", "c99"],
-)
-
-# ---------------------------------------------------------------------------
-# Interactive runnable entrypoints (`bazel run //scripts:...`)
-# ---------------------------------------------------------------------------
-
-lam_py_binary(
-    name = "demo_cad_foiling_codesign_step",
-    script = "demo_cad_foiling_codesign_step.py",
-    data = [
-        ":all_scripts",
-        "//validation:all_data",
-    ],
-    lam_deps = [
-        "//lam_cad:hull_cad_lib",
-        "//lam_hullwave:hullwave_grad_2dof_lib",
-        "//lam_hullwave:hullwave_grad_foiling_lib",
-        "//lam_hullwave:hullwave_surface_lib",
-        "//lam_hullwave:hullwave_vlm_lib",
-    ],
-    prebuilt = [
-        "//lam_hullwave:hw_grad_steady_2dof_wave_drag_f64_c99",
-        "//lam_hullwave:hw_grad_steady_2dof_foiling_drag_f64_c99",
-        "//lam_hullwave:hw_grad_steady_2dof_foiling_drag_f64_vjp_c99",
-        "//lam_hullwave:hw_foiling_steady_2dof_diag_f64_c99",
-    ],
 )

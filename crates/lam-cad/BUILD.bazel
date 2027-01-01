@@ -28,3 +28,14 @@ rust_test(
         "//crates/lam-artifacts:lam_artifacts",
     ],
 )
+
+rust_test(
+    name = "lam_cad_unit_test",
+    size = "small",
+    crate = ":lam_cad",
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+)

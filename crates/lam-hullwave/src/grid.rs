@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::hullwave_grad_2dof_gen as g2;
+use crate::hullwave_grad_foiling_gen as gf;
 use crate::hullwave_grad_gen as g0;
 use crate::hullwave_grad_td_gen as gtd;
 
@@ -1416,6 +1417,13 @@ impl KelvinTables {
             spec, &self.wx1, &self.wx4, &self.wy1, &self.wy4, Some(&self.s_w), &self.nu
         )
     }
+
+    pub fn pack_fs_cells_foiling(&self, spec: &TankGridSpec) -> Vec<gf::HwgFsCell_lay_F64> {
+        pack_fs_cells_from_tables!(
+            gf, HwgFsCell_lay_F64, Complex_F64, f64,
+            spec, &self.wx1, &self.wx4, &self.wy1, &self.wy4, Some(&self.s_w), &self.nu
+        )
+    }
 }
 
 macro_rules! pack_fs_cells_from_tables {
@@ -1543,6 +1551,17 @@ pub fn pack_grid_cells_0dof(spec: &TankGridSpec) -> Vec<g0::HwgGridCell_lay_F64>
 
 pub fn pack_grid_cells_2dof(spec: &TankGridSpec) -> Vec<g2::HwgGridCell_lay_F64> {
     pack_grid_cells_impl!(g2, HwgGridCell_lay_F64, Vec3_F64, Complex_F64, f64, spec)
+}
+
+pub fn pack_grid_cells_foiling(spec: &TankGridSpec) -> Vec<gf::HwgGridCell_lay_F64> {
+    pack_grid_cells_impl!(gf, HwgGridCell_lay_F64, Vec3_F64, Complex_F64, f64, spec)
+}
+
+/// Packs format-v2 `SDFBrick` dimensions and geometry metadata for `hullwave_grad_foiling`.
+pub fn pack_brick_meta_foiling(
+    m: &lam_artifacts::SdfBrickMeta,
+) -> (gf::SdfTwoLevelDims, gf::SdfTwoLevelGeom_lay_F64) {
+    pack_brick_meta_f64!(gf, m)
 }
 
 /// Device-allocated `f64` SDFBrick buffers & metadata converted safely from [`SdfBrickArtifact`].

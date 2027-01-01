@@ -236,9 +236,9 @@ jobs:
       matrix:
         include:
           - shard: core
-            targets: "-- //... -//scripts:demo_cad_foiling_codesign_step_test"
+            targets: "-- //... -//crates/lam-hullwave:cad_foiling_codesign_test"
           - shard: hullwave
-            targets: "-- //scripts:demo_cad_foiling_codesign_step_test"
+            targets: "-- //crates/lam-hullwave:cad_foiling_codesign_test"
     steps:
       - uses: actions/checkout@v4
 
@@ -247,7 +247,7 @@ jobs:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           upload-cache: ${{ needs.changes.outputs.upload_cache }}
           cache-scope: validation-${{ matrix.shard }}
-          install-python-deps: "true"
+          install-python-deps: ${{ matrix.shard == 'core' && 'true' || 'false' }}
 
       - name: Run validation suites (${{ matrix.shard }})
         run: bazel test --config=validation ${{ matrix.targets }}
