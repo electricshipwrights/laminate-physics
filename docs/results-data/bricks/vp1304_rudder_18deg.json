@@ -1,0 +1,64 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    280,
+    176,
+    240
+  ],
+  "origin": [
+    -0.11771524287760257,
+    -0.18864932246506214,
+    -0.39471523053944113
+  ],
+  "spacing": [
+    0.0022,
+    0.0022,
+    0.0022
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    35,
+    22,
+    30
+  ],
+  "activeBlocks": 1267,
+  "symAxis": -1,
+  "symValue": 0.0,
+  "band": 0.0077,
+  "coarse": {
+    "dims": [
+      140,
+      88,
+      120
+    ],
+    "origin": [
+      -0.11771524287760257,
+      -0.18864932246506214,
+      -0.39471523053944113
+    ],
+    "spacing": [
+      0.004415827338129496,
+      0.004425287356321839,
+      0.0044184873949579834
+    ]
+  },
+  "frame": {
+    "forward": "-x",
+    "starboard": "+y",
+    "up": "+z",
+    "units": "m"
+  },
+  "reference": {
+    "name": "vp1304_rudder_18deg",
+    "D_m": 0.25,
+    "blades": 5,
+    "rudder_chord_m": 0.19,
+    "rudder_helm_deg": 18.0
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "vp1304_rudder_18deg.blocks.bin.gz",
+    "pool": "vp1304_rudder_18deg.pool.bin.gz",
+    "coarse": "vp1304_rudder_18deg.coarse.bin.gz"
+  }
+}

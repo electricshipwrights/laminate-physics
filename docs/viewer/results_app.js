@@ -46,6 +46,7 @@ const state = {
   showLines: false,
   showFloor: false,
   waveAmpScale: 1.0,
+  helmDeg: 18.0,
   demihullOffset: 0.0,
   sliceAxis: 'y',
   sliceOffset: 0.0,
@@ -169,6 +170,58 @@ function computeRenderResolution() {
   return { width, height, ssaa };
 }
 
+function evalRudderPolar(polar, helmDeg) {
+  if (!Array.isArray(polar) || polar.length === 0) return null;
+  const sign = helmDeg < 0 ? -1 : 1;
+  const a = Math.abs(helmDeg);
+  let lo = polar[0];
+  let hi = polar[polar.length - 1];
+  for (let i = 0; i < polar.length - 1; i++) {
+    if (a >= polar[i].helmDeg && a <= polar[i + 1].helmDeg) {
+      lo = polar[i];
+      hi = polar[i + 1];
+      break;
+    }
+  }
+  const span = Math.max(hi.helmDeg - lo.helmDeg, 1e-6);
+  const t = Math.max(0, Math.min(1, (a - lo.helmDeg) / span));
+  const lerp = (k) => (lo[k] ?? 0) + t * ((hi[k] ?? 0) - (lo[k] ?? 0));
+  return {
+    fyN: sign * lerp('fyN'),
+    fxN: Math.max(0, lerp('fxN')),
+    mzNm: sign * lerp('mzNm'),
+    cl: sign * lerp('cl'),
+    cd: Math.max(0, lerp('cd')),
+  };
+}
+
+function updateRudderPanelUI() {
+  const rud = state.activeCase?.propwash?.rudder ?? null;
+  const panel = $('rudderPanel');
+  if (!panel) return;
+  if (!rud) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const deg = state.helmDeg;
+  const sl = $('helmSlider');
+  if (sl) sl.value = String(deg);
+  const val = $('helmVal');
+  if (val) val.textContent = `${deg > 0 ? '+' : ''}${deg.toFixed(0)}°`;
+  const note = $('rudderForceNote');
+  if (note) {
+    const f = evalRudderPolar(rud.polar, deg);
+    if (f) {
+      note.textContent =
+        `3D k-ω SST CFD (V_slip 4.91 m/s): Fy ${f.fyN >= 0 ? '+' : ''}${f.fyN.toFixed(0)} N (CL ${f.cl >= 0 ? '+' : ''}${f.cl.toFixed(2)}) · ` +
+        `Fx ${f.fxN.toFixed(0)} N (CD ${f.cd.toFixed(2)}) · Mz ${f.mzNm >= 0 ? '+' : ''}${f.mzNm.toFixed(2)} N·m`;
+    } else {
+      note.textContent = 'Drag to steer the NACA 0015 spade rudder live in the propwash.';
+    }
+  }
+}
+
 function currentRenderOptions(override = {}) {
   const sample = state.trace
     ? sampleTraceAtTime(state.trace, state.simTime, { interpolate: state.interpolate })
@@ -177,6 +230,12 @@ function currentRenderOptions(override = {}) {
     state.sliceAxis === 'x' ? [1, 0, 0] :
     state.sliceAxis === 'z' ? [0, 0, 1] : [0, 1, 0];
   const { width, height, ssaa } = computeRenderResolution();
+  const basePw = state.activeCase?.propwash ?? null;
+  const activePw = (state.showFlowFx && basePw)
+    ? (basePw.rudder
+        ? { ...basePw, rudder: { ...basePw.rudder, helmDeg: state.helmDeg } }
+        : basePw)
+    : null;
   return {
     sample,
     opts: {
@@ -201,7 +260,7 @@ function currentRenderOptions(override = {}) {
       sliceOffset: state.sliceOffset,
       dxCutcell: state.dxCutcell,
       ssaa,
-      propwash: state.showFlowFx ? (state.activeCase?.propwash ?? null) : null,
+      propwash: activePw,
       wakeFx: state.showFlowFx ? (state.activeCase?.wakeFx ?? null) : null,
       envMotion: (state.showEnv && state.activeCase?.wakeFx)
         ? {
@@ -272,8 +331,15 @@ function renderOnce(override = {}) {
     }
     if (state.activeCase?.readoutKind === 'prop') {
       const shaftDeg = ((r % 360) + 360) % 360;
+      const rud = state.activeCase?.propwash?.rudder;
+      const rf = rud ? evalRudderPolar(rud.polar, state.helmDeg) : null;
+      const rudStr = rud
+        ? (rf
+            ? ` · Helm ${state.helmDeg > 0 ? '+' : ''}${state.helmDeg.toFixed(0)}° (Fy ${rf.fyN >= 0 ? '+' : ''}${rf.fyN.toFixed(0)} N, Fx ${rf.fxN.toFixed(0)} N)`
+            : ` · Helm ${state.helmDeg > 0 ? '+' : ''}${state.helmDeg.toFixed(0)}°`)
+        : '';
       $('dofReadout').textContent =
-        `Shaft ${shaftDeg.toFixed(0)}° · Thrust ${(sample.fx_n ?? 0).toFixed(1)} N · Torque ${(sample.fz_n ?? 0).toFixed(2)} N·m (J = 1.0, 15 rps)`;
+        `Shaft ${shaftDeg.toFixed(0)}° · Thrust ${(sample.fx_n ?? 0).toFixed(1)} N · Torque ${(sample.fz_n ?? 0).toFixed(2)} N·m${rudStr}`;
     } else {
       const fStr = sample.fx_n != null
         ? ` · Fx ${sample.fx_n.toFixed(1)} N · Fz ${(sample.fz_n ?? 0).toFixed(1)} N`
@@ -600,6 +666,9 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
     $('waveAmpSlider').value = String(state.waveAmpScale);
     $('waveAmpVal').textContent = `${state.waveAmpScale.toFixed(2)}×`;
 
+    state.helmDeg = c.propwash?.rudder?.helmDeg ?? 18.0;
+    updateRudderPanelUI();
+
     if (!savedCam) {
       state.showWater = c.defaultShowWater !== false;
       $('waterChk').checked = state.showWater;
@@ -879,6 +948,20 @@ function bindUI() {
     $('waveAmpVal').textContent = `${state.waveAmpScale.toFixed(2)}×`;
     requestRender(false);
   });
+
+  $('helmSlider')?.addEventListener('input', (e) => {
+    state.helmDeg = Number(e.target.value);
+    updateRudderPanelUI();
+    requestRender(false);
+  });
+
+  for (const btn of document.querySelectorAll('[data-helm]')) {
+    btn.addEventListener('click', () => {
+      state.helmDeg = Number(btn.dataset.helm);
+      updateRudderPanelUI();
+      requestRender(false);
+    });
+  }
 
   $('sliceAxisSelect').addEventListener('change', (e) => {
     state.sliceAxis = e.target.value;

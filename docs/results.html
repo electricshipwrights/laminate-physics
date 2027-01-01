@@ -396,7 +396,7 @@
 <header class="page-head">
   <div class="wrap">
     <h1>Interactive HullWave, hydrofoil, propeller &amp; CFD results</h1>
-    <p class="lead">Static solver outputs from <code>lamx</code> &mdash; full-scale 13.1 m <strong>Nootka Princess</strong> cruiser (20 t, 7 m/s) in steady, 6-DOF quartering storm, and matched HullWave vs. two-phase VOF CFD head-wave runs, 7.25 m <strong>Larry</strong> bridgedeck catamaran tunnel wake &amp; <code>@grad</code> tandem T-foil storm-seas A/B, and <code>@grad</code> VP1304 propeller optimization &mdash; raymarched live in your browser from Format-v2 <a href="sdf-brick.html"><code>SDFBrick</code></a> files using the WebGL2 renderer.</p>
+    <p class="lead">Static solver outputs from <code>lamx</code> &mdash; full-scale 13.1 m <strong>Nootka Princess</strong> cruiser (20 t, 7 m/s) in steady, 17.6 s 6-DOF quartering storm broach, and matched HullWave vs. two-phase VOF CFD head-wave runs; 7.25 m <strong>Larry</strong> bridgedeck catamaran tunnel wake, <code>@grad</code> tandem T-foil coastal-chop A/B, and two-phase VOF storm-seas slamming; and <code>@grad</code> VP1304 propeller optimization paired with 3D viscous spade-rudder CFD &mdash; raymarched live in your browser from Format-v2 <a href="sdf-brick.html"><code>SDFBrick</code></a> files using the WebGL2 renderer.</p>
     <nav class="toc-links" aria-label="Page sections">
       <a href="#viewerSection">Interactive 3D viewer</a>
       <a href="#cases">All precomputed runs</a>
@@ -410,7 +410,7 @@
 <section class="band compact" id="viewerSection">
   <div class="wrap">
     <div class="filter-bar" role="group" aria-label="Filter cases by solver group">
-      <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">All (8)</button>
+      <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">All (10)</button>
       <button type="button" class="filter-btn" data-filter="hullwave" aria-pressed="false">HullWave</button>
       <button type="button" class="filter-btn" data-filter="foils" aria-pressed="false">Foils &amp; Props</button>
       <button type="button" class="filter-btn" data-filter="cfd" aria-pressed="false">Two-Phase CFD</button>
@@ -512,6 +512,21 @@
             <input id="waveAmpSlider" type="range" min="0" max="3.5" step="0.05" value="1.0">
             <span id="waveAmpVal" class="ctrl-val">1.00&times;</span>
           </div>
+        </div>
+
+        <div class="ctrl-card" id="rudderPanel" hidden>
+          <h3>Rudder helm (in propwash)</h3>
+          <div class="ctrl-row">
+            <label for="helmSlider">Helm angle</label>
+            <input id="helmSlider" type="range" min="-30" max="30" step="1" value="18">
+            <span id="helmVal" class="ctrl-val">+18&deg;</span>
+          </div>
+          <div class="preset-grid">
+            <button type="button" class="sm-btn" data-helm="-18">-18&deg; Port</button>
+            <button type="button" class="sm-btn" data-helm="0">0&deg; Mid</button>
+            <button type="button" class="sm-btn" data-helm="18">+18&deg; Stbd</button>
+          </div>
+          <p class="ctrl-note" id="rudderForceNote">3D viscous k-&omega; SST rudder forces update live with helm angle.</p>
         </div>
 
         <div class="ctrl-card" id="slicePanel" hidden>
