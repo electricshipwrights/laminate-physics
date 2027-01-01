@@ -9,10 +9,8 @@ natively in Rust via `lamx validate run hullwave_surface` (`crates/lam-validate/
 from __future__ import annotations
 
 import ctypes
-import json
 import math
 import os
-import subprocess
 import sys
 import time
 import numpy as np
@@ -28,9 +26,7 @@ from hullwave_metal_common import (
     pack_hw_grid_and_brick,
     set_kelvin_mats_on,
 )
-from lam_cli import find_lam_bin
 from hullwave_py_helpers import (
-    bake_sphere_brick,
     bake_wigley_brick,
     pack_brick_meta,
     sigma_nodes_stretched,
@@ -41,15 +37,12 @@ from hullwave_py_helpers import (
     RHO,
     _make_kernel_unit_m,
     build_hstencil,
-    build_hullwave_wigley_grid,
     build_wsig,
     relaxation_coeff,
 )
 from hullwave_py_helpers import (
     build_kelvin_precond_data,
     build_wigley_grid_face_aligned,
-    solve_steady_anderson,
-    wigley_wetted_area,
 )
 
 

@@ -47,7 +47,7 @@ use lam_hullwave::{
 use lam_rt::{Backend, Runtime};
 use serde_json::{Map, Value, json};
 
-use crate::{AutoreleasePool, CheckLine, ValidateOptions};
+use crate::{AutoreleasePool, CheckLine, ValidateOptions, max_or_nan};
 
 const GRAV: f64 = 9.81;
 const RHO: f64 = 1000.0;
@@ -116,7 +116,22 @@ fn build_wigley_mesh_and_brick(
     fine_spacing: f64,
 ) -> Result<(MeshArtifact, SdfBrickArtifact), String> {
     let (xs, zs, hb) = make_wigley_offsets(l, b, t, f, nx_cells, nz_sub_cells, nz_above_cells);
-    let mesh = offset_table_to_mesh(name, &xs, &zs, &hb, None)?;
+    // Build a fore-aft & port-starboard symmetric triangle mesh (mirroring quad diagonals across
+    // midships) matching `make_wigley_surf_tris` / Python `make_wigley_tris`.
+    let surf_tris = make_wigley_surf_tris(l, b, t, f, nx_cells, nz_sub_cells + nz_above_cells);
+    let tris: Vec<[f32; 9]> = surf_tris
+        .into_iter()
+        .map(|tri| {
+            [
+                tri.v0.x, tri.v0.y, tri.v0.z, tri.v1.x, tri.v1.y, tri.v1.z, tri.v2.x, tri.v2.y,
+                tri.v2.z,
+            ]
+        })
+        .collect();
+    let mesh = MeshArtifact {
+        name: name.to_string(),
+        tris,
+    };
     let brick = bake_offset_hull_brick(&xs, &zs, &hb, fine_spacing, 4)?;
     Ok((mesh, brick))
 }
@@ -416,10 +431,15 @@ fn test_6_1_clipping_hydrostatics(
     let v_sub_got = hyd_sub.volume as f64;
     let err_sub = (v_sub_got - v_ex).abs() / v_ex;
     let err_fz_sub = ((hyd_sub.force.z as f64) - fz_ex).abs() / fz_ex;
-    let sym_sub = (hyd_sub.force.x as f64).abs().max((hyd_sub.moment.y as f64).abs());
+    let sym_sub = max_or_nan(
+        (hyd_sub.force.x as f64).abs(),
+        (hyd_sub.moment.y as f64).abs(),
+    );
     let ok_sub = err_sub.is_finite()
         && err_sub < 0.005
+        && err_fz_sub.is_finite()
         && err_fz_sub < 0.005
+        && sym_sub.is_finite()
         && sym_sub < 1.0e-4;
 
     let hyd_half = eval_unit_clip_hyd(
@@ -507,7 +527,9 @@ fn test_6_1_clipping_hydrostatics(
         q_id,
     )?;
     let ok_tilt = hyd_tilt.greenWater == 0.0
+        && (hyd_tilt.wettedArea as f64).is_finite()
         && ((hyd_tilt.wettedArea as f64) - s_wig_calm).abs() < 5.0e-3
+        && (hyd_tilt.moment.y as f64).is_finite()
         && (hyd_tilt.moment.y as f64) < -0.2;
 
     // Heaved Wigley (sink dz = -0.025 m)
@@ -538,7 +560,7 @@ fn test_6_1_clipping_hydrostatics(
         piv0,
         q_id,
     )?;
-    let ok_gw = hyd_gw.greenWater > 0.0;
+    let ok_gw = hyd_gw.greenWater.is_finite() && hyd_gw.greenWater > 0.0;
 
     // 3. Transom box exact geometry check: L=1.0, B=0.20, T=0.10, F=0.05
     let xs_box = [-0.5_f64, 0.0, 0.5];
@@ -561,9 +583,13 @@ fn test_6_1_clipping_hydrostatics(
     let a_tr_ex = 0.20 * 0.10;
     let t_tr_ex = 0.10;
     let v_box_got = hyd_box.volume as f64;
-    let ok_box = (v_box_got - v_box_ex).abs() < 1.0e-6
+    let ok_box = v_box_got.is_finite()
+        && (v_box_got - v_box_ex).abs() < 1.0e-6
+        && (hyd_box.transomArea as f64).is_finite()
         && ((hyd_box.transomArea as f64) - a_tr_ex).abs() < 1.0e-6
+        && (hyd_box.transomDepth as f64).is_finite()
         && ((hyd_box.transomDepth as f64) - t_tr_ex).abs() < 1.0e-6
+        && (hyd_box.force.x as f64).is_finite()
         && (hyd_box.force.x as f64).abs() < 1.0e-5;
 
     let ok = ok_sub && ok_half && ok_calm && ok_up && ok_tilt && ok_sink && ok_gw && ok_box;
@@ -802,11 +828,11 @@ fn test_6_2_harmonic_wls_exactness(
         if r.ok == 1 {
             n_ok += 1;
         }
-        phi_err = phi_err.max(((r.phiVal as f64) - ex_phi[q]).abs());
-        grad_err = grad_err.max(vec3_err(r.gradPhi, ex_grad[q]));
-        hn_err = hn_err.max(vec3_err(r.hessN, ex_hn[q]));
-        hd_err = hd_err.max(vec3_err(r.hessDiag, ex_hd[q]));
-        ho_err = ho_err.max(vec3_err(r.hessOff, ex_ho[q]));
+        phi_err = max_or_nan(phi_err, ((r.phiVal as f64) - ex_phi[q]).abs());
+        grad_err = max_or_nan(grad_err, vec3_err(r.gradPhi, ex_grad[q]));
+        hn_err = max_or_nan(hn_err, vec3_err(r.hessN, ex_hn[q]));
+        hd_err = max_or_nan(hd_err, vec3_err(r.hessDiag, ex_hd[q]));
+        ho_err = max_or_nan(ho_err, vec3_err(r.hessOff, ex_ho[q]));
     }
 
     let ok = nq > 0
@@ -894,6 +920,7 @@ fn test_6_3_sphere_added_mass_and_release(
             rho: RHO,
             grav: GRAV,
             upwind: 1.0,
+            transom_mode: TransomMode::Wet,
             rtol: 1.0e-7,
             max_pcg_it: 40,
             dt: 0.01,
@@ -1017,6 +1044,8 @@ fn test_6_4_wigley_steady_kajitani(
                 ..SteadyWaveConfig::default()
             },
             transom_mode: TransomMode::Wet,
+            rtol: 1.0e-7,
+            max_pcg_it: 120,
             max_outer: 1,
             max_inner: 35,
             tol: 2.0e-5,
@@ -1071,6 +1100,8 @@ fn test_6_4_wigley_steady_kajitani(
                 ..SteadyWaveConfig::default()
             },
             transom_mode: TransomMode::Wet,
+            rtol: 1.0e-7,
+            max_pcg_it: 120,
             max_outer: 1,
             max_inner: 35,
             tol: 2.0e-5,
@@ -1190,6 +1221,7 @@ fn test_6_5_wigley_iv_seakeeping_raos(
                 rho: RHO,
                 grav: GRAV,
                 upwind: 1.0,
+                transom_mode: TransomMode::Wet,
                 rtol: 1.0e-7,
                 max_pcg_it: 40,
                 t_fade: t_e,
@@ -1395,7 +1427,12 @@ fn test_6_7_npl4b_transom(
     let lcb0 = -(hyd0.moment.y as f64) / (hyd0.force.z as f64).max(1.0e-12);
     let v_err_pct = (v0 - hull.vol_ref_m3).abs() / hull.vol_ref_m3 * 100.0;
     let k1_n = ittc78_form_factor_1pk(l, hull.b_m, hull.t_m, v0, 1, None);
-    let ok_geom = v_err_pct.is_finite() && v_err_pct < 1.0 && a_tr0 > 3.0e-3 && t_tr0 > 0.03;
+    let ok_geom = v_err_pct.is_finite()
+        && v_err_pct < 1.0
+        && a_tr0.is_finite()
+        && a_tr0 > 3.0e-3
+        && t_tr0.is_finite()
+        && t_tr0 > 0.03;
 
     // Part A: Captive wet-stagnation vs auto transom BC (Fn = 0.25..0.45)
     let tank_a = build_scaled_isotropic_grid(l, 0.02, 0.40, None);
@@ -1451,8 +1488,11 @@ fn test_6_7_npl4b_transom(
         let n_wet = rep_a.diagnostics.n_wet_tris;
         let n_ok = rep_a.diagnostics.n_wls_ok;
         let pt_ok = rep_a.diagnostics.converged
+            && rep_a.diagnostics.rms_m.is_finite()
             && rep_a.diagnostics.rms_m < 3.0e-5
+            && cw_wet.is_finite()
             && cw_wet < 0.0
+            && cw_auto.is_finite()
             && cw_auto > 0.5
             && n_wet > 0
             && (n_ok as f64) >= 0.98 * (n_wet as f64);
@@ -1465,7 +1505,10 @@ fn test_6_7_npl4b_transom(
         ok_part_a &= pt_ok;
         cws_auto.push(cw_auto);
     }
-    let ok_rise = cws_auto.len() >= 4 && cws_auto[0] < cws_auto[2] && cws_auto[2] < cws_auto[3];
+    let ok_rise = cws_auto.len() >= 4
+        && cws_auto.iter().all(|v| v.is_finite())
+        && cws_auto[0] < cws_auto[2]
+        && cws_auto[2] < cws_auto[3];
     if !ok_rise && part_a_fail.is_empty() {
         part_a_fail = format!("non-monotonic rise: {:?}", &cws_auto[..4]);
     }
@@ -1501,6 +1544,7 @@ fn test_6_7_npl4b_transom(
                 ..SteadyWaveConfig::default()
             },
             transom_mode: TransomMode::Auto,
+            rtol: 1.0e-7,
             max_pcg_it: 200,
             use_cross: use_cr,
             max_outer: 4,
@@ -1533,7 +1577,7 @@ fn test_6_7_npl4b_transom(
         };
         let trim_pred = -rep.result.trim_deg;
         let rel_err = (ct_pred - ct_efd) / ct_efd;
-        worst_rel_err = worst_rel_err.max(rel_err.abs());
+        worst_rel_err = max_or_nan(worst_rel_err, rel_err.abs());
         ok_part_b &= rep.diagnostics.converged && rel_err.is_finite() && rel_err.abs() < 0.15;
 
         free_rows.push(json!({
@@ -1573,19 +1617,36 @@ fn test_6_7_npl4b_transom(
 // Public Entry Points
 // ============================================================================
 
-fn parse_selected_tests() -> BTreeSet<u32> {
-    if let Ok(val) = std::env::var("LAM_HW_SURFACE_TESTS") {
-        let mut s = BTreeSet::new();
-        for tok in val.split(',') {
-            if let Ok(n) = tok.trim().parse::<u32>() {
-                s.insert(n);
-            }
-        }
-        if !s.is_empty() {
-            return s;
-        }
+fn parse_selected_tests_str(raw: Option<&str>) -> Result<BTreeSet<u32>, String> {
+    const ALLOWED: &[u32] = &[1, 2, 3, 4, 5, 7];
+    let Some(val) = raw else {
+        return Ok(ALLOWED.iter().copied().collect());
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(ALLOWED.iter().copied().collect());
     }
-    [1u32, 2, 3, 4, 5, 7].into_iter().collect()
+    let mut s = BTreeSet::new();
+    for tok in trimmed.split(',') {
+        let t = tok.trim();
+        let n = t.parse::<u32>().map_err(|_| {
+            format!("invalid LAM_HW_SURFACE_TESTS token `{t}` (expected comma-separated subset of 1,2,3,4,5,7)")
+        })?;
+        if !ALLOWED.contains(&n) {
+            return Err(format!(
+                "unsupported LAM_HW_SURFACE_TESTS id `{n}` (supported tests: 1,2,3,4,5,7)"
+            ));
+        }
+        s.insert(n);
+    }
+    Ok(s)
+}
+
+fn parse_selected_tests() -> Result<BTreeSet<u32>, String> {
+    match std::env::var("LAM_HW_SURFACE_TESTS") {
+        Ok(v) => parse_selected_tests_str(Some(&v)),
+        Err(_) => parse_selected_tests_str(None),
+    }
 }
 
 fn resolve_runtime(opts: &ValidateOptions) -> Result<Runtime, String> {
@@ -1602,7 +1663,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let rt = resolve_runtime(opts)?;
     let backend = rt.backend().to_string();
     let surf_k = HullwaveSurfaceKernels::new(&rt).map_err(|e| e.to_string())?;
-    let sel = parse_selected_tests();
+    let sel = parse_selected_tests()?;
     let full = std::env::var("LAM_HW_SURFACE_FULL")
         .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
         .unwrap_or(false);
@@ -1678,4 +1739,27 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
             "test_6_2_wls": v2,
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_selected_tests_str;
+
+    #[test]
+    fn parse_selected_tests_accepts_defaults_and_subsets() {
+        let def = parse_selected_tests_str(None).expect("default tests");
+        assert_eq!(def.into_iter().collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 7]);
+        let sub = parse_selected_tests_str(Some("1, 4, 7")).expect("subset");
+        assert_eq!(sub.into_iter().collect::<Vec<_>>(), vec![1, 4, 7]);
+        let empty = parse_selected_tests_str(Some("   ")).expect("empty falls back to default");
+        assert_eq!(empty.len(), 6);
+    }
+
+    #[test]
+    fn parse_selected_tests_rejects_unknown_and_non_numeric() {
+        assert!(parse_selected_tests_str(Some("6")).is_err());
+        assert!(parse_selected_tests_str(Some("1,8")).is_err());
+        assert!(parse_selected_tests_str(Some("1,foo")).is_err());
+        assert!(parse_selected_tests_str(Some("1,")).is_err());
+    }
 }
