@@ -98,6 +98,58 @@ def ifSdfInterpFluid8Core(c, xm, xp, ym, yp, zm, zp, c110, c101, c011, c111, off
     off,
   )
 
+// Same-phase pressure-gradient impulse for Stage-1 midpoint RK2 equilibrium:
+// matches `ifSdfStretchedAxisPresCorrCore` everywhere inside bulk single-phase water/air
+// (`aNbr == alphaC`) while excluding unprojected free-surface buoyancy jumps (`aNbr != alphaC`).
+def ifSdfRk2AxisPresCorr(alphaC, invRhoC, pRgh, cm, opM, dM, cp, opP, dP, dC, dt) = {
+  val distP = cutFaceDist(dC, dP).max(1.0e-12)
+  val distM = cutFaceDist(dM, dC).max(1.0e-12)
+  val gpP = if (opP > 0.0 && cp._1._1._1.re == alphaC) invRhoC * opP * (cp._2._2._1.x - pRgh) / distP else 0.0
+  val gpM = if (opM > 0.0 && cm._1._1._1.re == alphaC) invRhoC * opM * (pRgh - cm._2._2._1.x) / distM else 0.0
+  0.5 * dt * (gpP + gpM)
+}
+
+// Shared Stage-1 midpoint velocity for 2-stage RK2 momentum predictor:
+// includes `viscAcc - grad(pRgh)/rho - advTot/denomAdv` so bulk steady-state
+// equilibria (`R(u^n) == 0`) satisfy `velHalf == velC` (zero O(dt) steady-state splitting
+// error), perturbations see exact Midpoint RK2 (`max|G| == 1.0`), and the wall-shear sink
+// `wallAcc` is applied once in Stage 2 for exact discrete Newton's 3rd law on uniform flow.
+def ifSdfRk2VelHalf(
+  alphaC, invRhoC, velC, pRgh, bc, uInf, dC, dt,
+  xm1, xp1, ym1, yp1, zm1, zp1,
+  opXm1, opXp1, opYm1, opYp1, opZm1, opZp1,
+  dXm, dXp, dYm, dYp, dZm, dZp,
+  viscAcc, advTot, denomAdv,
+) = {
+  val corrX = ifSdfRk2AxisPresCorr(alphaC, invRhoC, pRgh, xm1, opXm1, dXm, xp1, opXp1, dXp, dC.x, dt)
+  val corrY = ifSdfRk2AxisPresCorr(alphaC, invRhoC, pRgh, ym1, opYm1, dYm, yp1, opYp1, dYp, dC.y, dt)
+  val corrZ = ifSdfRk2AxisPresCorr(alphaC, invRhoC, pRgh, zm1, opZm1, dZm, zp1, opZp1, dZp, dC.z, dt)
+  val dRaw = (viscAcc - advTot * (1.0 / denomAdv)) * (0.5 * dt) - Vec3(corrX, corrY, corrZ) * 0.5
+  val invDt = 2.5 / dt.max(1.0e-12)
+  val uCapX = dC.x * invDt
+  val uCapY = dC.y * invDt
+  val uCapZ = dC.z * invDt
+  val clamped = velC + Vec3(dRaw.x.clamp(-uCapX, uCapX), dRaw.y.clamp(-uCapY, uCapY), dRaw.z.clamp(-uCapZ, uCapZ))
+  if (bc > 0.0) clamped.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else clamped
+}
+
+// Shared connectivity-masked 2x2x2 octant fluid-only velocity interpolation for an external
+// velocity field (Stage-2 midpoint RK2 GCIBM ghost velocities on `velHalf`).
+def ifSdfInterpVel8Core(
+  c, xm, xp, ym, yp, zm, zp, c110, c101, c011, c111,
+  vc, vxm, vxp, vym, vyp, vzm, vzp, v110, v101, v011, v111,
+  off,
+) =
+  gcibmInterpFluid8Connected(
+    vc, c._2._2._2,
+    vxm, xm._2._2._2, sdfIsPActive(xm), vxp, xp._2._2._2, sdfIsPActive(xp),
+    vym, ym._2._2._2, sdfIsPActive(ym), vyp, yp._2._2._2, sdfIsPActive(yp),
+    vzm, zm._2._2._2, sdfIsPActive(zm), vzp, zp._2._2._2, sdfIsPActive(zp),
+    v110, c110._2._2._2, sdfIsPActive(c110), v101, c101._2._2._2, sdfIsPActive(c101),
+    v011, c011._2._2._2, sdfIsPActive(c011), v111, c111._2._2._2, sdfIsPActive(c111),
+    off,
+  )
+
 // Fluid-side Spalding (1961) wall-law solver on GCIBM cut cells given pre-interpolated outer
 // fluid-side probe velocity `uRef` at `x_C + nHat * dx` (`yRef = phiC + dx` when fluid neighbors
 // contribute, falling back to `yRef = phiC` in 1-cell-wide gaps where `uRef == velC`).
@@ -123,10 +175,12 @@ def ifSdfApplyWallAndBc(velPred, bc, uTau, dArea, tHat, uInf, dt, dv) = {
   if (bc > 0.0) velDamped.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else velDamped
 }
 
-// Free-surface-blended bounded 3rd-order QUICK/LUST + 2nd-order TVD-MC face reconstruction
-// (delegated to `stdlib.vof.vofQuickTvdFaceVec3` + `vofQuickCflWeight`).
-def ifSdfAdvFace(qL, qR, dq, dupPos, dupNeg, uFn, dtOverDx, wQuick) =
-  vofQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, vofQuickCflWeight(uFn.abs * dtOverDx), wQuick)
+// Free-surface-blended bounded 3rd-order spatial QUICK + 2nd-order TVD-MC face reconstruction
+// (delegated to `stdlib.vof.vofQuickTvdFaceVec3` + `vofQuickCflWeight` / `vofQuickSpatialCflWeight`).
+def ifSdfAdvFace(qL, qR, dq, dupPos, dupNeg, uFn, dtOverDx, wQuick) = {
+  val coF = uFn.abs * dtOverDx
+  vofQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, vofQuickCflWeight(coF), vofQuickSpatialCflWeight(coF), wQuick)
+}
 
 def ifSdfLesGradAxisCore(alpha, velC, cm1, cp1, uMEff, uPEff, opM1, opP1, cutM1, cutP1, distM, distP) = {
   val invSpan = 1.0 / (distM + distP).max(1.0e-12)
@@ -227,22 +281,24 @@ def ifSdfMomAxisUnified(
   ((advQ, viscDiff), (wallF, (dDiffW + dDiffE) * invDc))
 }
 
-def if2SdfMomLesCore(
+def if2SdfMomLesStage1Core(
   c, xm1, xp1, ym1, yp1, zm1, zp1,
   xm2, xp2, ym2, yp2, zm2, zp2,
   dC, dXm, dXp, dYm, dYp, dZm, dZp,
   gcibm, cfg,
 ) = {
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  val zeroC = Complex(0.0, 0.0)
   val bc = c._1._1._2.im
   if (bc <= -0.5) {
-    val velOut = if (bc < -1.75) zm1._2._1 else Vec3(0.0, 0.0, 0.0)
-    (((Complex(c._1._1._1.re, 0.0), c._1._1._2), c._1._2), (velOut, c._2._2))
+    val velOut = if (bc < -1.75) zm1._2._1 else zeroV3
+    (velOut, (zeroV3, zeroC))
   } else {
     val dt = cfg._1.re
     val phi = c._1._2.re
     val alpha = c._1._1._1.re
     if (phi <= 0.0) {
-      (((Complex(alpha, 0.0), c._1._1._2), c._1._2), (Vec3(0.0, 0.0, 0.0), c._2._2))
+      (zeroV3, (zeroV3, zeroC))
     } else {
       val uInf = cfg._2._1.re
       val dMin = cutCellMinWidth(dC).max(1.0e-6)
@@ -315,11 +371,129 @@ def if2SdfMomLesCore(
       val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invRhoC) * dt)
       val denomAdv = 1.0 + (co3d - 0.55).posPart
       val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * invRhoC
-      val qPred = velC + (viscAcc - advTot * (1.0 / denomAdv)) * dt
       val dv = cutCellVol(dC)
-      val velOut = ifSdfApplyWallAndBc(qPred, bc, utNut.re, dArea, tHat, uInf, dt, dv)
+      val wallAcc = if (dArea > 0.0) tHat * (-utNut.re.sq * dArea / dv.max(1.0e-18)) else zeroV3
+      val baseAcc = viscAcc + wallAcc
+      val velHalf = ifSdfRk2VelHalf(
+        alpha, invRhoC, velC, c._2._2._1.x, bc, uInf, dC, dt,
+        xm1, xp1, ym1, yp1, zm1, zp1,
+        opXm1, opXp1, opYm1, opYp1, opZm1, opZp1,
+        dXm, dXp, dYm, dYp, dZm, dZp,
+        viscAcc, advTot, denomAdv,
+      )
+      (velHalf, (baseAcc, Complex(nuSgs, wQuick)))
+    }
+  }
+}
 
-      (((Complex(alpha, nuSgs), c._1._1._2), c._1._2), (velOut, c._2._2))
+// Stage-2 midpoint RK2 advection axis operator on `velHalf` (shared by stretched LES & SST,
+// preserving exact Stage-1 Spalding-slip GCIBM cut-face ghost velocities `uMEff, uPEff`).
+def ifSdfRk2AdvAxis(
+  velH, rhoC, cm1, cp1, vm2, uMEff, uPEff, vp2,
+  opM1, opP1, cutM1, cutP1, opM2, opP2, ax, dM, dC, dP, dt, wQuick,
+) = {
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  val hasM = opM1 > 0.0 || cutM1
+  val hasP = opP1 > 0.0 || cutP1
+  val dqW = velH - uMEff
+  val dqE = uPEff - velH
+  val distM = cutFaceDist(dM, dC).max(1.0e-12)
+  val distP = cutFaceDist(dC, dP).max(1.0e-12)
+  val advW = if (opM1 > 0.0) {
+    val rhoM = rhoOf(cm1._1._1._1.re)
+    val wL = dC / (dM + dC).max(1.0e-12)
+    val wR = 1.0 - wL
+    val ufw = (uMEff * (rhoM * wL) + velH * (rhoC * wR)) * (1.0 / (rhoM * wL + rhoC * wR).max(1.0e-12))
+    val uWn = axisComp(ufw, ax)
+    if (uWn != 0.0) {
+      val dupPosW = v3Select(opM2 > 0.0, uMEff - vm2, dqW)
+      val dupNegW = v3Select(hasP, -dqE, -dqW)
+      val qw = ifSdfAdvFace(uMEff, velH, dqW, dupPosW, dupNegW, uWn, dt / distM, wQuick)
+      (velH - qw) * uWn
+    } else {
+      zeroV3
+    }
+  } else {
+    zeroV3
+  }
+  val advE = if (opP1 > 0.0) {
+    val rhoP = rhoOf(cp1._1._1._1.re)
+    val wL = dP / (dC + dP).max(1.0e-12)
+    val wR = 1.0 - wL
+    val ufe = (velH * (rhoC * wL) + uPEff * (rhoP * wR)) * (1.0 / (rhoC * wL + rhoP * wR).max(1.0e-12))
+    val uEn = axisComp(ufe, ax)
+    if (uEn != 0.0) {
+      val dupPosE = v3Select(hasM, dqW, dqE)
+      val dupNegE = v3Select(opP2 > 0.0, uPEff - vp2, -dqE)
+      val qe = ifSdfAdvFace(velH, uPEff, dqE, dupPosE, dupNegE, uEn, dt / distP, wQuick)
+      (qe - velH) * uEn
+    } else {
+      zeroV3
+    }
+  } else {
+    zeroV3
+  }
+  (advE + advW) * (1.0 / dC.max(1.0e-12))
+}
+
+def if2SdfStretchedRk2FinalCell(s1, m1, vm2_6, op2_6, uGhosts, cfg) = {
+  val ((vmXm2, vmXp2), ((vmYm2, vmYp2), (vmZm2, vmZp2))) = vm2_6
+  val ((opXm2v, opXp2v), ((opYm2v, opYp2v), (opZm2v, opZp2v))) = op2_6
+  val ((uXmE, uXpE), ((uYmE, uYpE), (uZmE, uZpE))) = uGhosts
+  val c = s1.c._1
+  val dC = s1.c._2
+  val bc = c._1._1._2.im
+  if (bc <= -0.5) {
+    val velOut = if (bc < -1.75) s1.zm._1._2._1 else Vec3(0.0, 0.0, 0.0)
+    (((((Complex(c._1._1._1.re, 0.0), c._1._1._2), c._1._2), (velOut, c._2._2)), dC))
+  } else {
+    val phi = c._1._2.re
+    val alpha = c._1._1._1.re
+    if (phi <= 0.0) {
+      (((((Complex(alpha, 0.0), c._1._1._2), c._1._2), (Vec3(0.0, 0.0, 0.0), c._2._2)), dC))
+    } else {
+      val dt = cfg._1.re
+      val uInf = cfg._2._1.re
+      val velC = c._2._1
+      val velH = m1.c._1
+      val baseAcc = m1.c._2._1
+      val nuNew = m1.c._2._2.re
+      val wQuick = m1.c._2._2.im
+      val rhoC = rhoOf(alpha)
+      val openC = c._2._2._2
+      val xm1 = s1.xm._1
+      val xp1 = s1.xp._1
+      val ym1 = s1.ym._1
+      val yp1 = s1.yp._1
+      val zm1 = s1.zm._1
+      val zp1 = s1.zp._1
+      val opXm1 = sdfFaceOpenBin(xm1, xm1._2._2._2.x)
+      val opXp1 = sdfFaceOpenBin(xp1, openC.x)
+      val opYm1 = sdfFaceOpenBin(ym1, ym1._2._2._2.y)
+      val opYp1 = sdfFaceOpenBin(yp1, openC.y)
+      val opZm1 = sdfFaceOpenBin(zm1, zm1._2._2._2.z)
+      val opZp1 = sdfFaceOpenBin(zp1, openC.z)
+      val cutXm1 = sdfFaceIsBodyCut(xm1, xm1._2._2._2.x)
+      val cutXp1 = sdfFaceIsBodyCut(xp1, openC.x)
+      val cutYm1 = sdfFaceIsBodyCut(ym1, ym1._2._2._2.y)
+      val cutYp1 = sdfFaceIsBodyCut(yp1, openC.y)
+      val cutZm1 = sdfFaceIsBodyCut(zm1, zm1._2._2._2.z)
+      val cutZp1 = sdfFaceIsBodyCut(zp1, openC.z)
+      val opXm2 = select(opXm2v._1 > 0.5 && opXm2v._2.x > 0.0, 1.0, 0.0)
+      val opXp2 = select(opXp2v._1 > 0.5 && xp1._2._2._2.x > 0.0, 1.0, 0.0)
+      val opYm2 = select(opYm2v._1 > 0.5 && opYm2v._2.y > 0.0, 1.0, 0.0)
+      val opYp2 = select(opYp2v._1 > 0.5 && yp1._2._2._2.y > 0.0, 1.0, 0.0)
+      val opZm2 = select(opZm2v._1 > 0.5 && opZm2v._2.z > 0.0, 1.0, 0.0)
+      val opZp2 = select(opZp2v._1 > 0.5 && zp1._2._2._2.z > 0.0, 1.0, 0.0)
+
+      val adv0 = ifSdfRk2AdvAxis(velH, rhoC, xm1, xp1, vmXm2, uXmE, uXpE, vmXp2, opXm1, opXp1, cutXm1, cutXp1, opXm2, opXp2, 0, s1.xm._2.x, dC.x, s1.xp._2.x, dt, wQuick)
+      val adv1 = ifSdfRk2AdvAxis(velH, rhoC, ym1, yp1, vmYm2, uYmE, uYpE, vmYp2, opYm1, opYp1, cutYm1, cutYp1, opYm2, opYp2, 1, s1.ym._2.y, dC.y, s1.yp._2.y, dt, wQuick)
+      val adv2 = ifSdfRk2AdvAxis(velH, rhoC, zm1, zp1, vmZm2, uZmE, uZpE, vmZp2, opZm1, opZp1, cutZm1, cutZp1, opZm2, opZp2, 2, s1.zm._2.z, dC.z, s1.zp._2.z, dt, wQuick)
+      val co3d2 = (velH.x.abs / dC.x + velH.y.abs / dC.y + velH.z.abs / dC.z) * dt
+      val denomAdv2 = 1.0 + (co3d2 - 0.55).posPart
+      val qPred = velC + (baseAcc - (adv0 + adv1 + adv2) * (1.0 / denomAdv2)) * dt
+      val velOut = if (bc > 0.0) qPred.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else qPred
+      (((((Complex(alpha, nuNew), c._1._1._2), c._1._2), (velOut, c._2._2)), dC))
     }
   }
 }
@@ -557,15 +731,14 @@ def ifSdfStretchedGcibmGeom(s1, phi2) = {
 def ifSdfStretchedInterpFluid8Cells(s1, c110, c101, c011, c111, off) =
   ifSdfInterpFluid8Core(s1.c._1, s1.xm._1, s1.xp._1, s1.ym._1, s1.yp._1, s1.zm._1, s1.zp._1, c110, c101, c011, c111, off)
 
-def if2SdfStretchedMomLesCell(s1, nbr6_2, gcibm, cfg) = {
+def if2SdfStretchedMomLesStage1Cell(s1, nbr6_2, gcibm, cfg) = {
   val ((xm2s, xp2s), ((ym2s, yp2s), (zm2s, zp2s))) = nbr6_2
-  val cOut = if2SdfMomLesCore(
+  if2SdfMomLesStage1Core(
     s1.c._1, s1.xm._1, s1.xp._1, s1.ym._1, s1.yp._1, s1.zm._1, s1.zp._1,
     xm2s._1, xp2s._1, ym2s._1, yp2s._1, zm2s._1, zp2s._1,
     s1.c._2, s1.xm._2.x, s1.xp._2.x, s1.ym._2.y, s1.yp._2.y, s1.zm._2.z, s1.zp._2.z,
     gcibm, cfg,
   )
-  (cOut, s1.c._2)
 }
 
 def if3SdfStretchedAxisDivCore(
@@ -890,8 +1063,8 @@ def if6SdfStretchedForceCell(s, wallInfo, apC, apZp) = {
   if6SdfWrenchToForce(s.c._1, cutCellVol(s.c._2), wk, f)
 }
 
-// Menter (2003) k-omega SST momentum predictor on stretched (`IfSdfSCell`) grids.
-def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
+// Menter (2003) k-omega SST momentum predictor Stage 1 on stretched (`IfSdfSCell`) grids.
+def if2SdfStretchedMomSstStage1Cell(s1, kw1, nbr6_2, gcibm, cfg) = {
   val ((xm2s, xp2s), ((ym2s, yp2s), (zm2s, zp2s))) = nbr6_2
   val c = s1.c._1
   val dC = s1.c._2
@@ -908,16 +1081,17 @@ def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
   val dZm = s1.zm._2.z
   val dZp = s1.zp._2.z
   val bc = c._1._1._2.im
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
   val zeroKw = Complex(0.0, 0.0)
   if (bc <= -0.5) {
-    val velOut = if (bc < -1.75) zm1._2._1 else Vec3(0.0, 0.0, 0.0)
-    (((((Complex(c._1._1._1.re, 0.0), c._1._1._2), c._1._2), (velOut, c._2._2)), dC), zeroKw)
+    val velOut = if (bc < -1.75) zm1._2._1 else zeroV3
+    ((velOut, (zeroV3, zeroKw)), zeroKw)
   } else {
     val dt = cfg._1.re
     val phi = c._1._2.re
     val alpha = c._1._1._1.re
     if (phi <= 0.0) {
-      (((((Complex(alpha, 0.0), c._1._1._2), c._1._2), (Vec3(0.0, 0.0, 0.0), c._2._2)), dC), zeroKw)
+      ((zeroV3, (zeroV3, zeroKw)), zeroKw)
     } else {
       val uInf = cfg._2._1.re
       val dMin = cutCellMinWidth(dC).max(1.0e-6)
@@ -999,11 +1173,17 @@ def if2SdfStretchedMomSstCell(s1, kw1, nbr6_2, gcibm, cfg) = {
       val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * invRhoC
       val advTot = adv0 + adv1 + adv2
       val denomAdv = 1.0 + (co3d - 0.55).posPart
-      val qPred = velC + (viscAcc - advTot * (1.0 / denomAdv)) * dt
       val dv = cutCellVol(dC)
-      val velOut = ifSdfApplyWallAndBc(qPred, bc, utNut.re, dArea, tHat, uInf, dt, dv)
-
-      (((((Complex(alpha, nuNew), c._1._1._2), c._1._2), (velOut, c._2._2)), dC), kwOut)
+      val wallAcc = if (dArea > 0.0) tHat * (-utNut.re.sq * dArea / dv.max(1.0e-18)) else zeroV3
+      val baseAcc = viscAcc + wallAcc
+      val velHalf = ifSdfRk2VelHalf(
+        alpha, invRhoC, velC, c._2._2._1.x, bc, uInf, dC, dt,
+        xm1, xp1, ym1, yp1, zm1, zp1,
+        opXm1, opXp1, opYm1, opYp1, opZm1, opZp1,
+        dXm, dXp, dYm, dYp, dZm, dZp,
+        viscAcc, advTot, denomAdv,
+      )
+      ((velHalf, (baseAcc, Complex(nuNew, wQuick))), kwOut)
     }
   }
 }

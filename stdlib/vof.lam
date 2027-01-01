@@ -225,7 +225,14 @@ def vofQuickCflWeight(coF) = {
   1.0 - c1
 }
 
-def vofQuickTvdFaceScalar(qL, qR, dq, dupPos, dupNeg, pos, wF, wQuick) = {
+// Pure spatial QUICK CFL guard for single-phase bulk flow (`wQuick -> 1`): preserves exact
+// 3rd-order spatial reconstruction (`wQ = 1.0`, zero O(dx) steady-state upwind diffusion) up to
+// `coF <= 0.65`, ramping smoothly to upwind at high local CFL (`coF >= 1.05`). Paired with
+// 2-stage midpoint RK2 momentum advection (`max |G| == 1.000` for `C <= 0.90`).
+def vofQuickSpatialCflWeight(coF) =
+  (1.0 - (coF - 0.65).posPart * 2.5).clamp(0.0, 1.0)
+
+def vofQuickTvdFaceScalar(qL, qR, dq, dupPos, dupNeg, pos, wF, wQ, wQuick) = {
   val qD = select(pos, qL, qR)
   val dDn = select(pos, dq, -dq)
   val dUp = select(pos, dupPos, dupNeg)
@@ -233,19 +240,19 @@ def vofQuickTvdFaceScalar(qL, qR, dq, dupPos, dupNeg, pos, wF, wQuick) = {
   val a = s * dUp
   val b = (s * dDn).posPart
   val qTvd = qD + wF * s * (a.min(b).min(0.25 * (a + b)))
-  val qQuickRaw = qD + wF * (0.375 * dDn + 0.125 * dUp)
-  val qLo = qL.min(qR) - 0.25 * dq.abs
-  val qHi = qL.max(qR) + 0.25 * dq.abs
+  val qQuickRaw = qD + wQ * (0.375 * dDn + 0.125 * dUp)
+  val qLo = qL.min(qR)
+  val qHi = qL.max(qR)
   val qQuick = qQuickRaw.clamp(qLo, qHi)
   lerp(qTvd, qQuick, wQuick)
 }
 
-def vofQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, wF, wQuick) = {
+def vofQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, wF, wQ, wQuick) = {
   val pos = uFn >= 0.0
   Vec3(
-    vofQuickTvdFaceScalar(qL.x, qR.x, dq.x, dupPos.x, dupNeg.x, pos, wF, wQuick),
-    vofQuickTvdFaceScalar(qL.y, qR.y, dq.y, dupPos.y, dupNeg.y, pos, wF, wQuick),
-    vofQuickTvdFaceScalar(qL.z, qR.z, dq.z, dupPos.z, dupNeg.z, pos, wF, wQuick),
+    vofQuickTvdFaceScalar(qL.x, qR.x, dq.x, dupPos.x, dupNeg.x, pos, wF, wQ, wQuick),
+    vofQuickTvdFaceScalar(qL.y, qR.y, dq.y, dupPos.y, dupNeg.y, pos, wF, wQ, wQuick),
+    vofQuickTvdFaceScalar(qL.z, qR.z, dq.z, dupPos.z, dupNeg.z, pos, wF, wQ, wQuick),
   )
 }
 

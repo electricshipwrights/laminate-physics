@@ -1005,15 +1005,120 @@ def ifSdfStretchedGcibmPrepView[N](
   }
 }
 
+type IfRk2Mid = (Vec3[F32], (Vec3[F32], Complex[F32]))
+
+def ifSdfStretchedRk2GcibmVel6View[N](
+  grid:   Buf[IfSdfSCell, N],
+  midBuf: Buf[IfRk2Mid, N],
+  dims:   (I32, I32, I32),
+): View[IfSdfVel6, N] = {
+  val phi2 = pullNbr6K(grid.view.map { sc => sc._1._1._2.re }, dims, 2)
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  View.map(0 until N, grid.stencil6(dims, Halo.Periodic), midBuf.stencil6(dims, Halo.Periodic), phi2) { (idx, s1, m1, p2) =>
+    val c = s1.c._1
+    val dC = s1.c._2
+    val xm = s1.xm._1
+    val xp = s1.xp._1
+    val ym = s1.ym._1
+    val yp = s1.yp._1
+    val zm = s1.zm._1
+    val zp = s1.zp._1
+    val (nHat, (_, anyCut)) = ifSdfStretchedGcibmGeom(s1, p2)
+    val initV6: IfSdfVel6 = ((m1.xm._1, m1.xp._1), ((m1.ym._1, m1.yp._1), (m1.zm._1, m1.zp._1)))
+    if (!anyCut || !sdfIsFluid(c)) {
+      initV6
+    } else {
+      val phiC = c._1._2.re
+      val alphaC = c._1._1._1.re
+      val nuMolC = muOf(alphaC) / rhoOf(alphaC)
+      val openC = c._2._2._2
+      val cutXm = sdfFaceIsBodyCut(xm, xm._2._2._2.x)
+      val cutXp = sdfFaceIsBodyCut(xp, openC.x)
+      val cutYm = sdfFaceIsBodyCut(ym, ym._2._2._2.y)
+      val cutYp = sdfFaceIsBodyCut(yp, openC.y)
+      val cutZm = sdfFaceIsBodyCut(zm, zm._2._2._2.z)
+      val cutZp = sdfFaceIsBodyCut(zp, openC.z)
+
+      val dXm = cutFaceDist(s1.xm._2.x, dC.x).max(1.0e-12)
+      val dXp = cutFaceDist(dC.x, s1.xp._2.x).max(1.0e-12)
+      val dYm = cutFaceDist(s1.ym._2.y, dC.y).max(1.0e-12)
+      val dYp = cutFaceDist(dC.y, s1.yp._2.y).max(1.0e-12)
+      val dZm = cutFaceDist(s1.zm._2.z, dC.z).max(1.0e-12)
+      val dZp = cutFaceDist(dC.z, s1.zp._2.z).max(1.0e-12)
+
+      (0 until 6).foldLeft(initV6) { (v6Acc, k) =>
+        val ((u0, u1), ((u2, u3), (u4, u5))) = v6Acc
+        val activeK = select(
+          k == 0, cutXm,
+          select(k == 1, cutXp,
+          select(k == 2, cutYm,
+          select(k == 3, cutYp,
+          select(k == 4, cutZm, cutZp)))),
+        )
+        if (!activeK) {
+          v6Acc
+        } else {
+          val rx: F32 = select(k == 0, -1.0, select(k == 1, 1.0, 0.0))
+          val ry: F32 = select(k == 2, -1.0, select(k == 3, 1.0, 0.0))
+          val rz: F32 = select(k == 4, -1.0, select(k == 5, 1.0, 0.0))
+          val (off, (alphaN, (_, dIpPhys))) = gcibmGhostMirrorStretched(phiC, dXm, dXp, dYm, dYp, dZm, dZp, rx, ry, rz, nHat, 0.25)
+          val (((idx110, idx101), (idx011, idx111)), ((needXY, needXZ), (needYZ, needXYZ))) = ifSdfOctantIdx(idx, dims, off)
+          val c110 = if (needXY) grid(idx110)._1 else c
+          val c101 = if (needXZ) grid(idx101)._1 else c
+          val c011 = if (needYZ) grid(idx011)._1 else c
+          val c111 = if (needXYZ) grid(idx111)._1 else c
+          val v110 = if (needXY) midBuf(idx110)._1 else m1.c._1
+          val v101 = if (needXZ) midBuf(idx101)._1 else m1.c._1
+          val v011 = if (needYZ) midBuf(idx011)._1 else m1.c._1
+          val v111 = if (needXYZ) midBuf(idx111)._1 else m1.c._1
+          val (uIp, _) = ifSdfInterpVel8Core(
+            c, xm, xp, ym, yp, zm, zp, c110, c101, c011, c111,
+            m1.c._1, m1.xm._1, m1.xp._1, m1.ym._1, m1.yp._1, m1.zm._1, m1.zp._1, v110, v101, v011, v111,
+            off,
+          )
+          val uT = uIp - nHat * uIp.dot(nHat)
+          val sf = spaldingSlipFrac(uT.normSq.sqrt, dIpPhys, nuMolC)
+          val uOut = gcibmGhostVel(uIp, zeroV3, nHat, alphaN, sf)
+          (
+            (if (k == 0) uOut else u0, if (k == 1) uOut else u1),
+            ((if (k == 2) uOut else u2, if (k == 3) uOut else u3), (if (k == 4) uOut else u4, if (k == 5) uOut else u5)),
+          )
+        }
+      }
+    }
+  }
+}
+
+def if2SdfStretchedRk2Finish[N](
+  grid:   Buf[IfSdfSCell, N],
+  midBuf: Buf[IfRk2Mid, N],
+  dims:   (I32, I32, I32),
+  cfg:    IfCfg,
+): Buf[IfSdfSCell, N] = {
+  val vm2View = pullNbr6K(midBuf.view.map { m => m._1 }, dims, 2)
+  val op2View = pullNbr6K(grid.view.map { sc => (sdfActP(sc._1), sc._1._2._2._2) }, dims, 2)
+  val uGhostView = ifSdfStretchedRk2GcibmVel6View(grid, midBuf, dims)
+  View.map(
+    grid.stencil6(dims, Halo.Periodic),
+    midBuf.stencil6(dims, Halo.Periodic),
+    vm2View,
+    op2View,
+    uGhostView,
+  ) { (s1, m1, vm2, op2, uGhosts) =>
+    if2SdfStretchedRk2FinalCell(s1, m1, vm2, op2, uGhosts, cfg)
+  }.toBuf
+}
+
 kernel def if2_sdf_stretched_mom_les_predict[N](
   grid: Buf[IfSdfSCell, N],
   dims: (I32, I32, I32),
   cfg:  IfCfg,
 ): Buf[IfSdfSCell, N] = {
   val gcibmView = ifSdfStretchedGcibmPrepView(grid, dims, true)
-  View.map(grid.stencil6(dims, Halo.Periodic), pullNbr6K(grid.view, dims, 2), gcibmView) { (s1, n2, gcibm) =>
-    if2SdfStretchedMomLesCell(s1, n2, gcibm, cfg)
+  val midBuf = View.map(grid.stencil6(dims, Halo.Periodic), pullNbr6K(grid.view, dims, 2), gcibmView) { (s1, n2, gcibm) =>
+    if2SdfStretchedMomLesStage1Cell(s1, n2, gcibm, cfg)
   }.toBuf
+  if2SdfStretchedRk2Finish(grid, midBuf, dims, cfg)
 }
 
 // Menter (2003) k-omega SST momentum predictor on rectilinear stretched grids (`IfSdfSCell`)
@@ -1025,14 +1130,15 @@ kernel def if2_sdf_stretched_mom_sst_predict[N](
   cfg:  IfCfg,
 ): (Buf[IfSdfSCell, N], Buf[Complex[F32], N]) = {
   val gcibmView = ifSdfStretchedGcibmPrepView(grid, dims, true)
-  View.map(
+  val (midBuf, kwOut) = View.map(
     grid.stencil6(dims, Halo.Periodic),
     kw.stencil6(dims, Halo.Periodic),
     pullNbr6K(grid.view, dims, 2),
     gcibmView,
   ) { (s1, kw1, n2, gcibm) =>
-    if2SdfStretchedMomSstCell(s1, kw1, n2, gcibm, cfg)
+    if2SdfStretchedMomSstStage1Cell(s1, kw1, n2, gcibm, cfg)
   }.toBufs
+  (if2SdfStretchedRk2Finish(grid, midBuf, dims, cfg), kwOut)
 }
 
 kernel def if3_sdf_stretched_prgh_rhs_init[N](

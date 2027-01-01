@@ -397,9 +397,9 @@ def sk2MomFaceCore(
     val wF = vofQuickCflWeight(uFn.abs * dtOverDist) * opFace
     val dq = if (isEast) qNbr - velC else velC - qNbr
     val qF = if (isEast) {
-      vofQuickTvdFaceVec3(velC, qNbr, dq, (velC - qOpp) * opOpp, (qNbr - qNbr2) * op2, uFn, wF, wQuick)
+      vofQuickTvdFaceVec3(velC, qNbr, dq, (velC - qOpp) * opOpp, (qNbr - qNbr2) * op2, uFn, wF, wF, wQuick)
     } else {
-      vofQuickTvdFaceVec3(qNbr, velC, dq, (qNbr - qNbr2) * op2, (velC - qOpp) * opOpp, uFn, wF, wQuick)
+      vofQuickTvdFaceVec3(qNbr, velC, dq, (qNbr - qNbr2) * op2, (velC - qOpp) * opOpp, uFn, wF, wF, wQuick)
     }
     val muN = muOf(aNbr) + rhoN * (nbr1._1._1._1.im + vofAirStabNu(aNbr, qNbr, dN))
     val muf = harmMean(muC, muN) * opFace
