@@ -118,8 +118,8 @@ fn parse_only_str(raw: &str) -> Result<(bool, bool, bool, bool, bool, bool), Str
 }
 
 fn parse_foil_res(raw: &str) -> Result<String, String> {
-    let s = raw.trim();
-    match s {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
         "" | "8mm" => Ok("8mm".to_string()),
         "5mm" => Ok("5mm".to_string()),
         "3.5mm" => Ok("3.5mm".to_string()),
@@ -127,6 +127,34 @@ fn parse_foil_res(raw: &str) -> Result<String, String> {
             "unknown LAM_HUMMINGBIRD_FOIL_RES `{other}` (expected 8mm, 5mm, or 3.5mm)"
         )),
     }
+}
+
+fn parse_z_shift_str(raw: &str) -> Result<f64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(0.0);
+    }
+    let v: f64 = trimmed
+        .parse()
+        .map_err(|_| format!("invalid LAM_HUMMINGBIRD_FOIL_Z_SHIFT=`{raw}`"))?;
+    if !v.is_finite() {
+        return Err(format!("non-finite LAM_HUMMINGBIRD_FOIL_Z_SHIFT=`{raw}`"));
+    }
+    Ok(v)
+}
+
+fn min_or_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+fn py_bool(v: bool) -> &'static str {
+    if v { "True" } else { "False" }
 }
 
 fn parse_env_string(key: &str) -> Result<Option<String>, String> {
@@ -150,17 +178,8 @@ fn parse_config_from_env() -> Result<HbConfig, String> {
         None => "8mm".to_string(),
     };
     let foil_z_shift = match parse_env_string("LAM_HUMMINGBIRD_FOIL_Z_SHIFT")? {
-        Some(raw) if !raw.trim().is_empty() => {
-            let v: f64 = raw
-                .trim()
-                .parse()
-                .map_err(|_| format!("invalid LAM_HUMMINGBIRD_FOIL_Z_SHIFT=`{raw}`"))?;
-            if !v.is_finite() {
-                return Err(format!("non-finite LAM_HUMMINGBIRD_FOIL_Z_SHIFT=`{raw}`"));
-            }
-            v
-        }
-        _ => 0.0,
+        Some(raw) => parse_z_shift_str(&raw)?,
+        None => 0.0,
     };
     Ok(HbConfig {
         run_hydro,
@@ -326,6 +345,129 @@ fn check_if_cells_finite(cells: &[IfSdfSCell], label: &str) -> Result<(), String
     Ok(())
 }
 
+/// Checks SDF body clearance to all 6 InterFoam tank walls (port of `lam_sim.check_wall_clearance`).
+///
+/// Wall cells satisfy `-1.125 < bc <= -0.5` with inward neighbor `bc > -0.5`.
+/// The gap in cells is `phi / dx - 0.5`. Walls listed in `allow` are ignored.
+fn check_if_wall_clearance(
+    cells: &[IfSdfSCell],
+    dims: [usize; 3],
+    dx: f64,
+    allow: &[&str],
+    min_cells: f64,
+    label: &str,
+    raise_on_contact: bool,
+) -> Result<BTreeMap<&'static str, f64>, String> {
+    let [nx, ny, nz] = dims;
+    if nx < 2 || ny < 2 || nz < 2 || cells.len() != nx * ny * nz || !dx.is_finite() || dx <= 0.0 {
+        return Err(format!("{label}: invalid grid dims {dims:?} or dx={dx} for wall clearance check"));
+    }
+    let strides = [ny * nz, nz, 1usize];
+    let names = ["-x", "+x", "-y", "+y", "floor", "lid"];
+    let mut gaps = BTreeMap::new();
+    for (s, &name) in names.iter().enumerate() {
+        let ax = s / 2;
+        let a = (ax + 1) % 3;
+        let b = (ax + 2) % 3;
+        let base = if s % 2 == 1 { (dims[ax] - 1) * strides[ax] } else { 0 };
+        let inward: isize = if s % 2 == 1 { -(strides[ax] as isize) } else { strides[ax] as isize };
+        let mut min_gap = f64::INFINITY;
+        let mut found_wall = false;
+        for i in 0..dims[a] {
+            for j in 0..dims[b] {
+                let idx = base + i * strides[a] + j * strides[b];
+                let bc = cells[idx]._1._1._1._2.im as f64;
+                if bc <= -1.125 || bc > -0.5 {
+                    continue;
+                }
+                let idx_in = (idx as isize + inward) as usize;
+                let bc_in = cells[idx_in]._1._1._1._2.im as f64;
+                if bc_in <= -0.5 {
+                    continue;
+                }
+                let phi = cells[idx]._1._1._2.re as f64;
+                let g = phi / dx - 0.5;
+                found_wall = true;
+                min_gap = min_or_nan(min_gap, g);
+            }
+        }
+        if found_wall {
+            gaps.insert(name, min_gap);
+        }
+    }
+    let mut touching = Vec::new();
+    let mut close = Vec::new();
+    for (&name, &g) in &gaps {
+        if allow.contains(&name) {
+            continue;
+        }
+        if !g.is_finite() || g < 0.5 {
+            touching.push(format!("{name} (gap {g:.2} cells)"));
+        } else if g < min_cells {
+            close.push(format!("{name} (gap {g:.1} cells)"));
+        }
+    }
+    if !touching.is_empty() {
+        let msg = format!(
+            "[{label}] body touches the tank: {}; use a larger tank, or allow it if intended",
+            touching.join(", ")
+        );
+        if raise_on_contact {
+            return Err(msg);
+        }
+        eprintln!("WARNING {msg}");
+    }
+    if !close.is_empty() {
+        eprintln!(
+            "WARNING [{label}] body is under {min_cells} cells from the tank: {}; flow there is poorly resolved",
+            close.join(", ")
+        );
+    }
+    Ok(gaps)
+}
+
+/// Checks whether the seakeeping hull SDF touches any tank wall (`gap = phi/dx - 0.5 < 0.5`,
+/// matching `WALL_CONTACT_C` in `scripts/seakeeping_helpers.py`).
+fn check_sk_wall_contact(cells: &[SkSCell], dims: [usize; 3], dx: f64) -> Option<(&'static str, f64)> {
+    let [nx, ny, nz] = dims;
+    if nx < 2 || ny < 2 || nz < 2 || cells.len() != nx * ny * nz || !dx.is_finite() || dx <= 0.0 {
+        return None;
+    }
+    let strides = [ny * nz, nz, 1usize];
+    let names = ["-x wall", "+x wall", "-y wall", "+y wall", "floor", "lid"];
+    for (s, &name) in names.iter().enumerate() {
+        let ax = s / 2;
+        let a = (ax + 1) % 3;
+        let b = (ax + 2) % 3;
+        let base = if s % 2 == 1 { (dims[ax] - 1) * strides[ax] } else { 0 };
+        let inward: isize = if s % 2 == 1 { -(strides[ax] as isize) } else { strides[ax] as isize };
+        let mut min_gap = f64::INFINITY;
+        let mut found_wall = false;
+        for i in 0..dims[a] {
+            for j in 0..dims[b] {
+                let idx = base + i * strides[a] + j * strides[b];
+                let bc = cells[idx]._1._1._1._2 as f64;
+                if bc <= -1.75 || bc > -1.125 {
+                    continue;
+                }
+                let idx_in = (idx as isize + inward) as usize;
+                let bc_in = cells[idx_in]._1._1._1._2 as f64;
+                if bc_in <= -1.125 {
+                    continue;
+                }
+                let phi = cells[idx]._1._1._2.re as f64;
+                let g = phi / dx - 0.5;
+                found_wall = true;
+                min_gap = min_or_nan(min_gap, g);
+            }
+        }
+        if found_wall && (!min_gap.is_finite() || min_gap < 0.5) {
+            return Some((name, min_gap));
+        }
+    }
+    None
+}
+
 // ============================================================================
 // HB-1: Demihull Mesh Hydrostatics (`lam_hydro`: hydro_mesh_eval)
 // ============================================================================
@@ -424,6 +566,11 @@ fn run_hullwave(rt: &Runtime, hb: &Value) -> Result<(Vec<CheckLine>, Value), Str
     let hb_flat = json_f64_mat_flat(&hb["half_breadths_m"], xs.len(), zs.len(), "hb.half_breadths_m")?;
     let nx_st = xs.len();
     let nz_st = zs.len();
+    if nx_st < 2 || nz_st < 2 {
+        return Err(format!(
+            "HB-3b offset table requires >= 2 stations and >= 2 levels, got ({nx_st}, {nz_st})"
+        ));
+    }
     let x_mid = 0.5 * (xs[0] + xs[nx_st - 1]);
     let xs_hw: Vec<f64> = xs.iter().rev().map(|&x| x_mid - x).collect();
     let mut hb_hw = vec![0.0_f64; nx_st * nz_st];
@@ -697,6 +844,7 @@ fn run_interfoam(
     let st0_buf = zero_solid_vel(rt, &baked)?;
     drop(baked);
     let st0_host = st0_buf.to_vec();
+    check_if_wall_clearance(&st0_host, dims, dx, &[], 3.0, "hummingbird HB-5", true)?;
     let d0 = ifoam.read_stretched_forces(&st0_buf, if_dims, cfg)?;
     drop(st0_buf);
 
@@ -860,8 +1008,11 @@ impl FoilTable {
     }
 
     fn interp(&self, pitch_deg: f64) -> (f64, f64) {
+        if !pitch_deg.is_finite() {
+            return (f64::NAN, f64::NAN);
+        }
         let n = self.pitch_deg.len();
-        if pitch_deg <= self.pitch_deg[0] {
+        if n == 1 || pitch_deg <= self.pitch_deg[0] {
             return (self.lift_n[0], self.drag_n[0]);
         }
         if pitch_deg >= self.pitch_deg[n - 1] {
@@ -875,6 +1026,216 @@ impl FoilTable {
             self.drag_n[i0] + s * (self.drag_n[i1] - self.drag_n[i0]),
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct HbFoilLagState {
+    init: bool,
+    a_prev: f64,
+    x1: f64,
+    x2: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Hb2DofState {
+    z_cg0: f64,
+    z_cg: f64,
+    pitch: f64,
+    vz: f64,
+    wy: f64,
+    az_eff: f64,
+    ay_eff: f64,
+    clamp_hits: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HbFoil2DofParams {
+    dt: f64,
+    t_next: f64,
+    ramp: f64,
+    is_free: bool,
+    dof_mask: u32,
+    u_inf: f64,
+    w_amp_target: f64,
+    w_kx: f64,
+    w_om0: f64,
+    omega_e: f64,
+    water_depth: f64,
+    rho_scale: f64,
+    mass_half: f64,
+    i55_half: f64,
+    fz_tare: f64,
+    my_ext_half: f64,
+    gamma_r: f64,
+    foil_scale: f64,
+    foil_x_rel: f64,
+    foil_z_rel: f64,
+    foil_am_half: f64,
+    foil_chord: f64,
+}
+
+/// Pure single-step Theodorsen/Wheeler/Wagner foil force + implicit 2×2 foil added-mass
+/// trapezoidal 2-DOF integrator used by `HbSkContext::run_case`.
+fn step_hb_foil_2dof(
+    state: &mut Hb2DofState,
+    lag: &mut HbFoilLagState,
+    foil_tbl: &FoilTable,
+    fx_half: f64,
+    fz_half: f64,
+    my_half: f64,
+    p: &HbFoil2DofParams,
+) -> Result<(f64, f64), String> {
+    if !p.dt.is_finite() || p.dt <= 0.0 {
+        return Err(format!("invalid seakeeping dt={}", p.dt));
+    }
+    if !p.mass_half.is_finite() || p.mass_half <= 0.0 || !p.i55_half.is_finite() || p.i55_half <= 0.0 {
+        return Err(format!(
+            "invalid seakeeping inertia (mass_half={}, i55_half={})",
+            p.mass_half, p.i55_half
+        ));
+    }
+    let _ = fx_half;
+    let mut foil_fz_full = 0.0_f64;
+    let mut foil_d_full = 0.0_f64;
+    let mut fz_foil_rhs = 0.0_f64;
+    let mut my_foil_rhs = 0.0_f64;
+    let mut ma_foil = 0.0_f64;
+    let x_am = p.foil_x_rel + 0.25 * p.foil_chord;
+    let mut fz_circ_half = 0.0_f64;
+    let mut fz_nc_vel_half = 0.0_f64;
+
+    if p.foil_scale > 0.0 && p.is_free {
+        let x_34 = p.foil_x_rel + 0.5 * p.foil_chord;
+        let vz_foil_34 = state.vz - state.wy * x_34;
+        let psi_f = p.w_kx * p.foil_x_rel - p.omega_e * p.t_next;
+        let wave_eta = if p.w_amp_target > 0.0 {
+            p.ramp * p.w_amp_target * psi_f.cos()
+        } else {
+            0.0
+        };
+        let z_foil_live = state.z_cg - p.foil_x_rel * state.pitch.sin() + p.foil_z_rel * state.pitch.cos();
+        let zw = (z_foil_live - wave_eta).min(0.0);
+        let sz = (zw + p.water_depth).clamp(0.0, p.water_depth);
+        let kh = (p.w_kx * p.water_depth).max(0.05);
+        let ep = (p.w_kx * (sz - p.water_depth)).exp();
+        let em = (-p.w_kx * (sz + p.water_depth)).exp();
+        let e0 = (-2.0 * kh).exp();
+        let inv_1me0 = 1.0 / (1.0 - e0).max(1.0e-6);
+        let fd_sinh = (ep - em) * inv_1me0;
+        let fd_cosh = (ep + em) * inv_1me0;
+        let ux_wave = if p.w_amp_target > 0.0 {
+            p.ramp * p.w_amp_target * p.w_om0 * fd_cosh * psi_f.cos()
+        } else {
+            0.0
+        };
+        let vz_wave = if p.w_amp_target > 0.0 {
+            p.ramp * p.w_amp_target * p.w_om0 * fd_sinh * psi_f.sin()
+        } else {
+            0.0
+        };
+        let u_rel = (p.u_inf + ux_wave).max(0.5);
+        let w_rel = vz_wave - vz_foil_34;
+        let phi_flow = w_rel.atan2(u_rel);
+        let q_ratio = (u_rel * u_rel + w_rel * w_rel) / (p.u_inf * p.u_inf).max(0.25);
+        let pitch_qs = (state.pitch + phi_flow).to_degrees();
+        if !lag.init {
+            lag.init = true;
+            lag.a_prev = pitch_qs;
+            lag.x1 = 0.0;
+            lag.x2 = 0.0;
+        }
+        let c_eff = p.foil_chord.max(0.05);
+        let beta = 2.0 * u_rel / c_eff;
+        let da = pitch_qs - lag.a_prev;
+        lag.x1 = lag.x1 * (-0.0455 * beta * p.dt).exp() + 0.165 * da * (-0.02275 * beta * p.dt).exp();
+        lag.x2 = lag.x2 * (-0.30 * beta * p.dt).exp() + 0.335 * da * (-0.15 * beta * p.dt).exp();
+        lag.a_prev = pitch_qs;
+        let pitch_eff = pitch_qs - lag.x1 - lag.x2;
+        let (l0, d0) = foil_tbl.interp(pitch_eff);
+        let foil_l_full = l0 * p.foil_scale * q_ratio;
+        let d_raw_full = d0 * p.foil_scale * q_ratio;
+        let (s_fl, c_fl) = phi_flow.sin_cos();
+        let fx_circ_full = d_raw_full * c_fl - foil_l_full * s_fl;
+        let fz_circ_full = foil_l_full * c_fl + d_raw_full * s_fl;
+        foil_d_full = fx_circ_full;
+        let a_fluid_foil = -(p.w_om0 * p.w_om0) * fd_sinh * wave_eta;
+        ma_foil = p.foil_am_half * p.rho_scale;
+        fz_circ_half = 0.5 * fz_circ_full * p.rho_scale;
+        fz_nc_vel_half = ma_foil * (a_fluid_foil + u_rel * state.wy);
+        fz_foil_rhs = fz_circ_half + fz_nc_vel_half;
+        let fx_foil_half = 0.5 * fx_circ_full * p.rho_scale;
+        my_foil_rhs = p.foil_z_rel * fx_foil_half - p.foil_x_rel * fz_circ_half - x_am * fz_nc_vel_half;
+    }
+
+    if p.is_free {
+        let free_z = (p.dof_mask & 4) != 0;
+        let free_p = (p.dof_mask & 16) != 0;
+        let rhs_z = fz_half + fz_foil_rhs - p.fz_tare;
+        let rhs_p = my_half + my_foil_rhs + p.my_ext_half;
+        let m11 = p.mass_half + if free_z { ma_foil } else { 0.0 };
+        let m22 = p.i55_half + if free_p { ma_foil * x_am * x_am } else { 0.0 };
+        let m12 = if free_z && free_p { -ma_foil * x_am } else { 0.0 };
+        if !m11.is_finite() || m11 <= 1.0e-18 || !m22.is_finite() || m22 <= 1.0e-18 {
+            return Err(format!("degenerate 2-DOF mass matrix diagonal (m11={m11}, m22={m22})"));
+        }
+        let (a_raw, al_raw) = if free_z && free_p {
+            let det = m11 * m22 - m12 * m12;
+            if !det.is_finite() || det.abs() <= 1.0e-18 {
+                return Err(format!("degenerate 2-DOF coupled mass matrix det={det}"));
+            }
+            ((m22 * rhs_z - m12 * rhs_p) / det, (-m12 * rhs_z + m11 * rhs_p) / det)
+        } else if free_z {
+            (rhs_z / m11, 0.0)
+        } else if free_p {
+            (0.0, rhs_p / m22)
+        } else {
+            (0.0, 0.0)
+        };
+        if free_z {
+            state.az_eff = p.gamma_r * a_raw + (1.0 - p.gamma_r) * state.az_eff;
+            let vz_new = state.vz + p.dt * state.az_eff;
+            state.z_cg += 0.5 * p.dt * (state.vz + vz_new);
+            state.vz = vz_new;
+            if state.z_cg - state.z_cg0 > 0.65 {
+                state.z_cg = state.z_cg0 + 0.65;
+                if state.vz > 0.0 {
+                    state.vz = 0.0;
+                }
+                state.clamp_hits += 1;
+            } else if state.z_cg - state.z_cg0 < -0.65 {
+                state.z_cg = state.z_cg0 - 0.65;
+                if state.vz < 0.0 {
+                    state.vz = 0.0;
+                }
+                state.clamp_hits += 1;
+            }
+        }
+        if free_p {
+            state.ay_eff = p.gamma_r * al_raw + (1.0 - p.gamma_r) * state.ay_eff;
+            let wy_new = state.wy + p.dt * state.ay_eff;
+            state.pitch += 0.5 * p.dt * (state.wy + wy_new);
+            state.wy = wy_new;
+            if state.pitch > 0.785 {
+                state.pitch = 0.785;
+                if state.wy > 0.0 {
+                    state.wy = 0.0;
+                }
+                state.clamp_hits += 1;
+            } else if state.pitch < -0.785 {
+                state.pitch = -0.785;
+                if state.wy < 0.0 {
+                    state.wy = 0.0;
+                }
+                state.clamp_hits += 1;
+            }
+        }
+        if p.foil_scale > 0.0 {
+            let a_foil = state.az_eff - x_am * state.ay_eff;
+            let fz_foil_tot = fz_circ_half + fz_nc_vel_half - ma_foil * a_foil;
+            foil_fz_full = 2.0 * fz_foil_tot / p.rho_scale;
+        }
+    }
+    Ok((foil_fz_full, foil_d_full))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1122,28 +1483,28 @@ impl HbSkContext {
         let mut kw: Buffer<sk::Complex> = rt.alloc_zeroed(n_cells).map_err(|e| e.to_string())?;
         let sk_sea = SkSea::default();
 
-        let z_cg0 = self.vcg;
-        let mut z_cg = z_cg0;
-        let mut pitch = 0.0_f64;
-        let mut vz = 0.0_f64;
-        let mut wy = 0.0_f64;
-        let mut az_eff = 0.0_f64;
-        let mut ay_eff = 0.0_f64;
-        let mut clamp_hits = 0usize;
-
+        let mut dof = Hb2DofState {
+            z_cg0: self.vcg,
+            z_cg: self.vcg,
+            pitch: 0.0,
+            vz: 0.0,
+            wy: 0.0,
+            az_eff: 0.0,
+            ay_eff: 0.0,
+            clamp_hits: 0,
+        };
         let mut cur_amp = p.w_amp_target;
         let mut cur_phase = 0.0_f64;
-        let mut lag_init = false;
-        let mut a_prev = 0.0_f64;
-        let mut x1 = 0.0_f64;
-        let mut x2 = 0.0_f64;
+        let mut lag = HbFoilLagState::default();
+        let mut max_abs_heave = 0.0_f64;
+        let mut max_abs_pitch = 0.0_f64;
 
         let gamma_r = 0.85_f64;
         let mut rows = Vec::with_capacity(p.steps);
         let t0 = Instant::now();
 
         for step in 0..p.steps {
-            let q = euler_zyx_to_quat(0.0, pitch, 0.0);
+            let q = euler_zyx_to_quat(0.0, dof.pitch, 0.0);
             let sk_cfg = pack_sk_cfg_full(
                 p.dt as f32,
                 self.dx as f32,
@@ -1156,12 +1517,29 @@ impl HbSkContext {
                 self.water_depth as f32,
                 self.hull_dims,
                 self.eps_sdf as f32,
-                [0.0, 0.0, z_cg],
+                [0.0, 0.0, dof.z_cg],
                 q,
-                [0.0, 0.0, vz],
-                [0.0, wy, 0.0],
+                [0.0, 0.0, dof.vz],
+                [0.0, dof.wy, 0.0],
             );
             self.runner.slice_hull(&mut grid, sk_cfg)?;
+            let cur_abs_heave = (dof.z_cg - dof.z_cg0).abs();
+            let cur_abs_pitch = dof.pitch.abs();
+            let new_peak = cur_abs_heave > max_abs_heave + 0.01 || cur_abs_pitch > max_abs_pitch + 0.01;
+            if new_peak {
+                max_abs_heave = max_abs_heave.max(cur_abs_heave);
+                max_abs_pitch = max_abs_pitch.max(cur_abs_pitch);
+            }
+            if step == 0 || (step + 1) % 50 == 0 || step + 1 == p.steps || new_peak {
+                let host_cells = grid.to_vec();
+                if let Some((wall, gap)) = check_sk_wall_contact(&host_cells, self.dims, self.dx) {
+                    return Err(format!(
+                        "seakeeping hull touched tank {wall} at step {} (t={:.3} s, gap={gap:.2} cells)",
+                        step + 1,
+                        ((step + 1) as f64) * p.dt,
+                    ));
+                }
+            }
             self.runner.step_fluid_n(&mut grid, &mut kw, sk_cfg, sk_sea, 1)?;
             let wr = self.runner.eval_forces(&grid, sk_cfg)?;
             let fx_half = wr._2._1.x as f64;
@@ -1179,155 +1557,62 @@ impl HbSkContext {
             };
 
             let is_free = p.free_step.is_some_and(|fs| step >= fs);
-            let mut foil_fz_full = 0.0_f64;
-            let mut foil_d_full = 0.0_f64;
-            let mut fz_foil_rhs = 0.0_f64;
-            let mut my_foil_rhs = 0.0_f64;
-            let mut ma_foil = 0.0_f64;
-            let x_am = p.foil_x_rel + 0.25 * p.foil_chord;
-            let mut fz_circ_half = 0.0_f64;
-            let mut fz_nc_vel_half = 0.0_f64;
-
-            if p.foil_scale > 0.0 && is_free {
-                let x_34 = p.foil_x_rel + 0.5 * p.foil_chord;
-                let vz_foil_34 = vz - wy * x_34;
-                let psi_f = p.w_kx * p.foil_x_rel - p.omega_e * t_next;
-                let wave_eta = if p.w_amp_target > 0.0 {
-                    ramp * p.w_amp_target * psi_f.cos()
-                } else {
-                    0.0
-                };
-                let z_foil_live = z_cg - p.foil_x_rel * pitch.sin() + p.foil_z_rel * pitch.cos();
-                let zw = (z_foil_live - wave_eta).min(0.0);
-                let sz = (zw + self.water_depth).clamp(0.0, self.water_depth);
-                let kh = (p.w_kx * self.water_depth).max(0.05);
-                let ep = (p.w_kx * (sz - self.water_depth)).exp();
-                let em = (-p.w_kx * (sz + self.water_depth)).exp();
-                let e0 = (-2.0 * kh).exp();
-                let inv_1me0 = 1.0 / (1.0 - e0).max(1.0e-6);
-                let fd_sinh = (ep - em) * inv_1me0;
-                let fd_cosh = (ep + em) * inv_1me0;
-                let ux_wave = if p.w_amp_target > 0.0 {
-                    ramp * p.w_amp_target * p.w_om0 * fd_cosh * psi_f.cos()
-                } else {
-                    0.0
-                };
-                let vz_wave = if p.w_amp_target > 0.0 {
-                    ramp * p.w_amp_target * p.w_om0 * fd_sinh * psi_f.sin()
-                } else {
-                    0.0
-                };
-                let u_rel = (p.u_inf + ux_wave).max(0.5);
-                let w_rel = vz_wave - vz_foil_34;
-                let phi_flow = w_rel.atan2(u_rel);
-                let q_ratio = (u_rel * u_rel + w_rel * w_rel) / (p.u_inf * p.u_inf).max(0.25);
-                let pitch_qs = (pitch + phi_flow).to_degrees();
-                if !lag_init {
-                    lag_init = true;
-                    a_prev = pitch_qs;
-                    x1 = 0.0;
-                    x2 = 0.0;
-                }
-                let c_eff = p.foil_chord.max(0.05);
-                let beta = 2.0 * u_rel / c_eff;
-                let da = pitch_qs - a_prev;
-                x1 = x1 * (-0.0455 * beta * p.dt).exp() + 0.165 * da * (-0.02275 * beta * p.dt).exp();
-                x2 = x2 * (-0.30 * beta * p.dt).exp() + 0.335 * da * (-0.15 * beta * p.dt).exp();
-                a_prev = pitch_qs;
-                let pitch_eff = pitch_qs - x1 - x2;
-                let (l0, d0) = self.foil_tbl.interp(pitch_eff);
-                let foil_l_full = l0 * p.foil_scale * q_ratio;
-                let d_raw_full = d0 * p.foil_scale * q_ratio;
-                let (s_fl, c_fl) = phi_flow.sin_cos();
-                let fx_circ_full = d_raw_full * c_fl - foil_l_full * s_fl;
-                let fz_circ_full = foil_l_full * c_fl + d_raw_full * s_fl;
-                foil_d_full = fx_circ_full;
-                let a_fluid_foil = -(p.w_om0 * p.w_om0) * fd_sinh * wave_eta;
-                ma_foil = p.foil_am_half * self.rho_scale;
-                fz_circ_half = 0.5 * fz_circ_full * self.rho_scale;
-                fz_nc_vel_half = ma_foil * (a_fluid_foil + u_rel * wy);
-                fz_foil_rhs = fz_circ_half + fz_nc_vel_half;
-                let fx_foil_half = 0.5 * fx_circ_full * self.rho_scale;
-                my_foil_rhs = p.foil_z_rel * fx_foil_half - p.foil_x_rel * fz_circ_half - x_am * fz_nc_vel_half;
-            }
-
-            if is_free {
-                let free_z = (p.dof_mask & 4) != 0;
-                let free_p = (p.dof_mask & 16) != 0;
-                let rhs_z = fz_half + fz_foil_rhs - p.fz_tare;
-                let rhs_p = my_half + my_foil_rhs + p.my_ext_half;
-                let m11 = self.mass_half + if free_z { ma_foil } else { 0.0 };
-                let m22 = p.i55_half + if free_p { ma_foil * x_am * x_am } else { 0.0 };
-                let m12 = if free_z && free_p { -ma_foil * x_am } else { 0.0 };
-                let (a_raw, al_raw) = if free_z && free_p {
-                    let det = m11 * m22 - m12 * m12;
-                    ((m22 * rhs_z - m12 * rhs_p) / det, (-m12 * rhs_z + m11 * rhs_p) / det)
-                } else if free_z {
-                    (rhs_z / m11, 0.0)
-                } else if free_p {
-                    (0.0, rhs_p / m22)
-                } else {
-                    (0.0, 0.0)
-                };
-                if free_z {
-                    az_eff = gamma_r * a_raw + (1.0 - gamma_r) * az_eff;
-                    let vz_new = vz + p.dt * az_eff;
-                    z_cg += 0.5 * p.dt * (vz + vz_new);
-                    vz = vz_new;
-                    if z_cg - z_cg0 > 0.65 {
-                        z_cg = z_cg0 + 0.65;
-                        if vz > 0.0 {
-                            vz = 0.0;
-                        }
-                        clamp_hits += 1;
-                    } else if z_cg - z_cg0 < -0.65 {
-                        z_cg = z_cg0 - 0.65;
-                        if vz < 0.0 {
-                            vz = 0.0;
-                        }
-                        clamp_hits += 1;
-                    }
-                }
-                if free_p {
-                    ay_eff = gamma_r * al_raw + (1.0 - gamma_r) * ay_eff;
-                    let wy_new = wy + p.dt * ay_eff;
-                    pitch += 0.5 * p.dt * (wy + wy_new);
-                    wy = wy_new;
-                    if pitch > 0.785 {
-                        pitch = 0.785;
-                        if wy > 0.0 {
-                            wy = 0.0;
-                        }
-                        clamp_hits += 1;
-                    } else if pitch < -0.785 {
-                        pitch = -0.785;
-                        if wy < 0.0 {
-                            wy = 0.0;
-                        }
-                        clamp_hits += 1;
-                    }
-                }
-                if p.foil_scale > 0.0 {
-                    let a_foil = az_eff - x_am * ay_eff;
-                    let fz_foil_tot = fz_circ_half + fz_nc_vel_half - ma_foil * a_foil;
-                    foil_fz_full = 2.0 * fz_foil_tot / self.rho_scale;
-                }
-            }
+            let (foil_fz_full, foil_d_full) = step_hb_foil_2dof(
+                &mut dof,
+                &mut lag,
+                &self.foil_tbl,
+                fx_half,
+                fz_half,
+                my_half,
+                &HbFoil2DofParams {
+                    dt: p.dt,
+                    t_next,
+                    ramp,
+                    is_free,
+                    dof_mask: p.dof_mask,
+                    u_inf: p.u_inf,
+                    w_amp_target: p.w_amp_target,
+                    w_kx: p.w_kx,
+                    w_om0: p.w_om0,
+                    omega_e: p.omega_e,
+                    water_depth: self.water_depth,
+                    rho_scale: self.rho_scale,
+                    mass_half: self.mass_half,
+                    i55_half: p.i55_half,
+                    fz_tare: p.fz_tare,
+                    my_ext_half: p.my_ext_half,
+                    gamma_r,
+                    foil_scale: p.foil_scale,
+                    foil_x_rel: p.foil_x_rel,
+                    foil_z_rel: p.foil_z_rel,
+                    foil_am_half: p.foil_am_half,
+                    foil_chord: p.foil_chord,
+                },
+            )?;
 
             cur_amp = p.w_amp_target * ramp;
             cur_phase = p.omega_e * t_next;
-            if ![z_cg, pitch, vz, wy, az_eff, ay_eff, foil_fz_full, foil_d_full]
-                .into_iter()
-                .all(f64::is_finite)
+            if ![
+                dof.z_cg,
+                dof.pitch,
+                dof.vz,
+                dof.wy,
+                dof.az_eff,
+                dof.ay_eff,
+                foil_fz_full,
+                foil_d_full,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
             {
                 return Err(format!("non-finite seakeeping kinematics at step {}", step + 1));
             }
             rows.push(HbSkRow {
                 t: t_next,
-                heave_m: z_cg - z_cg0,
-                pitch_deg: pitch.to_degrees(),
-                az: az_eff,
-                ay_deg: ay_eff.to_degrees(),
+                heave_m: dof.z_cg - dof.z_cg0,
+                pitch_deg: dof.pitch.to_degrees(),
+                az: dof.az_eff,
+                ay_deg: dof.ay_eff.to_degrees(),
                 fx_half,
                 fz_half,
                 my_half,
@@ -1341,7 +1626,7 @@ impl HbSkContext {
         let mcups = ((n_cells as f64) * (p.steps as f64)) / (wall_s * 1.0e6);
         Ok(HbSkTrace {
             rows,
-            clamp_hits,
+            clamp_hits: dof.clamp_hits,
             wall_s,
             ms_per_step,
             mcups,
@@ -1356,6 +1641,9 @@ fn extract_wave_cycle_metrics(
 ) -> Result<(Vec<usize>, f64, f64, f64), String> {
     if rows.is_empty() || !t_e.is_finite() || t_e <= 0.0 || n_cyc == 0 {
         return Err("invalid inputs to extract_wave_cycle_metrics".to_string());
+    }
+    if rows.iter().any(|r| !r.t.is_finite()) {
+        return Err("non-finite timestamp in extract_wave_cycle_metrics".to_string());
     }
     let t_last = rows.last().unwrap().t;
     let t_start = t_last - (n_cyc as f64) * t_e;
@@ -1380,10 +1668,10 @@ fn extract_wave_cycle_metrics(
         for r in rows {
             if r.t >= t0 && r.t < t1 {
                 let z_mm = r.heave_m * 1.0e3;
-                h_min = h_min.min(z_mm);
-                h_max = h_max.max(z_mm);
-                p_min = p_min.min(r.pitch_deg);
-                p_max = p_max.max(r.pitch_deg);
+                h_min = min_or_nan(h_min, z_mm);
+                h_max = max_or_nan(h_max, z_mm);
+                p_min = min_or_nan(p_min, r.pitch_deg);
+                p_max = max_or_nan(p_max, r.pitch_deg);
                 cnt += 1;
             }
         }
@@ -1455,7 +1743,10 @@ fn run_seakeeping(
 
     let lcg_fwd = req_f64(of_fwd, "lcg_m")?;
     let brick_fwd = shift_brick_origin(&ctx.brick_raw, -lcg_fwd, 0.0, -vcg);
-    let my_t400_half = 0.5 * (400.0 * (vcg - (-0.40)) - 15.0 * (vcg - (-0.15))) * rho_scale;
+    let thrust_fwd = of_fwd.get("thrust_full_N").and_then(Value::as_f64).unwrap_or(400.0);
+    let rudder_fwd = of_fwd.get("rudder_drag_full_N").and_then(Value::as_f64).unwrap_or(15.0);
+    let my_t400_half =
+        0.5 * (thrust_fwd * (vcg - (-0.40)) - rudder_fwd * (vcg - (-0.15))) * rho_scale;
     let tr_cfwd = ctx.run_case(&HbSkCaseParams {
         init_cells: &tank_calm,
         brick: &brick_fwd,
@@ -1588,13 +1879,20 @@ fn run_seakeeping(
 
     let ok_calm = err_cfree.is_finite()
         && err_cfree.abs() <= b.get("calm_w6_free_pitch_err_deg_max").and_then(Value::as_f64).unwrap_or(0.60)
-        && tr_cfree.clamp_hits == 0;
+        && tr_cfree.clamp_hits == 0
+        && tr_cfwd.clamp_hits == 0;
     let ok_bare = tr_wbare.clamp_hits == 0
+        && [rel_h_bare, rel_p_bare, rel_az_bare, rel_aw_bare]
+            .into_iter()
+            .all(f64::is_finite)
         && rel_h_bare.abs() <= b.get("bare_heave_rao_rel_max").and_then(Value::as_f64).unwrap_or(0.15)
         && rel_p_bare.abs() <= b.get("bare_pitch_rao_rel_max").and_then(Value::as_f64).unwrap_or(0.15)
         && rel_az_bare.abs() <= b.get("bare_com_az_rms_rel_max").and_then(Value::as_f64).unwrap_or(0.15)
         && rel_aw_bare.abs() <= b.get("bare_added_res_rel_max").and_then(Value::as_f64).unwrap_or(0.25);
     let ok_foil = tr_wfoil.clamp_hits == 0
+        && [pitch_red, err_pm_foil, rel_az_foil]
+            .into_iter()
+            .all(f64::is_finite)
         && pitch_red >= b.get("foil_pitch_reduction_min").and_then(Value::as_f64).unwrap_or(0.50)
         && err_pm_foil.abs() <= b.get("foil_pitch_mean_err_deg_max").and_then(Value::as_f64).unwrap_or(0.40)
         && rel_az_foil.abs() <= b.get("foil_com_az_rms_rel_max").and_then(Value::as_f64).unwrap_or(0.20);
@@ -1873,15 +2171,9 @@ fn run_parametric(
         for &i in &m {
             let fz = tr.rows[i].foil_fz_full;
             let fd = tr.rows[i].foil_d_full;
-            if fz > f_up {
-                f_up = fz;
-            }
-            if fz < f_dn {
-                f_dn = fz;
-            }
-            if fd > f_dm {
-                f_dm = fd;
-            }
+            f_up = max_or_nan(f_up, fz);
+            f_dn = min_or_nan(f_dn, fz);
+            f_dm = max_or_nan(f_dm, fd);
         }
 
         let of_com = req_f64(c, "com_az_rms_g")?;
@@ -1897,6 +2189,9 @@ fn run_parametric(
         let ok = tr.clamp_hits == 0
             && max_az_err.is_finite()
             && rel_fup.is_finite()
+            && f_up.is_finite()
+            && f_dn.is_finite()
+            && f_dm.is_finite()
             && max_az_err <= pax_rms_lim
             && rel_fup.abs() <= foil_up_lim;
         checks.push(CheckLine::check(
@@ -2237,8 +2532,24 @@ fn run_foil_polar(
                 foils: pf.make_foils(rot, true, pf.z_foil),
             };
             let baked = ifoam.bake_stretched_sdf_geom(&base_if, &sgrid_if, 0.0, &body, &pose)?;
-            let mut grid = zero_solid_vel(rt, &baked)?;
+            let mut baked_host = baked.to_vec();
             drop(baked);
+            check_if_wall_clearance(
+                &baked_host,
+                dims_if,
+                dx_if,
+                &["-y", "lid"],
+                3.0,
+                "hummingbird foils, strut",
+                true,
+            )?;
+            for sc in &mut baked_host {
+                if sc._1._1._2.re <= 0.0 {
+                    sc._1._2._1 = ifg::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                }
+            }
+            let mut grid = rt.buffer_from_slice(&baked_host).map_err(|e| e.to_string())?;
+            drop(baked_host);
             let mut kw: Option<Buffer<ifg::Complex>> = if matches!(turb, InterfoamTurbulence::Sst) {
                 Some(rt.alloc_zeroed(n_if).map_err(|e| e.to_string())?)
             } else {
@@ -2365,13 +2676,25 @@ fn run_foil_polar(
     let sst_drags = &if_drags_by_mode["sst"];
     let n_rot = rotations.len();
     let d_rot = rotations[n_rot - 1] - rotations[0];
+    if !d_rot.is_finite() || d_rot.abs() <= 1.0e-12 {
+        return Err(format!("HB-9 degenerate rotation span d_rot={d_rot}"));
+    }
+    if design_idx == 0 || design_idx + 1 >= n_rot {
+        return Err(format!(
+            "HB-9 design rotation index {design_idx} must be strictly interior to 0..{n_rot}"
+        ));
+    }
+    let d_lo = rotations[design_idx] - rotations[0];
+    let d_hi = rotations[n_rot - 1] - rotations[design_idx];
+    if !d_lo.is_finite() || d_lo.abs() <= 1.0e-12 || !d_hi.is_finite() || d_hi.abs() <= 1.0e-12 {
+        return Err(format!("HB-9 degenerate sub-interval rotation spans (d_lo={d_lo}, d_hi={d_hi})"));
+    }
     let rel_les_des = (les_lifts[design_idx] - of_lifts[design_idx]) / of_lifts[design_idx];
     let rel_sst_des = (sst_lifts[design_idx] - of_lifts[design_idx]) / of_lifts[design_idx];
     let slope_les = (les_lifts[n_rot - 1] - les_lifts[0]) / d_rot;
     let slope_sst = (sst_lifts[n_rot - 1] - sst_lifts[0]) / d_rot;
-    let slope_les_lo = (les_lifts[design_idx] - les_lifts[0]) / (rotations[design_idx] - rotations[0]);
-    let slope_les_hi =
-        (les_lifts[n_rot - 1] - les_lifts[design_idx]) / (rotations[n_rot - 1] - rotations[design_idx]);
+    let slope_les_lo = (les_lifts[design_idx] - les_lifts[0]) / d_lo;
+    let slope_les_hi = (les_lifts[n_rot - 1] - les_lifts[design_idx]) / d_hi;
     let slope_lbm = (lbm_lifts[n_rot - 1] - lbm_lifts[0]) / d_rot;
     let mono_les = les_lifts.windows(2).all(|w| w[0] < w[1]);
     let mono_sst = sst_lifts.windows(2).all(|w| w[0] < w[1]);
@@ -2395,7 +2718,11 @@ fn run_foil_polar(
         && les_lifts[n_rot - 1] > 0.0
         && sst_lifts[0] < 0.0
         && sst_lifts[n_rot - 1] > 0.0;
-    let slope_ok = (s_min..=s_max).contains(&slope_les) && (s_min..=s_max).contains(&slope_sst);
+    let slope_ok = [slope_les, slope_sst, slope_les_lo, slope_les_hi]
+        .into_iter()
+        .all(f64::is_finite)
+        && (s_min..=s_max).contains(&slope_les)
+        && (s_min..=s_max).contains(&slope_sst);
     let lbm_ok = slope_lbm.is_finite() && slope_lbm >= lbm_s_min;
 
     let mut known_limitations = Vec::new();
@@ -2413,12 +2740,16 @@ fn run_foil_polar(
     ));
     if !(mono_les && mono_sst) {
         known_limitations.push(format!(
-            "HB-9a ({foil_res}) full 5-angle monotonicity broken (alignment-sensitive): LES={mono_les}, SST={mono_sst}"
+            "HB-9a ({foil_res}) full 5-angle monotonicity broken (alignment-sensitive): LES={}, SST={}",
+            py_bool(mono_les),
+            py_bool(mono_sst),
         ));
     }
     if !(min_d_les_ok && min_d_sst_ok) {
         known_limitations.push(format!(
-            "HB-9a ({foil_res}) drag bucket min not at +0.705 deg (alignment-sensitive): LES={min_d_les_ok}, SST={min_d_sst_ok}"
+            "HB-9a ({foil_res}) drag bucket min not at +0.705 deg (alignment-sensitive): LES={}, SST={}",
+            py_bool(min_d_les_ok),
+            py_bool(min_d_sst_ok),
         ));
     }
     if les_drags[design_idx] > b.get("design_drag_les_max_N").and_then(Value::as_f64).unwrap_or(180.0)
@@ -2624,14 +2955,18 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     }
     let mut sk_ctx: Option<HbSkContext> = None;
     if cfg.run_seakeeping {
-        let ctx = sk_ctx.get_or_insert(HbSkContext::new(&rt, &opts.repo_root, &hb)?);
-        let (c, v) = run_seakeeping(ctx, &hb, bounds)?;
+        if sk_ctx.is_none() {
+            sk_ctx = Some(HbSkContext::new(&rt, &opts.repo_root, &hb)?);
+        }
+        let (c, v) = run_seakeeping(sk_ctx.as_mut().unwrap(), &hb, bounds)?;
         checks.extend(c);
         suites.insert("seakeeping".to_string(), v);
     }
     if cfg.run_parametric {
-        let ctx = sk_ctx.get_or_insert(HbSkContext::new(&rt, &opts.repo_root, &hb)?);
-        let (c, v) = run_parametric(ctx, &hb, bounds)?;
+        if sk_ctx.is_none() {
+            sk_ctx = Some(HbSkContext::new(&rt, &opts.repo_root, &hb)?);
+        }
+        let (c, v) = run_parametric(sk_ctx.as_mut().unwrap(), &hb, bounds)?;
         checks.extend(c);
         suites.insert("parametric".to_string(), v);
     }
@@ -2668,12 +3003,19 @@ mod tests {
 
         assert_eq!(parse_foil_res("").unwrap(), "8mm");
         assert_eq!(parse_foil_res("5mm").unwrap(), "5mm");
-        assert_eq!(parse_foil_res("3.5mm").unwrap(), "3.5mm");
+        assert_eq!(parse_foil_res("8MM").unwrap(), "8mm");
+        assert_eq!(parse_foil_res("3.5MM").unwrap(), "3.5mm");
         assert!(parse_foil_res("4mm").is_err());
+
+        assert_eq!(parse_z_shift_str("").unwrap(), 0.0);
+        assert!((parse_z_shift_str("-0.25").unwrap() + 0.25).abs() < 1.0e-12);
+        assert!(parse_z_shift_str("NaN").is_err());
+        assert!(parse_z_shift_str("inf").is_err());
+        assert!(parse_z_shift_str("bogus").is_err());
     }
 
     #[test]
-    fn foil_table_interp_clamps_and_interpolates() {
+    fn foil_table_interp_clamps_interpolates_and_handles_singleton_and_nan() {
         let tbl = FoilTable {
             pitch_deg: vec![-5.0, 0.0, 5.0],
             lift_n: vec![-1000.0, 200.0, 1400.0],
@@ -2684,14 +3026,25 @@ mod tests {
         let (l, d) = tbl.interp(2.5);
         assert!((l - 800.0).abs() < 1.0e-12);
         assert!((d - 125.0).abs() < 1.0e-12);
+        let (ln, dn) = tbl.interp(f64::NAN);
+        assert!(ln.is_nan() && dn.is_nan());
+
+        let one = FoilTable {
+            pitch_deg: vec![0.0],
+            lift_n: vec![123.0],
+            drag_n: vec![45.0],
+        };
+        assert_eq!(one.interp(-2.0), (123.0, 45.0));
+        assert_eq!(one.interp(2.0), (123.0, 45.0));
+        assert!(one.interp(f64::NAN).0.is_nan());
     }
 
     #[test]
-    fn wave_cycle_metrics_extracts_exact_peak_to_peak_and_mean() {
+    fn wave_cycle_metrics_extracts_exact_peak_to_peak_mean_and_propagates_nan() {
         let t_e = 1.0_f64;
         let n = 400usize;
         let dt = 0.01_f64;
-        let rows: Vec<HbSkRow> = (1..=n)
+        let mut rows: Vec<HbSkRow> = (1..=n)
             .map(|k| {
                 let t = (k as f64) * dt;
                 let ph = 2.0 * PI * t / t_e;
@@ -2714,6 +3067,139 @@ mod tests {
         assert!((h_p2p - 300.0).abs() < 0.5, "h_p2p={h_p2p}");
         assert!((p_p2p - 4.0).abs() < 0.02, "p_p2p={p_p2p}");
         assert!((p_mean - 0.5).abs() < 0.02, "p_mean={p_mean}");
+
+        // NaN sample in wave window must propagate, not be silently dropped.
+        rows[350].heave_m = f64::NAN;
+        let (_, h_nan, _, _) = extract_wave_cycle_metrics(&rows, t_e, 3).unwrap();
+        assert!(h_nan.is_nan(), "expected NaN heave_p2p, got {h_nan}");
+    }
+
+    #[test]
+    fn step_hb_foil_2dof_wagner_lag_added_mass_clamping_and_guards() {
+        let tbl = FoilTable {
+            pitch_deg: vec![-5.0, 0.0, 5.0],
+            lift_n: vec![-1000.0, 200.0, 1400.0],
+            drag_n: vec![120.0, 60.0, 120.0],
+        };
+        let base_p = HbFoil2DofParams {
+            dt: 0.005,
+            t_next: 0.005,
+            ramp: 1.0,
+            is_free: true,
+            dof_mask: 20,
+            u_inf: 6.0,
+            w_amp_target: 0.18,
+            w_kx: 0.70,
+            w_om0: 2.62,
+            omega_e: 6.82,
+            water_depth: 2.4,
+            rho_scale: 1000.0 / 1025.0,
+            mass_half: 250.0,
+            i55_half: 400.0,
+            fz_tare: 0.0,
+            my_ext_half: 0.0,
+            gamma_r: 0.85,
+            foil_scale: 1.0,
+            foil_x_rel: 2.0,
+            foil_z_rel: -1.0,
+            foil_am_half: 28.7,
+            foil_chord: 0.20,
+        };
+        let mut st = Hb2DofState {
+            z_cg0: 0.2,
+            z_cg: 0.2,
+            pitch: 0.05,
+            vz: 0.0,
+            wy: 0.0,
+            az_eff: 0.0,
+            ay_eff: 0.0,
+            clamp_hits: 0,
+        };
+        let mut lag = HbFoilLagState::default();
+        let (fz1, d1) = step_hb_foil_2dof(&mut st, &mut lag, &tbl, 0.0, 0.0, 0.0, &base_p).unwrap();
+        assert!(lag.init && fz1.is_finite() && d1.is_finite());
+        assert!(fz1 > 0.0, "positive pitch + wave flow should generate positive foil lift, got {fz1}");
+        // Positive lift at x_rel = +2.0 creates negative pitch moment -> negative pitch accel.
+        assert!(st.ay_eff < 0.0, "expected restoring negative pitch accel, got {}", st.ay_eff);
+
+        // Step change in pitch activates Wagner lag states x1, x2.
+        st.pitch += 0.05;
+        let mut p2 = base_p;
+        p2.t_next = 0.010;
+        let (fz2, d2) = step_hb_foil_2dof(&mut st, &mut lag, &tbl, 0.0, 0.0, 0.0, &p2).unwrap();
+        assert!(fz2.is_finite() && d2.is_finite());
+        assert!(lag.x1.abs() > 0.0 && lag.x2.abs() > 0.0);
+
+        // Clamping kicks in on extreme impulse.
+        let (fz_c, _) = step_hb_foil_2dof(&mut st, &mut lag, &tbl, 0.0, 1.0e8, -1.0e8, &p2).unwrap();
+        assert!(fz_c.is_finite());
+        assert!(st.clamp_hits >= 2 && (st.z_cg - st.z_cg0 - 0.65).abs() < 1.0e-12);
+        assert!((st.pitch + 0.785).abs() < 1.0e-12);
+
+        // Degenerate mass/inertia/dt rejected cleanly.
+        let mut bad = base_p;
+        bad.mass_half = 0.0;
+        assert!(step_hb_foil_2dof(&mut st, &mut lag, &tbl, 0.0, 0.0, 0.0, &bad).is_err());
+        bad.mass_half = 250.0;
+        bad.i55_half = -1.0;
+        assert!(step_hb_foil_2dof(&mut st, &mut lag, &tbl, 0.0, 0.0, 0.0, &bad).is_err());
+        bad.i55_half = 400.0;
+        bad.dt = 0.0;
+        assert!(step_hb_foil_2dof(&mut st, &mut lag, &tbl, 0.0, 0.0, 0.0, &bad).is_err());
+    }
+
+    #[test]
+    fn wall_clearance_and_sk_wall_contact_detect_boundary_hits() {
+        let dims = [4usize, 4, 4];
+        let dx = 0.10_f64;
+        let sgrid = StretchedGrid3D::uniform(dims, [0.0, 0.0, 0.0], dx);
+        let mut if_cells = build_stretched_cells(dims, &sgrid, |_ix, iy, iz| {
+            let bc = if iy == 0 || iy == 3 || iz == 0 || iz == 3 { -1.0 } else { 0.0 };
+            make_sdf_cell(1.0, 0.0, -1.0e-3, bc, 1.0, 0.0, [0.0; 3], 0.0, [1.0; 3])
+        });
+        assert!(check_if_wall_clearance(&if_cells, dims, dx, &[], 3.0, "clean", true).is_ok());
+
+        // Touch the floor wall (iz = 0, iy = 1, ix = 1): phi = 0.04 -> gap = -0.1 < 0.5
+        let idx_floor = (1 * dims[1] + 1) * dims[2];
+        if_cells[idx_floor]._1._1._2.re = 0.04;
+        assert!(check_if_wall_clearance(&if_cells, dims, dx, &[], 3.0, "hit", true).is_err());
+        assert!(check_if_wall_clearance(&if_cells, dims, dx, &["floor"], 3.0, "allowed", true).is_ok());
+
+        // Seakeeping wall contact detector
+        let mut sk_cells = Vec::with_capacity(64);
+        for _ix in 0..4 {
+            for iy in 0..4 {
+                for iz in 0..4 {
+                    let bc = if iz == 3 {
+                        -2.0
+                    } else if iy == 0 || iy == 3 || iz == 0 {
+                        -1.25
+                    } else {
+                        0.0
+                    };
+                    let mut c = make_sk_scell(1.0, 0.0, bc, [0.0; 3], [0.0; 3], [dx as f32; 3]);
+                    c._1._1._2 = sk::Complex { re: 1.0, im: 0.0 };
+                    sk_cells.push(c);
+                }
+            }
+        }
+        assert!(check_sk_wall_contact(&sk_cells, dims, dx).is_none());
+        // Touch +y wall (iy = 3, ix = 1, iz = 1)
+        let idx_py = (1 * dims[1] + 3) * dims[2] + 1;
+        sk_cells[idx_py]._1._1._2.re = 0.05; // gap = 0.0 < 0.5
+        let hit = check_sk_wall_contact(&sk_cells, dims, dx);
+        assert!(matches!(hit, Some(("+y wall", g)) if g < 0.5));
+    }
+
+    #[test]
+    fn forward_steady_config_ext_my_nm_defaults_to_zero_in_json() {
+        let cfg: ForwardSteadyConfig =
+            serde_json::from_str(r#"{"speed": 6.0}"#).expect("deserialize default");
+        assert_eq!(cfg.ext_my_nm, 0.0);
+        let cfg2: ForwardSteadyConfig =
+            serde_json::from_str(r#"{"speed": 6.0, "ext_my_nm": -125.5}"#)
+                .expect("deserialize ext_my_nm");
+        assert!((cfg2.ext_my_nm + 125.5).abs() < 1.0e-12);
     }
 
     #[test]

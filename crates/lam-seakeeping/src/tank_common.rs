@@ -1084,7 +1084,20 @@ impl SkStretchedFsiRunner {
                 "SkStretchedFsiRunner::set_brick: invalid demihull_offset={demihull_offset}"
             ));
         }
-        self.brick = SkBrickGpu::upload(&self.rt, brick)?;
+        brick.validate()?;
+        for (label, len) in [
+            ("brick.pool", brick.pool.len().max(1)),
+            ("brick.slots", brick.slots.len()),
+            ("brick.coarse", brick.coarse.len()),
+        ] {
+            if i32::try_from(len).is_err() {
+                return Err(format!(
+                    "SkStretchedFsiRunner::set_brick: `{label}` length {len} overflows i32"
+                ));
+            }
+        }
+        let brick_gpu = SkBrickGpu::upload(&self.rt, brick)?;
+        self.brick = brick_gpu;
         self.demihull_offset = demihull_offset as f32;
         Ok(())
     }
