@@ -1374,7 +1374,7 @@ def main() -> None:
             if not args.no_pr99:
                 print("\n=== Stage C: Independent PR #99 Metal Steady Solver Cross-Check ===")
                 from hullwave_py_helpers import solve_steady_anderson
-                from validate_hullwave_surface import (
+                from hullwave_surface_py import (
                     MetalSurfaceSteadySolver,
                     build_metal_surface_lib,
                 )

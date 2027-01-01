@@ -113,7 +113,7 @@
     {
       "id": "hullwave_transom_ventilation",
       "model": "HullWave wet-to-dry transom ventilation & separated base-suction model",
-      "files": ["lam_hullwave/hullwave_surface.lay", "scripts/validate_hullwave_surface.py"],
+      "files": ["lam_hullwave/hullwave_surface.lay", "crates/lam-hullwave/src/steady_forward.rs"],
       "constants": {
         "FrT_wet_onset": 1.5,
         "FrT_dry_complete": 2.5,
@@ -121,13 +121,13 @@
       },
       "origin": "published_with_laminate_tuning",
       "citation": "Doctors (2003) / Maki et al. (2006) transom Froude-number ventilation transition (Fr_T = U / sqrt(g * T_t)); Hoerner (1965) bluff-base suction.",
-      "laminate_tuning": "Base suction cBaseWet = 0.14 in hullwave_surface.lay and Doctors smoothstep Fr_T in [1.5, 2.5] in validate_hullwave_surface.py (transom_dry_frac_doctors) calibrated against R/V Athena 5365 and Southampton NPL 4b monohull/catamaran transom drag curves.",
+      "laminate_tuning": "Base suction cBaseWet = 0.14 in hullwave_surface.lay and Doctors smoothstep Fr_T in [1.5, 2.5] in steady_forward.rs (transom_dry_frac_doctors) calibrated against R/V Athena 5365 and Southampton NPL 4b monohull/catamaran transom drag curves.",
       "informed_by_datasets": ["athena_5365.json", "athena_5365_compendium_2007.json", "southampton_npl_r71.json"]
     },
     {
       "id": "hullwave_catamaran_tunnel_interference",
       "model": "Insel-Molland catamaran viscous form-factor tunnel interference beta(s/L)",
-      "files": ["scripts/validate_hullwave_surface.py"],
+      "files": ["crates/lam-hullwave/src/steady_forward.rs"],
       "constants": {
         "beta_coeff": 0.22,
         "s_over_L_floor": 0.15,
@@ -155,7 +155,7 @@
     {
       "id": "sectional_vertical_eddy_damping",
       "model": "Opt-in sectional vertical/pitch cross-flow eddy damping (Faltinsen 1990 / Ikeda bilge geometry; B_W excluded)",
-      "files": ["stdlib/roll_damping.lam", "scripts/roll_damping.py", "scripts/validate_hullwave_surface.py"],
+      "files": ["stdlib/roll_damping.lam", "scripts/roll_damping.py", "crates/lam-hullwave/src/roll_damping.rs"],
       "constants": {
         "formula_C_Dz": "1.2 * ikedaF1(sigma) * max(1.0 - 0.55 * r/D, 0.0)^2",
         "C_Dz_prefactor": 1.2,

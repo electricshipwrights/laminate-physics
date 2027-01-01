@@ -778,7 +778,7 @@ fn hullwave_surface(raw: &JVal, ctx: &Ctx) -> Result<Vec<Check>, String> {
             .with_units("kg")
             .with_ref(REF_ANALYTIC)
             .with_solver("hullwave")
-            .with_target_source("validate_hullwave_surface.py test_6_3"),
+            .with_target_source("hullwave_surface.rs test_6_3"),
         );
     }
     if let Some(wig) = raw.get("test_6_4_wigley_kajitani").filter(|v| !v.is_null()) {

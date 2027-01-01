@@ -806,11 +806,11 @@ lamx view play hull_sdf --waves-dir tow_snaps --fps 15</code></pre>
   <div class="wrap two">
     <div>
       <h2>Running validation suites with <code>lamx validate</code></h2>
-      <p><code>crates/lam-validate</code> executes 35 verification and empirical validation suites (15 fast + 20 full) directly on compiled C99 and Apple Metal bindings in a single process &mdash; emitting the exact JSON schemas and <code>[PASS]</code>/<code>[FAIL]</code> lines consumed by <code>crates/lam-scorecard</code>.</p>
-      <p>Registered suites: 15 fast (<code>m1</code>, <code>hydro_m1</code>, <code>mms_consistency</code>, <code>solution_verification</code>, <code>hull_cad</code>, <code>prop_cad</code>, <code>hullwave_grad</code>, <code>hullwave_grad_td</code>, <code>hullwave_vlm</code>, <code>hullwave_vlm_grad</code>, <code>vlm_unsteady</code>, <code>stokes2</code>, <code>strip</code>, <code>self_propulsion</code>, <code>uq_ensemble</code>) plus 20 full (<code>vof_swirl</code>, <code>les_tgv</code>, <code>les_tandem</code>, <code>lbm_sdf</code>, <code>roll_hulme</code>, <code>hullwave_cad_seakeeping</code>, <code>lit_potential</code>, <code>sdf_grid</code>, <code>local_fields</code>, <code>u1_foil</code>, <code>lit_pass2</code>, <code>stretched_grid</code>, <code>lit_viscous</code>, <code>hullwave_coupled</code>, <code>hummingbird</code>, <code>hullwave_seakeeping</code>, <code>hullwave_foiling_efd</code>, <code>hullwave_m1</code>, <code>hullwave_rk4</code>, <code>hullwave_steady</code>). See the <a href="validation.html">V&amp;V Framework</a> page for full results.</p>
+      <p><code>crates/lam-validate</code> executes 36 verification and empirical validation suites (15 fast + 21 full) directly on compiled C99 and Apple Metal bindings in a single process &mdash; emitting the exact JSON schemas and <code>[PASS]</code>/<code>[FAIL]</code> lines consumed by <code>crates/lam-scorecard</code>.</p>
+      <p>Registered suites: 15 fast (<code>m1</code>, <code>hydro_m1</code>, <code>mms_consistency</code>, <code>solution_verification</code>, <code>hull_cad</code>, <code>prop_cad</code>, <code>hullwave_grad</code>, <code>hullwave_grad_td</code>, <code>hullwave_vlm</code>, <code>hullwave_vlm_grad</code>, <code>vlm_unsteady</code>, <code>stokes2</code>, <code>strip</code>, <code>self_propulsion</code>, <code>uq_ensemble</code>) plus 21 full (<code>vof_swirl</code>, <code>les_tgv</code>, <code>les_tandem</code>, <code>lbm_sdf</code>, <code>roll_hulme</code>, <code>hullwave_cad_seakeeping</code>, <code>lit_potential</code>, <code>sdf_grid</code>, <code>local_fields</code>, <code>u1_foil</code>, <code>lit_pass2</code>, <code>stretched_grid</code>, <code>lit_viscous</code>, <code>hullwave_coupled</code>, <code>hummingbird</code>, <code>hullwave_seakeeping</code>, <code>hullwave_foiling_efd</code>, <code>hullwave_m1</code>, <code>hullwave_rk4</code>, <code>hullwave_steady</code>, <code>hullwave_surface</code>). See the <a href="validation.html">V&amp;V Framework</a> page for full results.</p>
     </div>
     <div>
-      <pre><code># List all 35 native Rust V&amp;V suites
+      <pre><code># List all 36 native Rust V&amp;V suites
 lamx validate list
 
 # Run all fast suites with live Apple Metal GPU vs C99 parity (~1.5 s)
@@ -860,7 +860,7 @@ bazel test -c opt --config=metal //crates/...</code></pre>
               <tr><td><code>lam-hullwave</code></td><td>Forward Metal/CPU 5-level GMG + M6 WLS &amp; dry-transom steady wave drag, polars &amp; 6-DOF coupled RK4 seakeeping (with M7 2-way VLM foils), <code>@grad</code> shape opt &amp; Revolve 6-DOF seakeeping, foil &amp; prop VLM <code>@grad</code>, blade CAD, ITTC-78 self-propulsion</td></tr>
               <tr><td><code>lam-seakeeping</code></td><td>6-DOF STF strip RAOs &amp; JONSWAP <code>@grad</code>, roll co-design, Stage-2 stretched VOF basin &amp; HullWave&rarr;VOF warm-start</td></tr>
               <tr><td><code>lam-cfd</code></td><td>Single-phase HRR <code>D3Q19</code> LES wakes/TGV, two-phase stretched sharp-GCIBM <code>k-&omega; SST</code> InterFoam &amp; 3D foil polars</td></tr>
-              <tr><td><code>lam-render</code> &amp; <code>lam-validate</code></td><td>GPU/CPU 3D SDF+wave raymarching, 2D slices, APNG/MP4/storyboards, and 35 native Rust V&amp;V scorecard suites</td></tr>
+              <tr><td><code>lam-render</code> &amp; <code>lam-validate</code></td><td>GPU/CPU 3D SDF+wave raymarching, 2D slices, APNG/MP4/storyboards, and 36 native Rust V&amp;V scorecard suites</td></tr>
               <tr><td><code>lamx</code></td><td>Unified CLI binary, single-process <code>workflow.toml</code> runner, live <code>lamx serve</code> HTML+SSE server, embedded skill/guides, and Lam Studio client</td></tr>
             </tbody>
           </table>

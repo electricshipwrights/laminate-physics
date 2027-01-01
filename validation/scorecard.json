@@ -3181,7 +3181,7 @@
      "solver": "hullwave",
      "status": "met",
      "target": 0.05,
-     "target_source": "validate_hullwave_surface.py test_6_3",
+     "target_source": "hullwave_surface.rs test_6_3",
      "units": "kg",
      "v_metric": 0.964133,
      "vv": "code_verification"
@@ -3564,7 +3564,7 @@
     "status": "ok",
     "wall_s": 1344.0
    },
-   "script": "scripts/validate_hullwave_surface.py",
+   "script": "lamx validate run hullwave_surface",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,

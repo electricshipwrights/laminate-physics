@@ -115,7 +115,7 @@ pub const ACTIVE_PIPELINES: &[PipelineCombo] = &[
             "crates/lam-validate/src/hullwave_rk4.rs",
             "crates/lam-validate/src/hullwave_coupled.rs",
             "crates/lam-validate/src/hullwave_steady.rs",
-            "scripts/validate_hullwave_surface.py",
+            "crates/lam-validate/src/hullwave_surface.rs",
             "crates/lam-validate/src/mms_consistency.rs",
         ],
         regression_tests: &[
