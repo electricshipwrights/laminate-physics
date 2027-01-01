@@ -591,7 +591,7 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
 
     let (_backend, hwsk_checks, _res) =
         lam_validate::hullwave_seakeeping::run_smoke(&ValidateOptions {
-            repo_root: root,
+            repo_root: root.clone(),
             backend: if has_metal { Backend::Metal } else { Backend::Cpu },
             bench_gpu: has_metal,
             json_out: None,
@@ -600,5 +600,22 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     assert!(
         hwsk_checks.iter().all(|c| c.status == "pass"),
         "hullwave_seakeeping smoke failed checks: {hwsk_checks:#?}"
+    );
+
+    let (_backend, hwfe_checks, hwfe_res) =
+        lam_validate::hullwave_foiling_efd::run_smoke(&ValidateOptions {
+            repo_root: root,
+            backend: if has_metal { Backend::Metal } else { Backend::Cpu },
+            bench_gpu: has_metal,
+            json_out: None,
+        })
+        .expect("hullwave_foiling_efd smoke run");
+    assert!(
+        hwfe_checks.iter().all(|c| c.status == "pass"),
+        "hullwave_foiling_efd smoke failed checks: {hwfe_checks:#?}"
+    );
+    assert_eq!(
+        hwfe_res["wadlin_1955"]["depths"].as_array().map(|a| a.len()),
+        Some(4)
     );
 }

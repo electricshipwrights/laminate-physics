@@ -193,6 +193,150 @@ pub struct ForwardSteadyDiagnostics {
     pub foil_mean_upwash_mps: Option<f64>,
 }
 
+/// Output of a single [`ForwardSteadySession::eval_and_precond`] evaluation.
+#[derive(Clone, Debug)]
+pub struct ForwardSteadyEval {
+    /// Area-weighted kinematic free-surface residual `r_eta` (length `nx * ny`).
+    pub r_eta: Vec<f64>,
+    /// Area-weighted dynamic free-surface residual `r_phi` (length `nx * ny`).
+    pub r_phi: Vec<f64>,
+    /// Exact FV Kelvin DtN preconditioned elevation step `d_eta` (empty when `do_precond == false`).
+    pub d_eta: Vec<f64>,
+    /// Exact FV Kelvin DtN preconditioned potential step `d_phi` (empty when `do_precond == false`).
+    pub d_phi: Vec<f64>,
+    /// Total hydrodynamic force `[Fx, Fy, Fz]` [N] (hull + foil when VLM is active).
+    pub force: [f64; 3],
+    /// Total hydrodynamic moment `[Mx, My, Mz]` [N*m] about `xG` (hull + foil when VLM is active).
+    pub moment: [f64; 3],
+    /// Hull-only hydrodynamic force `[Fx, Fy, Fz]` [N] (excluding VLM foil).
+    pub hull_force: [f64; 3],
+    /// Hull-only hydrodynamic moment `[Mx, My, Mz]` [N*m] about `xG` (excluding VLM foil).
+    pub hull_moment: [f64; 3],
+    /// VLM foil inviscid circulatory force `[Fx, Fy, Fz]` [N] (`[0; 3]` when no foil).
+    pub foil_force: [f64; 3],
+    /// VLM foil inviscid circulatory moment `[Mx, My, Mz]` [N*m] about `xG` (`[0; 3]` when no foil).
+    pub foil_moment: [f64; 3],
+    /// Mean grid-induced vertical velocity `u_{r,z}` [m/s] sampled at foil collocation points.
+    pub foil_mean_upwash: f64,
+    /// Clipped-surface hydrostatic force `[Fx, Fy, Fz]` [N] (`[0; 3]` when no surface mesh).
+    pub hyd_force: [f64; 3],
+    /// Clipped-surface hydrostatic moment `[Mx, My, Mz]` [N*m] about `xG` (`[0; 3]` when no surface mesh).
+    pub hyd_moment: [f64; 3],
+    /// Clipped-surface displaced volume [m^3] (`0.0` when no surface mesh).
+    pub volume_m3: f64,
+    /// Clipped-surface wetted area [m^2] (`0.0` when no surface mesh).
+    pub wetted_area_m2: f64,
+    /// Wetted stern-transom depth [m] (`0.0` when no surface mesh or no transom).
+    pub transom_depth_m: f64,
+    /// Number of waterplane active-set mask flips on the most recent live classification.
+    pub wp_flips: usize,
+}
+
+/// Reusable GPU/CPU 5-level GMG + M6 WLS + M7 steady VLM evaluation session.
+///
+/// Exposes low-level residual/preconditioner/force evaluation with warm-started GMG & VLM
+/// state so custom outer solvers (e.g. towing-arm / viscous-foil coupled 2-DOF equilibrium
+/// or regression tests) can reuse the exact forward steady kernel pipeline.
+pub struct ForwardSteadySession<'a>(ForwardSteadyWorkspace<'a>);
+
+impl<'a> ForwardSteadySession<'a> {
+    /// Number of free-surface nodes `nx * ny`.
+    pub fn nf(&self) -> usize {
+        self.0.nf
+    }
+
+    /// Tank dimensions `(nx, ny, nz)`.
+    pub fn dims(&self) -> (usize, usize, usize) {
+        (self.0.nx, self.0.ny, self.0.nz)
+    }
+
+    /// Calm-water tank depth `h` [m].
+    pub fn h_depth(&self) -> f64 {
+        self.0.h_depth
+    }
+
+    /// Per-node free-surface area quadrature weights `sqrt(dx * dy)` (length `nx * ny`).
+    pub fn s_w(&self) -> &[f64] {
+        &self.0.s_w_f64
+    }
+
+    /// Total free-surface domain area `sum(s_w^2)` [m^2].
+    pub fn area(&self) -> f64 {
+        self.0.area
+    }
+
+    /// Sets Doctors (2003) stern-transom ventilation fractions `(dry_frac, sep_frac)` in `[0, 1]`.
+    pub fn set_transom_bc(&mut self, dry_frac: f64, sep_frac: f64) {
+        let d = if dry_frac.is_finite() {
+            dry_frac.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let s = if sep_frac.is_finite() {
+            sep_frac.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.0.set_transom_bc(d, s);
+    }
+
+    /// Overrides the steady trailing horseshoe wake length [m] when VLM coupling is active.
+    pub fn set_vlm_wake_len(&mut self, wake_len: f64) -> Result<(), String> {
+        if !wake_len.is_finite() || wake_len <= 0.0 {
+            return Err(format!("vlm wake_len must be positive and finite, got {wake_len}"));
+        }
+        self.0.vlm_wake_len = wake_len;
+        Ok(())
+    }
+
+    /// Clears warm-started 3D potential and VLM circulation buffers.
+    pub fn reset_warm(&mut self) {
+        self.0.reset_warm();
+    }
+
+    /// Evaluates one nonlinear steady state `(eta, phi_s, z_off, pitch_delta_rad)` and optional
+    /// forces & Kelvin DtN preconditioner update.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_and_precond(
+        &mut self,
+        eta_in: &[f64],
+        phi_s_in: &[f64],
+        z_off: f64,
+        pitch_delta_rad: f64,
+        do_forces: bool,
+        do_precond: bool,
+        freeze_wp_mask: bool,
+    ) -> Result<ForwardSteadyEval, String> {
+        if eta_in.len() != self.0.nf || phi_s_in.len() != self.0.nf {
+            return Err(format!(
+                "eta/phi_s length mismatch: expected nf={}, got eta={} phi_s={}",
+                self.0.nf,
+                eta_in.len(),
+                phi_s_in.len()
+            ));
+        }
+        if !z_off.is_finite() || !pitch_delta_rad.is_finite() {
+            return Err(format!(
+                "non-finite attitude offset: z_off={z_off}, pitch_delta_rad={pitch_delta_rad}"
+            ));
+        }
+        self.0.eval_and_precond(
+            eta_in,
+            phi_s_in,
+            z_off,
+            pitch_delta_rad,
+            do_forces,
+            do_precond,
+            freeze_wp_mask,
+        )
+    }
+
+    /// Extracts the most recent filled `(eta, phi_s, phi_3d)` fields.
+    pub fn extract_fields(&self) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        self.0.extract_fields()
+    }
+}
+
 /// Complete output of a forward steady HullWave solve: canonical [`SteadyWaveResult`] + diagnostics.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ForwardSteadyReport {
@@ -423,6 +567,25 @@ impl HullwaveForwardSolver {
         self.hw_k.runtime()
     }
 
+    /// Creates a reusable low-level [`ForwardSteadySession`] for custom steady outer loops
+    /// (e.g. coupled towing-arm / viscous-foil 2-DOF solvers or open-water VLM steady checks).
+    pub fn create_steady_session(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        mesh: Option<&MeshArtifact>,
+        foil: Option<&CoupledVlmFoilSpec>,
+        cfg: &ForwardSteadyConfig,
+    ) -> Result<ForwardSteadySession<'_>, String> {
+        tank.validate()?;
+        validate_forward_cfg(cfg, brick)?;
+        if let Some(f) = foil {
+            f.validate()?;
+        }
+        let ws = ForwardSteadyWorkspace::new(self, tank, brick, mesh, foil, cfg, cfg.steady.speed)?;
+        Ok(ForwardSteadySession(ws))
+    }
+
     /// Evaluates calm-water buoyancy `Fz(U = 0)` [N] (and optional M6 surface wetted area [m^2]).
     pub fn calm_water_buoyancy(
         &self,
@@ -651,7 +814,7 @@ impl HullwaveForwardSolver {
                       c_inv_mat: &[[f64; 2]; 2],
                       freeze_mask: bool,
                       lock_att: bool|
-         -> Result<(Vec<f64>, Vec<f64>, EvalOutputs), String> {
+         -> Result<(Vec<f64>, Vec<f64>, ForwardSteadyEval), String> {
             let eta = &u_vec[..nf];
             let phi_s: Vec<f64> = u_vec[nf..2 * nf].iter().map(|&v| v * u_spd).collect();
             let z_off = if free_2dof && !lock_att {
@@ -1220,15 +1383,6 @@ fn validate_forward_cfg(
 // Internal GPU/CPU Workspace (`HwSurfSteadyCtx` Rust port)
 // ============================================================================
 
-struct EvalOutputs {
-    r_eta: Vec<f64>,
-    r_phi: Vec<f64>,
-    d_eta: Vec<f64>,
-    d_phi: Vec<f64>,
-    force: [f64; 3],
-    moment: [f64; 3],
-}
-
 struct ForwardSteadyWorkspace<'a> {
     solver: &'a HullwaveForwardSolver,
     nx: usize,
@@ -1698,7 +1852,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         do_forces: bool,
         do_precond: bool,
         freeze_wp_mask: bool,
-    ) -> Result<EvalOutputs, String> {
+    ) -> Result<ForwardSteadyEval, String> {
         let _pool = AutoreleasePool::new();
         let rt = self.solver.runtime();
         let mut pose = self.base_pose;
@@ -2293,6 +2447,8 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         // 7. Forces (cut-cell baseline + optional M6 clipped-surface degree-3 harmonic WLS + M7 VLM foil)
         let mut force_out = [0.0f64; 3];
         let mut moment_out = [0.0f64; 3];
+        let mut hull_force_out = [0.0f64; 3];
+        let mut hull_moment_out = [0.0f64; 3];
         if do_forces {
             let bphi_s_for_phi = bphi_s_r_opt.as_ref().unwrap_or(&bphi_s);
             let cut_fb = self
@@ -2453,6 +2609,8 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                 force_out = self.last_cut_force;
                 moment_out = cut_moment;
             }
+            hull_force_out = force_out;
+            hull_moment_out = moment_out;
 
             if self.has_vlm {
                 if let (Some(bwp), Some(bg), Some(bwk), Some(buext), Some(bzero_nb)) = (
@@ -2539,13 +2697,64 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             (Vec::new(), Vec::new())
         };
 
-        Ok(EvalOutputs {
+        Ok(ForwardSteadyEval {
             r_eta,
             r_phi,
             d_eta,
             d_phi,
             force: force_out,
             moment: moment_out,
+            hull_force: hull_force_out,
+            hull_moment: hull_moment_out,
+            foil_force: if self.has_vlm {
+                self.last_foil_force
+            } else {
+                [0.0; 3]
+            },
+            foil_moment: if self.has_vlm {
+                self.last_foil_moment
+            } else {
+                [0.0; 3]
+            },
+            foil_mean_upwash: if self.has_vlm {
+                self.last_foil_upwash
+            } else {
+                0.0
+            },
+            hyd_force: if self.surf.nt > 0 {
+                [
+                    self.last_hyd.force.x as f64,
+                    self.last_hyd.force.y as f64,
+                    self.last_hyd.force.z as f64,
+                ]
+            } else {
+                [0.0; 3]
+            },
+            hyd_moment: if self.surf.nt > 0 {
+                [
+                    self.last_hyd.moment.x as f64,
+                    self.last_hyd.moment.y as f64,
+                    self.last_hyd.moment.z as f64,
+                ]
+            } else {
+                [0.0; 3]
+            },
+            volume_m3: if self.surf.nt > 0 {
+                self.last_hyd.volume as f64
+            } else {
+                0.0
+            },
+            wetted_area_m2: if self.surf.nt > 0 {
+                self.last_hyd.wettedArea as f64
+            } else {
+                0.0
+            },
+            transom_depth_m: if self.surf.nt > 0 {
+                self.last_hyd.transomDepth as f64
+            } else {
+                0.0
+            },
+            wp_flips: self.last_wp_flips,
         })
     }
 }
@@ -2601,7 +2810,10 @@ fn compute_attitude_c_inv(
     ])
 }
 
-fn anderson_step(
+/// Weighted Anderson acceleration update (`m` history pairs in `x_hist`, `f_hist`) with
+/// Tikhonov-regularized normal equations (`1e-10 * trace / m`). Returns `None` on invalid
+/// dimensions or ill-conditioned / non-finite solves so callers fall back to damped Picard.
+pub fn anderson_step(
     u: &[f64],
     f: &[f64],
     x_hist: &[Vec<f64>],
@@ -2611,7 +2823,10 @@ fn anderson_step(
 ) -> Option<Vec<f64>> {
     let m = x_hist.len();
     let n = u.len();
-    if m == 0 {
+    if m == 0 || f_hist.len() != m || f.len() != n || weights.len() != n || !beta.is_finite() {
+        return None;
+    }
+    if x_hist.iter().any(|v| v.len() != n) || f_hist.iter().any(|v| v.len() != n) {
         return None;
     }
     let mut g = vec![0.0f64; m * m];

@@ -4722,7 +4722,7 @@
     "status": "ok",
     "wall_s": 579.7
    },
-   "script": "scripts/validate_hullwave_foiling_efd.py",
+   "script": "lamx validate run hullwave_foiling_efd",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,

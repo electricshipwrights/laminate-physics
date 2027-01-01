@@ -63,9 +63,10 @@ pub use self_propulsion::{
     SelfPropulsionSolver,
 };
 pub use steady_forward::{
-    ForwardPolarConfig, ForwardSteadyConfig, ForwardSteadyDiagnostics, ForwardSteadyReport,
-    HullwaveForwardSolver, TransomMode, ittc78_form_factor_1pk, make_catamaran_surf_tris,
-    pack_surf_tris_from_mesh, pack_surf_tris_from_mesh_with_thresh, transom_dry_frac_doctors,
+    ForwardPolarConfig, ForwardSteadyConfig, ForwardSteadyDiagnostics, ForwardSteadyEval,
+    ForwardSteadyReport, ForwardSteadySession, HullwaveForwardSolver, TransomMode, anderson_step,
+    ittc78_form_factor_1pk, make_catamaran_surf_tris, pack_surf_tris_from_mesh,
+    pack_surf_tris_from_mesh_with_thresh, transom_dry_frac_doctors,
 };
 pub use wave_drag::{
     HullPoseSpec, HullWaveOptConfig, HullWaveOptProgress, HullWaveOptReport, HullwaveGradSolver,
