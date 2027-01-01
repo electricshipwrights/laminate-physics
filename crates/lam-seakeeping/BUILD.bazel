@@ -38,3 +38,20 @@ rust_test(
         "//crates/lam-sdf:lam_sdf",
     ],
 )
+
+rust_test(
+    name = "seakeeping_physics_test",
+    size = "small",
+    srcs = ["tests/seakeeping_physics_tests.rs"],
+    edition = "2024",
+    tags = [
+        "fast",
+        "focused",
+        "rust",
+    ],
+    deps = [
+        ":lam_seakeeping",
+        "//bazel:lam_rt",
+        "//crates/lam-artifacts:lam_artifacts",
+    ],
+)
