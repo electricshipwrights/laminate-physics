@@ -554,7 +554,7 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     );
 
     let (_backend, lv_checks, _res) = lam_validate::lit_viscous::run_smoke(&ValidateOptions {
-        repo_root: root,
+        repo_root: root.clone(),
         backend: if has_metal { Backend::Metal } else { Backend::Cpu },
         bench_gpu: has_metal,
         json_out: None,
@@ -563,5 +563,17 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     assert!(
         lv_checks.iter().all(|c| c.status == "pass"),
         "lit_viscous smoke failed checks: {lv_checks:#?}"
+    );
+
+    let (_backend, hwc_checks, _res) = lam_validate::hullwave_coupled::run_smoke(&ValidateOptions {
+        repo_root: root,
+        backend: if has_metal { Backend::Metal } else { Backend::Cpu },
+        bench_gpu: has_metal,
+        json_out: None,
+    })
+    .expect("hullwave_coupled smoke run");
+    assert!(
+        hwc_checks.iter().all(|c| c.status == "pass"),
+        "hullwave_coupled smoke failed checks: {hwc_checks:#?}"
     );
 }

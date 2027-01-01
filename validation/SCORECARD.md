@@ -78,7 +78,7 @@ All suites combined: 33 ran clean.
 | [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 587 s | 27 / 0 | 20 / 30 | 0.893 | 2026-12-31 at `1623d91`+ |
 | [hullwave_m1](#hullwave_m1) | Code verif. | `scripts/validate_hullwave_m1.py` | ran | 31 s |  |  |  | 2026-12-31 at `1623d91`+ |
 | [hullwave_rk4](#hullwave_rk4) | Code verif. | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  |  | 2026-12-31 at `1623d91`+ |
-| [hullwave_coupled](#hullwave_coupled) | Code verif. | `scripts/validate_hullwave_coupled.py` | ran | 4 s |  |  |  | 2026-12-31 at `1623d91`+ |
+| [hullwave_coupled](#hullwave_coupled) | Code verif. | `lamx validate run hullwave_coupled` | ran | 4 s |  |  |  | 2026-12-31 at `1623d91`+ |
 | [hullwave_steady](#hullwave_steady) | Code verif. | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  |  | 2026-12-31 at `1623d91`+ |
 | [hullwave_surface](#hullwave_surface) | Empirical val. | `scripts/validate_hullwave_surface.py` | ran | 1344 s | 6 / 0 | 17 / 18 | 0.853 | 2026-12-31 at `1623d91`+ |
 | [hullwave_vlm](#hullwave_vlm) | Code verif. | `lamx validate run hullwave_vlm` | ran | 1 s | 7 / 0 |  |  | 2026-12-31 at `1623d91` |

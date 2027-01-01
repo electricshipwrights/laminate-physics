@@ -806,11 +806,11 @@ lamx view play hull_sdf --waves-dir tow_snaps --fps 15</code></pre>
   <div class="wrap two">
     <div>
       <h2>Running validation suites with <code>lamx validate</code></h2>
-      <p><code>crates/lam-validate</code> executes 28 verification and empirical validation suites (15 fast + 13 full) directly on compiled C99 and Apple Metal bindings in a single process &mdash; emitting the exact JSON schemas and <code>[PASS]</code>/<code>[FAIL]</code> lines consumed by <code>crates/lam-scorecard</code>.</p>
-      <p>Registered suites: 15 fast (<code>m1</code>, <code>hydro_m1</code>, <code>mms_consistency</code>, <code>solution_verification</code>, <code>hull_cad</code>, <code>prop_cad</code>, <code>hullwave_grad</code>, <code>hullwave_grad_td</code>, <code>hullwave_vlm</code>, <code>hullwave_vlm_grad</code>, <code>vlm_unsteady</code>, <code>stokes2</code>, <code>strip</code>, <code>self_propulsion</code>, <code>uq_ensemble</code>) plus 13 full (<code>vof_swirl</code>, <code>les_tgv</code>, <code>les_tandem</code>, <code>lbm_sdf</code>, <code>roll_hulme</code>, <code>hullwave_cad_seakeeping</code>, <code>lit_potential</code>, <code>sdf_grid</code>, <code>local_fields</code>, <code>u1_foil</code>, <code>lit_pass2</code>, <code>stretched_grid</code>, <code>lit_viscous</code>). See the <a href="validation.html">V&amp;V Framework</a> page for full results.</p>
+      <p><code>crates/lam-validate</code> executes 29 verification and empirical validation suites (15 fast + 14 full) directly on compiled C99 and Apple Metal bindings in a single process &mdash; emitting the exact JSON schemas and <code>[PASS]</code>/<code>[FAIL]</code> lines consumed by <code>crates/lam-scorecard</code>.</p>
+      <p>Registered suites: 15 fast (<code>m1</code>, <code>hydro_m1</code>, <code>mms_consistency</code>, <code>solution_verification</code>, <code>hull_cad</code>, <code>prop_cad</code>, <code>hullwave_grad</code>, <code>hullwave_grad_td</code>, <code>hullwave_vlm</code>, <code>hullwave_vlm_grad</code>, <code>vlm_unsteady</code>, <code>stokes2</code>, <code>strip</code>, <code>self_propulsion</code>, <code>uq_ensemble</code>) plus 14 full (<code>vof_swirl</code>, <code>les_tgv</code>, <code>les_tandem</code>, <code>lbm_sdf</code>, <code>roll_hulme</code>, <code>hullwave_cad_seakeeping</code>, <code>lit_potential</code>, <code>sdf_grid</code>, <code>local_fields</code>, <code>u1_foil</code>, <code>lit_pass2</code>, <code>stretched_grid</code>, <code>lit_viscous</code>, <code>hullwave_coupled</code>). See the <a href="validation.html">V&amp;V Framework</a> page for full results.</p>
     </div>
     <div>
-      <pre><code># List all 28 native Rust V&amp;V suites
+      <pre><code># List all 29 native Rust V&amp;V suites
 lamx validate list
 
 # Run all fast suites with live Apple Metal GPU vs C99 parity (~1.5 s)

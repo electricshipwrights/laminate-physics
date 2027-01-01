@@ -825,7 +825,7 @@ pub const SUITES: &[Suite] = &[
         id: "hullwave_coupled",
         title: "M3 coupled 6-DOF acceleration potential",
         solver: "hullwave",
-        script: Some("validate_hullwave_coupled.py"),
+        script: None,
         args: &[],
         no_metal_args: None,
         json_flag: "",
@@ -841,7 +841,7 @@ pub const SUITES: &[Suite] = &[
         applications: &[],
         role: "",
         extra_sources: &[],
-        rust_suite: None,
+        rust_suite: Some("hullwave_coupled"),
     },
     Suite {
         id: "hullwave_steady",
