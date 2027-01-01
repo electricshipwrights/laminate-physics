@@ -1,4 +1,4 @@
-load("//bazel:lam.bzl", "lam_fixture_check_test", "lam_py_test")
+load("//bazel:lam.bzl", "lam_fixture_check_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -7,7 +7,6 @@ exports_files([
     "setup_local_agent.sh",
     "lam_sim.py",
     "lam_cli.py",
-    "lam_cache.py",
 ])
 
 filegroup(
@@ -17,31 +16,15 @@ filegroup(
 
 filegroup(
     name = "build_sync_srcs",
-    srcs = glob(["test_*.py", "BUILD.bazel"]),
+    srcs = glob(
+        ["test_*.py"],
+        allow_empty = True,
+    ) + ["BUILD.bazel"],
     visibility = ["//bazel:__pkg__"],
 )
 
 # ---------------------------------------------------------------------------
-# Focused Python tests (`scripts/test_*.py`)
-# ---------------------------------------------------------------------------
-
-lam_py_test(
-    name = "test_p2_7_cache_and_wake",
-    script = "test_p2_7_cache_and_wake.py",
-    data = [
-        ":all_scripts",
-        "//validation:all_data",
-    ],
-    lam_deps = [
-        "//lam_hullwave:hullwave_grad_2dof_lib",
-        "//stdlib:tests_lib",
-    ],
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
-# ---------------------------------------------------------------------------
-# Fixture reproducibility & Validation suites
+# Fixture reproducibility suites
 # ---------------------------------------------------------------------------
 
 # Per-corpus fixture reproducibility targets so Bazel runs generators in parallel and
@@ -98,22 +81,4 @@ test_suite(
     name = "check_fixtures_test",
     tags = ["fixtures"],
     tests = [":check_fixtures_registry_test"] + [":check_fixture_" + slug for slug, _, _, _, _, _, _ in _FIXTURE_CHECKS],
-)
-
-lam_py_test(
-    name = "bake_reference_bricks_test",
-    script = "bake_reference_bricks.py",
-    script_args = [
-        "--spacing-scale",
-        "2",
-        "--out",
-        "{TEST_TMPDIR}/bricks",
-    ],
-    data = [
-        ":all_scripts",
-        "//validation:all_data",
-    ],
-    needs_lam = False,
-    size = "medium",
-    tags = ["validation"],
 )

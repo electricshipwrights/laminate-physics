@@ -1,8 +1,11 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 rust_library(
     name = "lam_sdf",
-    srcs = ["src/lib.rs"],
+    srcs = [
+        "src/lib.rs",
+        "src/reference_bricks.rs",
+    ],
     crate_name = "lam_sdf",
     edition = "2024",
     visibility = ["//visibility:public"],
@@ -12,7 +15,32 @@ rust_library(
         "//lam_sdf_brick:sdf_mesh_bake_rust",
         "@crates//:schemars",
         "@crates//:serde",
+        "@crates//:serde_json",
     ],
+)
+
+rust_binary(
+    name = "bake_reference_bricks",
+    srcs = ["src/bin/bake_reference_bricks.rs"],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":lam_sdf",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "bake_reference_bricks_test",
+    size = "medium",
+    srcs = ["tests/reference_bricks_tests.rs"],
+    data = ["//validation:literature"],
+    edition = "2024",
+    tags = [
+        "rust",
+        "validation",
+    ],
+    deps = [":lam_sdf"],
 )
 
 rust_test(

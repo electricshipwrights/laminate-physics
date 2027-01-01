@@ -27,7 +27,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To guarantee 
 
 **Explicitly excluded from this repository:**
 - Unlicensed / all-rights-reserved third-party repositories (e.g. `S60_reference.igs` without a license), paywalled/on-request journal/tank datasets (see `CATALOG.md` §4 & `sources/LICENSE_AUDIT.md` §4), copyrighted paper/thesis PDFs, oversized raw files (> 50 MB) or CFD field dumps, and private craft design geometries.
-- Baked binary SDF bricks (`validation/bricks/`, gitignored) — reproducible offline directly from `validation/literature/` and `validation/sources/` via [`scripts/bake_reference_bricks.py`](../scripts/bake_reference_bricks.py) and [`scripts/bake_cad_bricks.py`](../scripts/bake_cad_bricks.py) (see [`bricks/README.md`](bricks/README.md)).
+- Baked binary SDF bricks (`validation/bricks/`, gitignored) — reproducible offline directly from `validation/literature/` and `validation/sources/` via [`crates/lam-sdf/src/bin/bake_reference_bricks.rs`](../crates/lam-sdf/src/bin/bake_reference_bricks.rs) (`bazel run -c opt //crates/lam-sdf:bake_reference_bricks`) and [`scripts/bake_cad_bricks.py`](../scripts/bake_cad_bricks.py) (see [`bricks/README.md`](bricks/README.md)).
 
 ---
 
@@ -187,7 +187,7 @@ LAM_LIT_VISCOUS_ONLY=interfoam lamx validate run lit_viscous --bench-gpu
 LAM_LIT_PASS2_ONLY=swath,drift_roll lamx validate run lit_pass2 --bench-gpu
 
 # Hummingbird (NACRA F18) OpenFOAM v2512 cross-code benchmark (active suites: `HB-1`, `HB-3b`, `HB-5`, `HB-7`, `HB-8`, `HB-9`)
-# Requires baked brick `validation/bricks/hummingbird` (`python3 scripts/bake_reference_bricks.py --only hummingbird`) for HB-5..HB-8
+# Requires baked brick `validation/bricks/hummingbird` (`bazel run -c opt //crates/lam-sdf:bake_reference_bricks -- --only hummingbird`) for HB-5..HB-8
 LAM_HUMMINGBIRD_ONLY=hydro lamx validate run hummingbird                  # HB-1 only (`hydro_mesh_eval`)
 lamx validate run hummingbird --bench-gpu                                 # all active suites: hydro, hullwave, interfoam, seakeeping, parametric, foil_polar
 LAM_HUMMINGBIRD_ONLY=parametric lamx validate run hummingbird --bench-gpu # HB-8 only (~46 s GPU)

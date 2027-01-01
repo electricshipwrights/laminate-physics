@@ -67,8 +67,14 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from hull_sdf_baker import ClosedMeshHull, OffsetHull, bake_two_level_brick, write_two_level_brick_laminate  # noqa: E402
-from bake_reference_bricks import COARSE_FACTOR, check_brick  # noqa: E402
+from hull_sdf_baker import (  # noqa: E402
+    COARSE_FACTOR,
+    ClosedMeshHull,
+    OffsetHull,
+    bake_two_level_brick,
+    check_brick,
+    write_two_level_brick_laminate,
+)
 
 OUT_DIR = os.path.join(ROOT, "validation", "bricks")
 CACHE_DIR = os.environ.get(

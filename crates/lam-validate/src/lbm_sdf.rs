@@ -236,7 +236,7 @@ fn load_or_bake_wigley_brick(
         return SdfBrickArtifact::read_laminate(&base);
     }
     let baker = MeshSdfBaker::new(rt)?;
-    // Match `scripts/bake_reference_bricks.py` Wigley-Kajitani geometry:
+    // Match `crates/lam-sdf/src/reference_bricks.rs` Wigley-Kajitani geometry:
     // L = 2.5 m, B = 0.25 m, T = 0.15625 m, freeboard = 1.0 * T = 0.15625 m.
     let wig_mesh = MeshArtifact::from_tris_f64(
         "wigley_kajitani",

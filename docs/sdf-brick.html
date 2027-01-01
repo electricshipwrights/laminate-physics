@@ -195,7 +195,7 @@ pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 u
       <tbody id="ct"></tbody>
     </table>
     </div>
-    <p class="note" style="margin-top:10px">Measured by <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/bake_reference_bricks.py"><code>scripts/bake_reference_bricks.py</code></a> on every bake, against the exact distance at 60,000 random points per hull: near the surface, through the fine box and through the coarse box. The hulls are Athena, Series 64, NPL 4b and three Wigley forms, with h from 4 to 10 mm and coarse spacing 2h.</p>
+    <p class="note" style="margin-top:10px">Measured by <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/crates/lam-sdf/src/reference_bricks.rs"><code>crates/lam-sdf/src/reference_bricks.rs</code></a> (<code>bazel run -c opt //crates/lam-sdf:bake_reference_bricks</code>) on every bake, against the exact distance at 60,000 random points per hull: near the surface, through the fine box and through the coarse box. The hulls are Athena, Series 64, NPL 4b and three Wigley forms, with h from 4 to 10 mm and coarse spacing 2h.</p>
   </div>
 </section>
 
