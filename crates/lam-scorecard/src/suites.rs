@@ -826,7 +826,7 @@ pub const SUITES: &[Suite] = &[
         title: "M3 coupled 6-DOF acceleration potential",
         solver: "hullwave",
         script: None,
-        args: &[],
+        args: &["--bench-gpu"],
         no_metal_args: None,
         json_flag: "",
         result_path: "",

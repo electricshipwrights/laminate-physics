@@ -47,17 +47,6 @@ struct BodyState64 {
     omega: [f64; 3],
 }
 
-impl Default for BodyState64 {
-    fn default() -> Self {
-        Self {
-            x_g: [0.0; 3],
-            q: [1.0, 0.0, 0.0, 0.0],
-            v_g: [0.0; 3],
-            omega: [0.0; 3],
-        }
-    }
-}
-
 /// Scoped Objective-C autorelease pool guard on macOS so `-[MTLBuffer contents]`
 /// autoreleased references drain each stage instead of accumulating until exit.
 struct AutoreleasePool {
@@ -298,6 +287,64 @@ fn fit_first_harmonic(ts: &[f64], ys: &[f64], omega: f64) -> Result<(f64, f64, f
 // Format-v2 Two-Level SDF Brick Bakers (Sphere & Parabolic Wigley)
 // ============================================================================
 
+fn pad_linear_1d(v: &[f64], even_low: bool) -> Vec<f64> {
+    let n = v.len();
+    let mut out = vec![0.0_f64; n + 2];
+    if n == 0 {
+        return out;
+    }
+    if n == 1 {
+        out.fill(v[0]);
+        return out;
+    }
+    out[1..=n].copy_from_slice(v);
+    out[0] = if even_low { v[1] } else { 2.0 * v[0] - v[1] };
+    out[n + 1] = 2.0 * v[n - 1] - v[n - 2];
+    out
+}
+
+/// Variation-diminishing C1 quadratic B-spline padding (`coeffs = values`, exact mirror ghost
+/// on `sym_axis`, linear extrapolation ghosts on outer faces), matching `sdf_brick_py.pad_3d_quadratic_linear`.
+fn pad_3d_quadratic_linear(vals: &[f64], dims: [usize; 3], sym_axis: i32) -> Vec<f64> {
+    let [nx, ny, nz] = dims;
+    let (px, py, pz) = (nx + 2, ny + 2, nz + 2);
+    let mut buf_z = vec![0.0_f64; nx * ny * pz];
+    for ix in 0..nx {
+        for iy in 0..ny {
+            let src = &vals[(ix * ny + iy) * nz..(ix * ny + iy + 1) * nz];
+            let p = pad_linear_1d(src, sym_axis == 2);
+            buf_z[(ix * ny + iy) * pz..(ix * ny + iy + 1) * pz].copy_from_slice(&p);
+        }
+    }
+    let mut buf_yz = vec![0.0_f64; nx * py * pz];
+    let mut col_y = vec![0.0_f64; ny];
+    for ix in 0..nx {
+        for iz in 0..pz {
+            for iy in 0..ny {
+                col_y[iy] = buf_z[(ix * ny + iy) * pz + iz];
+            }
+            let p = pad_linear_1d(&col_y, sym_axis == 1);
+            for iy in 0..py {
+                buf_yz[(ix * py + iy) * pz + iz] = p[iy];
+            }
+        }
+    }
+    let mut out = vec![0.0_f64; px * py * pz];
+    let mut col_x = vec![0.0_f64; nx];
+    for iy in 0..py {
+        for iz in 0..pz {
+            for ix in 0..nx {
+                col_x[ix] = buf_yz[(ix * py + iy) * pz + iz];
+            }
+            let p = pad_linear_1d(&col_x, sym_axis == 0);
+            for ix in 0..px {
+                out[(ix * py + iy) * pz + iz] = p[ix];
+            }
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_two_level_brick<F: Fn(f64, f64, f64) -> f64>(
     exact_fn: F,
@@ -314,54 +361,86 @@ fn build_two_level_brick<F: Fn(f64, f64, f64) -> f64>(
 ) -> SdfBrickArtifact {
     let [nx, ny, nz] = fine_dims;
     let [cnx, cny, cnz] = coarse_dims;
-    let (pcx, pcy, pcz) = (cnx + 2, cny + 2, cnz + 2);
-    let mut coarse = vec![0.0_f32; pcx * pcy * pcz];
-    for ix in 0..pcx {
-        let x = coarse_origin[0] + ((ix as isize - 1) as f64) * coarse_spacing[0];
-        for iy in 0..pcy {
-            let y = coarse_origin[1] + ((iy as isize - 1) as f64) * coarse_spacing[1];
-            for iz in 0..pcz {
-                let z = coarse_origin[2] + ((iz as isize - 1) as f64) * coarse_spacing[2];
-                coarse[(ix * pcy + iy) * pcz + iz] = exact_fn(x, y, z) as f32;
+    let mut c_vals = vec![0.0_f64; cnx * cny * cnz];
+    for ix in 0..cnx {
+        let x = coarse_origin[0] + (ix as f64) * coarse_spacing[0];
+        for iy in 0..cny {
+            let y = coarse_origin[1] + (iy as f64) * coarse_spacing[1];
+            for iz in 0..cnz {
+                let z = coarse_origin[2] + (iz as f64) * coarse_spacing[2];
+                c_vals[(ix * cny + iy) * cnz + iz] = exact_fn(x, y, z);
             }
         }
     }
+    let coarse: Vec<f32> = pad_3d_quadratic_linear(&c_vals, coarse_dims, sym_axis)
+        .into_iter()
+        .map(|v| v as f32)
+        .collect();
 
     let bs = block_size;
     let eb = bs + 2;
     let bdx = nx.div_ceil(bs);
     let bdy = ny.div_ceil(bs);
     let bdz = nz.div_ceil(bs);
+    let reach = band + fine_spacing[0].max(fine_spacing[1]).max(fine_spacing[2]);
     let mut slots = vec![-1i32; bdx * bdy * bdz];
-    let mut pool: Vec<f32> = Vec::new();
-    let mut active_blocks = 0usize;
-    let mut block_buf = vec![0.0_f32; eb * eb * eb];
-
+    let mut active_list: Vec<(usize, usize, usize)> = Vec::new();
     for bx in 0..bdx {
         for by in 0..bdy {
             for bz in 0..bdz {
-                let mut active = false;
-                for lx in 0..eb {
-                    let gx = (bx * bs) as isize + (lx as isize) - 1;
-                    let x = fine_origin[0] + (gx as f64) * fine_spacing[0];
-                    for ly in 0..eb {
-                        let gy = (by * bs) as isize + (ly as isize) - 1;
-                        let y = fine_origin[1] + (gy as f64) * fine_spacing[1];
-                        for lz in 0..eb {
-                            let gz = (bz * bs) as isize + (lz as isize) - 1;
-                            let z = fine_origin[2] + (gz as f64) * fine_spacing[2];
-                            let v = exact_fn(x, y, z);
-                            if v.abs() <= band {
-                                active = true;
-                            }
-                            block_buf[(lx * eb + ly) * eb + lz] = v as f32;
-                        }
-                    }
+                let cnt0 = bs.min(nx - bx * bs);
+                let cnt1 = bs.min(ny - by * bs);
+                let cnt2 = bs.min(nz - bz * bs);
+                let cx = fine_origin[0] + ((bx * bs) as f64 + 0.5 * ((cnt0 - 1) as f64)) * fine_spacing[0];
+                let cy = fine_origin[1] + ((by * bs) as f64 + 0.5 * ((cnt1 - 1) as f64)) * fine_spacing[1];
+                let cz = fine_origin[2] + ((bz * bs) as f64 + 0.5 * ((cnt2 - 1) as f64)) * fine_spacing[2];
+                let rad = 0.5
+                    * ((((cnt0 - 1) as f64) * fine_spacing[0]).powi(2)
+                        + (((cnt1 - 1) as f64) * fine_spacing[1]).powi(2)
+                        + (((cnt2 - 1) as f64) * fine_spacing[2]).powi(2))
+                    .sqrt();
+                if exact_fn(cx, cy, cz).abs() - rad < reach {
+                    slots[(bx * bdy + by) * bdz + bz] = active_list.len() as i32;
+                    active_list.push((bx, by, bz));
                 }
-                if active {
-                    slots[(bx * bdy + by) * bdz + bz] = active_blocks as i32;
-                    pool.extend_from_slice(&block_buf);
-                    active_blocks += 1;
+            }
+        }
+    }
+
+    let mut f_vals = vec![0.0_f64; nx * ny * nz];
+    for ix in 0..nx {
+        let x = fine_origin[0] + (ix as f64) * fine_spacing[0];
+        for iy in 0..ny {
+            let y = fine_origin[1] + (iy as f64) * fine_spacing[1];
+            for iz in 0..nz {
+                let z = fine_origin[2] + (iz as f64) * fine_spacing[2];
+                f_vals[(ix * ny + iy) * nz + iz] = exact_fn(x, y, z);
+            }
+        }
+    }
+    let f_pad = pad_3d_quadratic_linear(&f_vals, fine_dims, sym_axis);
+    let (py, pz) = (ny + 2, nz + 2);
+    let active_blocks = active_list.len();
+    let mut pool = vec![0.0_f32; active_blocks * eb * eb * eb];
+    for (s, (bx, by, bz)) in active_list.into_iter().enumerate() {
+        let s_off = s * eb * eb * eb;
+        for lx in 0..eb {
+            let px = bx * bs + lx;
+            if px > nx + 1 {
+                continue;
+            }
+            for ly in 0..eb {
+                let py_i = by * bs + ly;
+                if py_i > ny + 1 {
+                    continue;
+                }
+                for lz in 0..eb {
+                    let pz_i = bz * bs + lz;
+                    if pz_i > nz + 1 {
+                        continue;
+                    }
+                    pool[s_off + (lx * eb + ly) * eb + lz] =
+                        f_pad[(px * py + py_i) * pz + pz_i] as f32;
                 }
             }
         }
@@ -737,7 +816,6 @@ struct CoupledSimParams {
     rtol: f64,
     max_it: i32,
     use_cross: i32,
-    has_hull: bool,
     mass: f64,
     i_b: [f64; 9],
     pivot: [f64; 3],
@@ -789,7 +867,6 @@ struct CoupledCutCellSim<'a> {
     rtol: f64,
     max_it: i32,
     use_cross: i32,
-    has_hull: bool,
 
     mass: f64,
     i_b: [f64; 9],
@@ -798,8 +875,6 @@ struct CoupledCutCellSim<'a> {
     presc_amp: [f64; 6],
     presc_freq: [f64; 6],
     presc_phase: [f64; 6],
-    ext_k: [f64; 6],
-    ext_c: [f64; 6],
     x0: BodyState64,
     state: BodyState64,
     wave: WaveConfig,
@@ -824,6 +899,7 @@ struct CoupledCutCellSim<'a> {
     bsy_d4: Buffer<f32>,
     bnu: Buffer<f32>,
     bcs: [Buffer<i32>; 4],
+    bzero_n: Buffer<f32>,
 
     // Mutable fields
     eta: Vec<f32>,
@@ -843,7 +919,6 @@ struct CoupledCutCellSim<'a> {
     last_q_con: [f64; 6],
 
     // Solver counters
-    n_stages: usize,
     n_solves: usize,
     n_noconverge: usize,
 }
@@ -917,6 +992,7 @@ impl<'a> CoupledCutCellSim<'a> {
             rt.alloc_zeroed::<i32>(mg_dims[4][0] * mg_dims[4][1] * mg_dims[4][2])
                 .map_err(|e| e.to_string())?,
         ];
+        let bzero_n = rt.alloc_zeroed::<f32>(n).map_err(|e| e.to_string())?;
 
         let m = &brick.meta;
         let hw_bdims = hw::SdfTwoLevelDims {
@@ -986,7 +1062,6 @@ impl<'a> CoupledCutCellSim<'a> {
             rtol: p.rtol,
             max_it: p.max_it,
             use_cross: p.use_cross,
-            has_hull: p.has_hull,
             mass: p.mass,
             i_b: p.i_b,
             pivot: p.pivot,
@@ -994,8 +1069,6 @@ impl<'a> CoupledCutCellSim<'a> {
             presc_amp: [0.0; 6],
             presc_freq: [0.0; 6],
             presc_phase: [0.0; 6],
-            ext_k: [0.0; 6],
-            ext_c: [0.0; 6],
             x0,
             state: x0,
             wave: WaveConfig::default(),
@@ -1018,6 +1091,7 @@ impl<'a> CoupledCutCellSim<'a> {
             bsy_d4,
             bnu,
             bcs,
+            bzero_n,
             eta: vec![0.0_f32; nf],
             phi_s: vec![0.0_f32; nf],
             eta0: vec![0.0_f32; nf],
@@ -1031,7 +1105,6 @@ impl<'a> CoupledCutCellSim<'a> {
             last_a_mat: [0.0; 36],
             last_acc: [0.0; 6],
             last_q_con: [0.0; 6],
-            n_stages: 0,
             n_solves: 0,
             n_noconverge: 0,
         })
@@ -1242,20 +1315,10 @@ impl<'a> CoupledCutCellSim<'a> {
             s.omega[0] * iw[1] - s.omega[1] * iw[0],
         ];
 
-        let disp = [
-            s.x_g[0] - self.x0.x_g[0],
-            s.x_g[1] - self.x0.x_g[1],
-            s.x_g[2] - self.x0.x_g[2],
-            0.0,
-            0.0,
-            0.0,
-        ];
-        let vel6 = [s.v_g[0], s.v_g[1], s.v_g[2], s.omega[0], s.omega[1], s.omega[2]];
         let mut r_rhs = [0.0_f64; 6];
         for i in 0..6 {
             let fg = if i == 2 { -self.mass * self.grav } else { 0.0 };
-            let fe = -self.ext_k[i] * disp[i] - self.ext_c[i] * vel6[i];
-            r_rhs[i] = f0[i] + fg + fe - b[i];
+            r_rhs[i] = f0[i] + fg - b[i];
         }
 
         let mut fr = Vec::with_capacity(6);
@@ -1318,6 +1381,13 @@ impl<'a> CoupledCutCellSim<'a> {
         let rt = self.k.runtime();
         let dims_hw = hw_dims_tup(self.nx, self.ny, self.nz);
         let bx0 = rt.buffer_from_slice(warm).map_err(|e| e.to_string())?;
+        let check_finite = |sol: Vec<f32>| -> Result<Vec<f32>, String> {
+            if sol.iter().all(|v| v.is_finite()) {
+                Ok(sol)
+            } else {
+                Err("hw1_cutcell_solve_f32 returned non-finite solution".to_string())
+            }
+        };
         self.n_solves += 1;
         match self.k.hw_k.hw1_cutcell_solve_f32(
             bop,
@@ -1332,11 +1402,16 @@ impl<'a> CoupledCutCellSim<'a> {
             self.rtol,
             self.max_it,
         ) {
-            Ok(bsol) => Ok(bsol.to_vec()),
+            Ok(bsol) => check_finite(bsol.to_vec()),
             Err(LamError::KernelFault { bits, .. }) if bits.0 == FaultBits::NOCONVERGE => {
                 self.n_noconverge += 1;
-                let retry_tols = [self.rtol.max(2.0e-6), self.rtol.max(2.0e-5)];
-                for &ftol in &retry_tols {
+                let retries: [(&Buffer<f32>, f64); 4] = [
+                    (&bx0, self.rtol.max(2.0e-6)),
+                    (&self.bzero_n, self.rtol.max(2.0e-6)),
+                    (&self.bzero_n, self.rtol.max(2.0e-5)),
+                    (&self.bzero_n, self.rtol.max(1.0e-4)),
+                ];
+                for &(init_buf, ftol) in &retries {
                     self.n_solves += 1;
                     match self.k.hw_k.hw1_cutcell_solve_f32(
                         bop,
@@ -1345,13 +1420,13 @@ impl<'a> CoupledCutCellSim<'a> {
                         &mgs[2],
                         &mgs[3],
                         brhs,
-                        &bx0,
+                        init_buf,
                         dims_hw,
                         self.use_cross,
                         ftol,
                         self.max_it * 3,
                     ) {
-                        Ok(bsol) => return Ok(bsol.to_vec()),
+                        Ok(bsol) => return check_finite(bsol.to_vec()),
                         Err(LamError::KernelFault { bits, .. })
                             if bits.0 == FaultBits::NOCONVERGE =>
                         {
@@ -1398,18 +1473,12 @@ impl<'a> CoupledCutCellSim<'a> {
         let bphi_t = rt.buffer_from_slice(&phi_t).map_err(|e| e.to_string())?;
         let cw = self.wave_transparency(t);
 
-        let pose_xg = if self.has_hull {
-            s.x_g
-        } else {
-            [s.x_g[0], s.x_g[1], 1.0e6]
-        };
-        let p_rk4 = rk4_pose(pose_xg, self.pivot, s.q);
-        let p_hw = hw_pose(pose_xg, self.pivot, s.q);
+        let p_rk4 = rk4_pose(s.x_g, self.pivot, s.q);
+        let p_hw = hw_pose(s.x_g, self.pivot, s.q);
 
-        // 1. Waterplane classify + extend + harmonic fill (2 passes if hull present)
-        let n_wp = if self.has_hull { 2 } else { 1 };
+        // 1. Waterplane classify + extend + harmonic fill (2 passes for waterline eta settling)
         let mut bwp_last = None;
-        for _ in 0..n_wp {
+        for _ in 0..2 {
             let be = rt.buffer_from_slice(&self.eta).map_err(|e| e.to_string())?;
             let bp = rt.buffer_from_slice(&self.phi_s).map_err(|e| e.to_string())?;
             let bwp = self
@@ -1724,7 +1793,6 @@ impl<'a> CoupledCutCellSim<'a> {
                 self.last_ftot[i] = f0[i] - aa;
             }
         }
-        self.n_stages += 1;
         Ok((k_eta, k_phi_s, dy_body))
     }
 
@@ -1867,7 +1935,6 @@ fn run_accel_unit_tests(k: &CoupledKernels) -> Result<(Vec<CheckLine>, Value), S
                 rtol: 1.0e-7,
                 max_it: 40,
                 use_cross: 0,
-                has_hull: true,
                 mass,
                 i_b,
                 pivot: [0.0; 3],
@@ -1971,7 +2038,6 @@ fn run_accel_unit_tests(k: &CoupledKernels) -> Result<(Vec<CheckLine>, Value), S
             rtol: 1.0e-7,
             max_it: 40,
             use_cross: 0,
-            has_hull: true,
             mass: mass_neut,
             i_b,
             pivot: [0.0; 3],
@@ -2050,7 +2116,6 @@ fn run_accel_unit_tests(k: &CoupledKernels) -> Result<(Vec<CheckLine>, Value), S
                 rtol: 1.0e-7,
                 max_it: 40,
                 use_cross: 1,
-                has_hull: true,
                 mass: mass_neut,
                 i_b,
                 pivot: [0.0; 3],
@@ -2160,7 +2225,6 @@ fn run_accel_unit_tests(k: &CoupledKernels) -> Result<(Vec<CheckLine>, Value), S
             rtol: 1.0e-7,
             max_it: 40,
             use_cross: 0,
-            has_hull: true,
             mass: mass_neut,
             i_b,
             pivot: [0.0; 3],
@@ -2305,7 +2369,6 @@ fn run_wigley_free_trim(k: &CoupledKernels) -> Result<(CheckLine, Value), String
             rtol: 2.0e-7,
             max_it: 30,
             use_cross: 1,
-            has_hull: true,
             mass,
             i_b,
             pivot: [0.0, 0.0, z_g0],
@@ -2349,7 +2412,8 @@ fn run_wigley_free_trim(k: &CoupledKernels) -> Result<(CheckLine, Value), String
     let ok = cwm.is_finite()
         && (1.4e-3..=2.4e-3).contains(&cwm)
         && zm.is_finite()
-        && (-8.0..=-2.0).contains(&zm);
+        && (-8.0..=-2.0).contains(&zm)
+        && thm.is_finite();
     let chk = CheckLine::check(
         ok,
         format!(
@@ -2429,7 +2493,6 @@ fn run_wigley4_seakeeping(k: &CoupledKernels) -> Result<(Vec<CheckLine>, Value),
             rtol: 2.0e-7,
             max_it: 30,
             use_cross: 1,
-            has_hull: true,
             mass,
             i_b,
             pivot: [0.0, 0.0, z_g0],
@@ -2497,7 +2560,6 @@ fn run_wigley4_seakeeping(k: &CoupledKernels) -> Result<(Vec<CheckLine>, Value),
                 rtol: 2.0e-7,
                 max_it: 80,
                 use_cross: 1,
-                has_hull: true,
                 mass,
                 i_b,
                 pivot: [0.0, 0.0, z_g0],
@@ -2579,12 +2641,19 @@ fn run_wigley4_seakeeping(k: &CoupledKernels) -> Result<(Vec<CheckLine>, Value),
 // Runtime Selection, Env Flags & Public Entry Points
 // ============================================================================
 
+fn parse_bool_token(name: &str, raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "" | "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(format!(
+            "invalid boolean value `{other}` for {name} (expected 1/true/yes/on or 0/false/no/off)"
+        )),
+    }
+}
+
 fn parse_env_flag(name: &str) -> Result<bool, String> {
     match std::env::var(name) {
-        Ok(v) => {
-            let s = v.trim().to_ascii_lowercase();
-            Ok(matches!(s.as_str(), "1" | "true" | "yes" | "on"))
-        }
+        Ok(v) => parse_bool_token(name, &v),
         Err(std::env::VarError::NotPresent) => Ok(false),
         Err(std::env::VarError::NotUnicode(_)) => {
             Err(format!("environment variable {name} is not valid UTF-8"))
@@ -2644,7 +2713,6 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
             rtol: 1.0e-6,
             max_it: 40,
             use_cross: 0,
-            has_hull: true,
             mass,
             i_b,
             pivot: [0.0; 3],
@@ -2694,7 +2762,6 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
             rtol: 1.0e-6,
             max_it: 40,
             use_cross: 0,
-            has_hull: true,
             mass,
             i_b,
             pivot: [0.0; 3],
@@ -2718,6 +2785,72 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
     let q3_err = (sim_p.last_q_con[2] - q3_ex).abs();
     let ok_presc = q3_err.is_finite() && q3_err < 1.0e-8 * mass * GRAV;
 
+    // 3. Airy incident wave superposition + fade-in transparency (held a3 == 0 vs opaque)
+    let k_w = 2.0 * PI / w_half;
+    let w0_w = (GRAV * k_w * (k_w * h_tank).tanh()).sqrt();
+    let mut sim_w = CoupledCutCellSim::new(
+        &kernels,
+        &xg,
+        &yg,
+        &sig,
+        &zeros_f64,
+        &s_brick,
+        CoupledSimParams {
+            h: h_tank,
+            grav: GRAV,
+            rho: RHO,
+            upwind: 0.0,
+            rtol: 1.0e-6,
+            max_it: 40,
+            use_cross: 1,
+            mass: RHO * vol_ex,
+            i_b,
+            pivot: [0.0; 3],
+            dof_mode: [
+                DofMode::Fixed,
+                DofMode::Fixed,
+                DofMode::Free,
+                DofMode::Fixed,
+                DofMode::Fixed,
+                DofMode::Fixed,
+            ],
+            x_g0: [0.0, 0.0, -0.30],
+            q0: [1.0, 0.0, 0.0, 0.0],
+        },
+    )?;
+    sim_w.set_wave(WaveConfig {
+        amp: 0.005,
+        k: k_w,
+        omega: w0_w,
+        beta: PI,
+        phase: 0.5 * PI,
+        t_wave: 0.0,
+        fade_dur: 1.0,
+    });
+    sim_w.set_state(&zeros_f32, &zeros_f32, [0.0, 0.0, -0.30], [1.0, 0.0, 0.0, 0.0], [0.0; 3], [0.0; 3]);
+    sim_w.superpose_wave(0.0, 0.0);
+    sim_w.eval_stage(0.0, 0.0, 0.0, 0.0)?;
+    let phi_trans = sim_w.phi.clone();
+    let held_a3 = sim_w.last_acc[2];
+
+    sim_w.set_wave(WaveConfig {
+        amp: 0.005,
+        k: k_w,
+        omega: w0_w,
+        beta: PI,
+        phase: 0.5 * PI,
+        t_wave: 0.0,
+        fade_dur: 0.0,
+    });
+    sim_w.set_state(&zeros_f32, &zeros_f32, [0.0, 0.0, -0.30], [1.0, 0.0, 0.0, 0.0], [0.0; 3], [0.0; 3]);
+    sim_w.superpose_wave(0.0, 0.0);
+    sim_w.eval_stage(0.0, 0.0, 0.0, 0.0)?;
+    let mut wave_diff = 0.0_f64;
+    for (&a, &b) in phi_trans.iter().zip(sim_w.phi.iter()) {
+        wave_diff = max_or_nan(wave_diff, (a as f64 - b as f64).abs());
+    }
+    let ok_wave = held_a3 == 0.0 && wave_diff.is_finite() && wave_diff > 1.0e-5;
+
     let checks = vec![
         CheckLine::check(
             ok_stage,
@@ -2730,6 +2863,10 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
         CheckLine::check(
             ok_presc,
             format!("Smoke hullwave_coupled prescribed Q3: |Q3-Q3_ex|={q3_err:.2e}"),
+        ),
+        CheckLine::check(
+            ok_wave,
+            format!("Smoke hullwave_coupled Airy fade-in: held a3={held_a3:.1e}, |phi_trans-phi_opaq|={wave_diff:.2e}"),
         ),
     ];
     Ok((backend, checks, json!({ "suite": "hullwave_coupled_smoke" })))
@@ -2847,5 +2984,116 @@ mod tests {
         assert!(wb.meta.active_blocks > 0);
         assert!(wb.sample_phi([0.0, 0.0, -0.05]) < 0.0);
         assert!(wb.sample_phi([0.0, 0.20, -0.05]) > 0.0);
+    }
+
+    #[test]
+    fn pad_3d_quadratic_linear_mirrors_sym_axis_and_extrapolates_outer() {
+        // 3x3x3 linear function f(x,y,z) = 1 + 2*x + 3*y + 5*z
+        let dims = [3, 3, 3];
+        let mut vals = vec![0.0_f64; 27];
+        for ix in 0..3 {
+            for iy in 0..3 {
+                for iz in 0..3 {
+                    vals[(ix * 3 + iy) * 3 + iz] = 1.0 + 2.0 * (ix as f64) + 3.0 * (iy as f64) + 5.0 * (iz as f64);
+                }
+            }
+        }
+        let pad = pad_3d_quadratic_linear(&vals, dims, 1);
+        let (py, pz) = (5, 5);
+        // Interior (1,1,1) == vals[0,0,0] == 1.0
+        assert!((pad[(1 * py + 1) * pz + 1] - 1.0).abs() < 1.0e-12);
+        // Mirror ghost along sym_axis=1 (iy_pad=0) equals iy_pad=2 (vals[ix,1,iz])
+        assert!((pad[(1 * py + 0) * pz + 1] - pad[(1 * py + 2) * pz + 1]).abs() < 1.0e-12);
+        // Linear extrapolation on outer x_low (ix_pad=0): 2*vals[0] - vals[1] = 2*1 - 3 = -1
+        assert!((pad[(0 * py + 1) * pz + 1] - (-1.0)).abs() < 1.0e-12);
+        // Linear extrapolation on outer z_high (iz_pad=4): 2*vals[2] - vals[1] = 2*11 - 6 = 16
+        assert!((pad[(1 * py + 1) * pz + 4] - 16.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn parse_bool_token_accepts_known_and_rejects_typos() {
+        for s in ["1", "true", "TRUE", "yes", " on "] {
+            assert!(parse_bool_token("TEST", s).unwrap());
+        }
+        for s in ["", "0", "false", "NO", "off"] {
+            assert!(!parse_bool_token("TEST", s).unwrap());
+        }
+        for bad in ["tru", "2", "maybe", "y"] {
+            assert!(parse_bool_token("TEST", bad).is_err());
+        }
+    }
+
+    #[test]
+    fn wigley_helpers_and_6dof_motion_physics() {
+        let s_wet = wigley_wetted_area(2.0, 0.2, 0.125);
+        // Standard 2m Wigley wetted area is ~0.595 m^2
+        assert!((0.58..=0.61).contains(&s_wet), "unexpected s_wet={s_wet}");
+
+        let (xw, yw, sigw) = build_wigley4_grid(0.05, 0.55);
+        assert!(xw.windows(2).all(|w| w[1] > w[0]));
+        assert!(yw.windows(2).all(|w| w[1] > w[0]));
+        assert!(sigw.windows(2).all(|w| w[1] > w[0]));
+        assert!((sigw[0] + 1.0).abs() < 1.0e-12 && sigw.last().unwrap().abs() < 1.0e-12);
+
+        // Exercise apply_known_dofs and solve_motion_6dof (free, prescribed, held) on a minimal CPU sim
+        let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
+        let k = CoupledKernels::new(&rt).expect("kernels");
+        let sb = bake_sphere_brick_r(0.10, 0.02);
+        let xg = linspace(-0.4, 0.4, 7);
+        let yg = linspace(-0.4, 0.4, 7);
+        let sig = linspace(-1.0, 0.0, 7);
+        let nu = vec![0.0_f64; 49];
+        let mass = 10.0;
+        let i_b = [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0];
+        let mut sim = CoupledCutCellSim::new(
+            &k,
+            &xg,
+            &yg,
+            &sig,
+            &nu,
+            &sb,
+            CoupledSimParams {
+                h: 0.8,
+                grav: GRAV,
+                rho: RHO,
+                upwind: 0.0,
+                rtol: 1.0e-6,
+                max_it: 10,
+                use_cross: 0,
+                mass,
+                i_b,
+                pivot: [0.0; 3],
+                dof_mode: [
+                    DofMode::Free,
+                    DofMode::Fixed,
+                    DofMode::Prescribed,
+                    DofMode::Fixed,
+                    DofMode::Fixed,
+                    DofMode::Fixed,
+                ],
+                x_g0: [0.0, 0.0, -0.3],
+                q0: [1.0, 0.0, 0.0, 0.0],
+            },
+        )
+        .expect("sim");
+        sim.set_prescribed([0.0, 0.0, 0.02, 0.0, 0.0, 0.0], [0.0, 0.0, 5.0, 0.0, 0.0, 0.0], [0.0; 6]);
+        let (st, ak) = sim.apply_known_dofs(&sim.state, 0.1);
+        assert!((st.x_g[2] - (-0.3 + 0.02 * (0.5_f64).sin())).abs() < 1.0e-12);
+        assert!((ak[2] - (-0.02 * 25.0 * (0.5_f64).sin())).abs() < 1.0e-12);
+
+        let mut a_mat = [0.0_f64; 36];
+        a_mat[0] = 5.0; // A11 = 5
+        a_mat[2 * 6 + 2] = 4.0; // A33 = 4
+        let f0 = [30.0, 0.0, 120.0, 0.0, 0.0, 0.0];
+        let (acc, q_con) = sim.solve_motion_6dof(&st, &a_mat, &f0, 0.0, &ak, false).unwrap();
+        assert!((acc[0] - 30.0 / (mass + 5.0)).abs() < 1.0e-12);
+        assert!((acc[2] - ak[2]).abs() < 1.0e-12);
+        let q3_want = (mass + 4.0) * ak[2] - (120.0 - mass * GRAV);
+        assert!((q_con[2] - q3_want).abs() < 1.0e-10);
+
+        // Held during fade-in zeroes free acceleration while preserving prescribed acceleration
+        let (acc_h, _) = sim.solve_motion_6dof(&st, &a_mat, &f0, 0.0, &ak, true).unwrap();
+        assert_eq!(acc_h[0], 0.0);
+        assert!((acc_h[2] - ak[2]).abs() < 1.0e-12);
     }
 }
