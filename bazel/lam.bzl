@@ -357,7 +357,7 @@ lam_objc_static_lib = rule(
 )
 
 # ---------------------------------------------------------------------------
-# 3. lam_kernel & lam_pipeline (build actions -> relocatable cached binaries)
+# 3. lam_kernel (C99 build action -> relocatable cached binaries)
 # ---------------------------------------------------------------------------
 
 def _lam_kernel_impl(ctx):
@@ -385,8 +385,6 @@ def _lam_kernel_impl(ctx):
         args.add("--allow-cli-dims")
     if ctx.attr.build_sim:
         args.add("--build-sim")
-    if ctx.attr.build_metal:
-        args.add("--build-metal")
 
     ctx.actions.run(
         executable = ctx.executable._python3,
@@ -409,7 +407,7 @@ def _lam_kernel_impl(ctx):
         io_dtype = ctx.attr.io_dtype,
         allow_cli_dims = ctx.attr.allow_cli_dims,
         build_sim = ctx.attr.build_sim,
-        has_metal = ctx.attr.build_metal,
+        has_metal = False,
         dir_short_path = out_dir.short_path,
     )
     return [
@@ -431,97 +429,6 @@ lam_kernel = rule(
         "io_dtype": attr.string(default = "f32", values = ["f32", "f64"]),
         "allow_cli_dims": attr.bool(default = False),
         "build_sim": attr.bool(default = False),
-        "build_metal": attr.bool(default = False),
-        "_lam": attr.label(
-            default = Label("@lam_compiler//:lam"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
-        ),
-        "_laminate_toml": attr.label(
-            default = Label("//:laminate.toml"),
-            allow_single_file = True,
-        ),
-        "_host_fingerprint": attr.label(
-            default = Label("@lam_host_toolchain//:fingerprint.txt"),
-            allow_single_file = True,
-        ),
-        "_python3": attr.label(
-            default = Label("@lam_host_toolchain//:python3.sh"),
-            allow_single_file = True,
-            executable = True,
-            cfg = "exec",
-        ),
-        "_build_tool": attr.label(
-            default = Label("//bazel:lam_build_tool.py"),
-            allow_single_file = True,
-        ),
-        "_lam_sim": attr.label(
-            default = Label("//scripts:lam_sim.py"),
-            allow_single_file = True,
-        ),
-    },
-)
-
-def _lam_pipeline_impl(ctx):
-    out_dir = ctx.actions.declare_directory(ctx.label.name + "_out")
-    lam_bin = ctx.executable._lam
-    corpus = ctx.file.corpus
-    tool = ctx.file._build_tool
-    lam_sim_py = ctx.file._lam_sim
-
-    inputs = depset(
-        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, corpus, tool, lam_sim_py],
-        transitive = [_collect_lam_srcs(ctx.attr.deps)],
-    )
-    args = ctx.actions.args()
-    args.add(tool.path)
-    args.add("pipeline")
-    args.add("--lam", lam_bin.path)
-    args.add("--corpus", corpus.path)
-    args.add("--schedule", ctx.attr.schedule)
-    args.add("--n-cells", str(ctx.attr.n_cells))
-    args.add("--out", out_dir.path)
-    if ctx.attr.build_metal:
-        args.add("--build-metal")
-
-    ctx.actions.run(
-        executable = ctx.executable._python3,
-        arguments = [args],
-        inputs = inputs,
-        outputs = [out_dir],
-        use_default_shell_env = True,
-        mnemonic = "LamPipelineCompile",
-        progress_message = "Compiling Laminate pipeline %s (N=%d)" % (
-            corpus.short_path,
-            ctx.attr.n_cells,
-        ),
-    )
-
-    meta = struct(
-        corpus = corpus.short_path,
-        schedule = ctx.attr.schedule,
-        n_cells = ctx.attr.n_cells,
-        has_metal = ctx.attr.build_metal,
-        dir_short_path = out_dir.short_path,
-    )
-    return [
-        DefaultInfo(files = depset([out_dir])),
-        LamPrebuiltInfo(
-            kernels = depset([]),
-            pipelines = depset([meta]),
-            dirs = depset([out_dir]),
-        ),
-    ]
-
-lam_pipeline = rule(
-    implementation = _lam_pipeline_impl,
-    attrs = {
-        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
-        "deps": attr.label_list(providers = [LamLibraryInfo]),
-        "schedule": attr.string(mandatory = True),
-        "n_cells": attr.int(mandatory = True),
-        "build_metal": attr.bool(default = False),
         "_lam": attr.label(
             default = Label("@lam_compiler//:lam"),
             allow_single_file = True,

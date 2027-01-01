@@ -108,15 +108,13 @@ bazel test -c opt --config=rust //...
 bazel build //:studio_lamps
 ```
 
-## Prebuilt Kernels, Pipelines, and Interactive Runs
+## Prebuilt Kernels and Interactive Runs
 
-Kernels and multi-stage pipelines declared with `lam_kernel` / `lam_pipeline` compile in parallel as Bazel build actions and are cached across worktrees. Metal binaries embed their MSL source directly (no hardcoded build paths), making them fully relocatable across the disk cache.
-
-Python tests and runnable targets declared with `lam_py_test` / `lam_py_binary` automatically receive `LAM_PREBUILT_MANIFEST`, which [`scripts/lam_sim.py`](../scripts/lam_sim.py) uses to stage prebuilt binaries instead of invoking `lam compile` + `clang` at runtime:
+Standalone C99 kernels declared with `lam_kernel` compile in parallel as Bazel build actions and are cached across worktrees:
 
 ```bash
-# Build prebuilt kernels directly
-bazel build //lam_hydro:hydro_mesh_eq_2dof_f64
+# Build a prebuilt C99 kernel directly
+bazel build //lam_sdf_foil:h105_sdf2_f64
 
 # Run M1 validation interactively via the native Rust CLI
 bazel run -c opt //:lamx -- validate run m1

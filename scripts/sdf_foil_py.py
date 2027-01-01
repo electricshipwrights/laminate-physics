@@ -258,28 +258,6 @@ class H105:
 
 
 # ---------------------------------------------------------------- distance
-def _foot_newton_ref(sec, q, u, steps, b0=0.25, tol=1e-15):
-    """High-precision trust-region Newton on Bernstein P(u) for the independent `sdf_reference` oracle."""
-    b, fprev = b0, 0.0
-    for _ in range(steps):
-        x, z = sec.P_bernstein(J(u, 1.0, 0.0))
-        rx, rz = x.v - q[0], z.v - q[1]
-        f = rx * x.d + rz * z.d
-        s2 = x.d ** 2 + z.d ** 2
-        fp = s2 + rx * x.dd + rz * z.dd
-        if f * fprev < 0:
-            b *= 0.5
-        fprev = f
-        if fp > 1e-14 * s2:
-            du = max(-b, min(b, -f / fp))
-        else:
-            du = -b if f >= 0 else b
-        u = min(1.0, max(-1.0, u + du))
-        if abs(du) < tol:
-            break
-    return u
-
-
 def _foot_newton_kernel(sec, q, u, steps, b0=0.25):
     """Exact mirror of `h105FootStep` in `stdlib/sdf_foil.lam` (Horner curves, 1e-12 convexity & early-exit)."""
     b, du_prev, done = b0, 0.0, False
@@ -319,16 +297,6 @@ def _foot_polish(sec, q, u):
     return u
 
 
-def foot_residual(sec, q, u):
-    """Normalised foot-point residual: the cosine between P - q and the tangent, times |P - q| when that is
-    below one chord. Zero at a trailing-edge end (u = +-1). Mirrors `h105FootResidual`."""
-    if abs(u) >= 1.0:
-        return 0.0
-    x, z = sec.P(J(u, 1.0, 0.0))
-    rx, rz = x.v - q[0], z.v - q[1]
-    return (rx * x.d + rz * z.d) / (math.hypot(x.d, z.d) * max(math.hypot(rx, rz), 1.0))
-
-
 def _classify(sec, q, u, d2_floor=1e-24, eval_fn=None):
     """Signed distance and gradient from foot point u on the curve (plus TE corners).
 
@@ -357,11 +325,6 @@ def _classify(sec, q, u, d2_floor=1e-24, eval_fn=None):
     return s * d, (s * dx / d, s * dz / d)
 
 
-def te_segment(sec):
-    """Segment from the upper TE point to the lower TE point (outward normal +x)."""
-    return sec.P(1.0), sec.P(-1.0)
-
-
 def _with_te(sec, q, phi, g):
     if sec.teThickness <= 0:
         return phi, g
@@ -372,30 +335,6 @@ def _with_te(sec, q, phi, g):
     if abs(phi_seg) < abs(phi) and 0.0 < w < 1.0:
         return phi_seg, n_seg
     return phi, g
-
-
-_U_GRID = np.linspace(-1, 1, 8001)
-
-
-def sdf_reference(sec, q, cache={}):
-    """Independent high-precision reference oracle (Bernstein curves, 8001-pt dense grid, 50-step Newton)."""
-    key = id(sec)
-    if key not in cache:
-        cache[key] = (sec, np.array([sec.P_bernstein(u) for u in _U_GRID]))
-    pts = cache[key][1]
-    d2 = (pts[:, 0] - q[0]) ** 2 + (pts[:, 1] - q[1]) ** 2
-    # Newton from the best grid sample on each side of the LE, then the nearer foot. One global argmin would
-    # always take u = -1 when a closed TE (P(-1) = P(+1)) is the nearest sample, and miss an upper-surface foot.
-    mid = len(_U_GRID) // 2
-    best = None
-    for lo, hi in ((0, mid + 1), (mid, len(_U_GRID))):
-        i = lo + int(np.argmin(d2[lo:hi]))
-        u = _foot_newton_ref(sec, q, float(_U_GRID[i]), 50, tol=1e-15)
-        x, z = sec.P_bernstein(u)
-        e = (x - q[0]) ** 2 + (z - q[1]) ** 2
-        if best is None or e < best[0]:
-            best = (e, u)
-    return _with_te(sec, q, *_classify(sec, q, best[1], d2_floor=1e-28, eval_fn=sec.P_bernstein))
 
 
 def sdf_kernel(sec, q, seeds=4, newton_steps=10, starts=2):
@@ -814,20 +753,6 @@ def csg_can_skip_phi_py(op, acc, d_box, k):
         return d_box > acc
     if op == 1:
         return d_box > acc + k
-    if op == 2:
-        return d_box > -acc
-    if op == 3:
-        return d_box > -acc + k
-    return False
-
-
-def csg_can_skip_chi_py(op, acc, d_box, k, eps_rem):
-    if d_box <= 0.0:
-        return False
-    if op == 0:
-        return d_box > acc or (acc >= eps_rem and d_box >= eps_rem)
-    if op == 1:
-        return d_box > acc + k or (acc >= eps_rem + k and d_box >= eps_rem + k)
     if op == 2:
         return d_box > -acc
     if op == 3:

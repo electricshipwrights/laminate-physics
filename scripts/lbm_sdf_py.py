@@ -153,41 +153,10 @@ def bouzidi_incoming_slip_py(
     return inv2q * f_into_wall + (1.0 - inv2q) * f_away_wall + inv2q * slip_term
 
 
-def bouzidi_incoming_py(
-    f_from_nbr: float,
-    f_into_wall: float,
-    f_away_wall: float,
-    f_opp_nbr: float,
-    phi_c: float,
-    phi_wall: float,
-    phi_opp: float,
-) -> float:
-    return bouzidi_incoming_slip_py(f_from_nbr, f_into_wall, f_away_wall, f_opp_nbr, phi_c, phi_wall, phi_opp)
-
-
 def bouzidi_pair_slip_py(f_str_pair, c_pair, phi_c: float, phi_m: float, phi_p: float, w_link: float, rho_w: float, c_dot_u: float):
     f_pos = bouzidi_incoming_slip_py(f_str_pair[0], c_pair[1], c_pair[0], f_str_pair[1], phi_c, phi_m, phi_p, w_link, rho_w, c_dot_u)
     f_neg = bouzidi_incoming_slip_py(f_str_pair[1], c_pair[0], c_pair[1], f_str_pair[0], phi_c, phi_p, phi_m, w_link, rho_w, -c_dot_u)
     return [f_pos, f_neg]
-
-
-def bouzidi_pair_py(f_str_pair, c_pair, phi_c: float, phi_m: float, phi_p: float):
-    return bouzidi_pair_slip_py(f_str_pair, c_pair, phi_c, phi_m, phi_p, 0.0, 1.0, 0.0)
-
-
-def bouzidi_pair_force_slip_py(f_str_pair, c_pair, phi_c: float, phi_m: float, phi_p: float, w_link: float, rho_w: float, c_dot_u: float) -> float:
-    out = 0.0
-    if phi_c > 0.0 and phi_p <= 0.0:
-        f_neg = bouzidi_incoming_slip_py(f_str_pair[1], c_pair[0], c_pair[1], f_str_pair[0], phi_c, phi_p, phi_m, w_link, rho_w, -c_dot_u)
-        out += c_pair[0] + f_neg
-    if phi_c > 0.0 and phi_m <= 0.0:
-        f_pos = bouzidi_incoming_slip_py(f_str_pair[0], c_pair[1], c_pair[0], f_str_pair[1], phi_c, phi_m, phi_p, w_link, rho_w, c_dot_u)
-        out -= c_pair[1] + f_pos
-    return out
-
-
-def bouzidi_pair_force_py(f_str_pair, c_pair, phi_c: float, phi_m: float, phi_p: float) -> float:
-    return bouzidi_pair_force_slip_py(f_str_pair, c_pair, phi_c, phi_m, phi_p, 0.0, 1.0, 0.0)
 
 
 def sdf_grad_axis_slip_py(u_m, u_p, phi_c: float, phi_m: float, phi_p: float, u_wall):
@@ -199,10 +168,6 @@ def sdf_grad_axis_slip_py(u_m, u_p, phi_c: float, phi_m: float, phi_p: float, u_
     up = u_wall if p_solid else u_p
     inv_d = 1.0 / max(dm + dp, 0.5)
     return [(up[j] - um[j]) * inv_d for j in range(3)]
-
-
-def sdf_grad_axis_py(u_m, u_p, phi_c: float, phi_m: float, phi_p: float):
-    return sdf_grad_axis_slip_py(u_m, u_p, phi_c, phi_m, phi_p, [0.0, 0.0, 0.0])
 
 
 def spalding_yplus_deriv_py(u_plus: float, kappa: float = 0.41, inv_e: float = 1.0 / 9.8):
@@ -430,10 +395,6 @@ def bouzidi_cell_slip_py(idx: int, f_str, c_loc, geom_grid, dims: tuple[int, int
     return (f_str[0], ax, ed), ((p_xm, p_xp), (p_ym, p_yp), (p_zm, p_zp))
 
 
-def bouzidi_cell_py(idx: int, f_str, c_loc, geom_grid, dims: tuple[int, int, int]):
-    return bouzidi_cell_slip_py(idx, f_str, c_loc, geom_grid, dims, 1.0, [0.0, 0.0, 0.0])
-
-
 def bouzidi_pair_slip_drho_py(phi_c: float, phi_m: float, phi_p: float, w_link: float, rho_w: float, c_dot_u: float) -> float:
     s = (6.0 * w_link * rho_w) * c_dot_u
     out = 0.0
@@ -477,40 +438,6 @@ def bouzidi_cell_navier_slip_py(idx: int, f_str, c_loc, geom_grid, dims: tuple[i
         + bouzidi_pair_slip_drho_py(phi_c, p_at(0, -1, 1), p_at(0, 1, -1), w_ed, rho_w, uy - uz)
     )
     return (f0 - (dr_ax + dr_ed), ax, ed), p_ax
-
-
-def bouzidi_force_cell_slip_py(idx: int, f_str, c_loc, geom_grid, dims: tuple[int, int, int], rho_w: float, u_wall):
-    nx, ny, nz = dims
-    yz = ny * nz
-    ix = idx // yz
-    rem = idx % yz
-    iy = rem // nz
-    iz = rem % nz
-    phi_c = geom_grid[idx][1]
-
-    def p_at(dx, dy, dz):
-        return geom_grid[wrap_idx(ix, iy, iz, dx, dy, dz, dims)][1]
-
-    w_ax = 1.0 / 18.0
-    w_ed = 1.0 / 36.0
-    ux, uy, uz = u_wall
-
-    fx_ax = bouzidi_pair_force_slip_py(f_str[1][0], c_loc[1][0], phi_c, p_at(-1, 0, 0), p_at(1, 0, 0), w_ax, rho_w, ux)
-    fy_ax = bouzidi_pair_force_slip_py(f_str[1][1], c_loc[1][1], phi_c, p_at(0, -1, 0), p_at(0, 1, 0), w_ax, rho_w, uy)
-    fz_ax = bouzidi_pair_force_slip_py(f_str[1][2], c_loc[1][2], phi_c, p_at(0, 0, -1), p_at(0, 0, 1), w_ax, rho_w, uz)
-
-    f_xyp = bouzidi_pair_force_slip_py(f_str[2][0][0], c_loc[2][0][0], phi_c, p_at(-1, -1, 0), p_at(1, 1, 0), w_ed, rho_w, ux + uy)
-    f_xym = bouzidi_pair_force_slip_py(f_str[2][0][1], c_loc[2][0][1], phi_c, p_at(-1, 1, 0), p_at(1, -1, 0), w_ed, rho_w, ux - uy)
-    f_xzp = bouzidi_pair_force_slip_py(f_str[2][1][0], c_loc[2][1][0], phi_c, p_at(-1, 0, -1), p_at(1, 0, 1), w_ed, rho_w, ux + uz)
-    f_xzm = bouzidi_pair_force_slip_py(f_str[2][1][1], c_loc[2][1][1], phi_c, p_at(-1, 0, 1), p_at(1, 0, -1), w_ed, rho_w, ux - uz)
-    f_yzp = bouzidi_pair_force_slip_py(f_str[2][2][0], c_loc[2][2][0], phi_c, p_at(0, -1, -1), p_at(0, 1, 1), w_ed, rho_w, uy + uz)
-    f_yzm = bouzidi_pair_force_slip_py(f_str[2][2][1], c_loc[2][2][1], phi_c, p_at(0, -1, 1), p_at(0, 1, -1), w_ed, rho_w, uy - uz)
-
-    return [
-        fx_ax + f_xyp + f_xym + f_xzp + f_xzm,
-        fy_ax + f_xyp - f_xym + f_yzp + f_yzm,
-        fz_ax + f_xzp - f_xzm + f_yzp - f_yzm,
-    ]
 
 
 def bouzidi_pair_force_slip_deltap_py(
@@ -564,76 +491,6 @@ def bouzidi_force_cell_slip_deltap_py(
     ]
 
 
-def bouzidi_pair_force_deltap_py(f_str_pair, c_pair, phi_c: float, phi_m: float, phi_p: float, w_link: float) -> float:
-    out = 0.0
-    f_rest = 2.0 * w_link
-    if phi_c > 0.0 and phi_p <= 0.0:
-        f_neg = bouzidi_incoming_py(f_str_pair[1], c_pair[0], c_pair[1], f_str_pair[0], phi_c, phi_p, phi_m)
-        out += (c_pair[0] + f_neg) - f_rest
-    if phi_c > 0.0 and phi_m <= 0.0:
-        f_pos = bouzidi_incoming_py(f_str_pair[0], c_pair[1], c_pair[0], f_str_pair[1], phi_c, phi_m, phi_p)
-        out -= (c_pair[1] + f_pos) - f_rest
-    return out
-
-
-def bouzidi_force_cell_deltap_py(idx: int, f_str, c_loc, geom_grid, dims: tuple[int, int, int]):
-    nx, ny, nz = dims
-    yz = ny * nz
-    ix = idx // yz
-    rem = idx % yz
-    iy = rem // nz
-    iz = rem % nz
-    phi_c = geom_grid[idx][1]
-
-    def p_at(dx, dy, dz):
-        return geom_grid[wrap_idx(ix, iy, iz, dx, dy, dz, dims)][1]
-
-    w_ax = 1.0 / 18.0
-    w_ed = 1.0 / 36.0
-    fx_ax = bouzidi_pair_force_deltap_py(f_str[1][0], c_loc[1][0], phi_c, p_at(-1, 0, 0), p_at(1, 0, 0), w_ax)
-    fy_ax = bouzidi_pair_force_deltap_py(f_str[1][1], c_loc[1][1], phi_c, p_at(0, -1, 0), p_at(0, 1, 0), w_ax)
-    fz_ax = bouzidi_pair_force_deltap_py(f_str[1][2], c_loc[1][2], phi_c, p_at(0, 0, -1), p_at(0, 0, 1), w_ax)
-    f_xyp = bouzidi_pair_force_deltap_py(f_str[2][0][0], c_loc[2][0][0], phi_c, p_at(-1, -1, 0), p_at(1, 1, 0), w_ed)
-    f_xym = bouzidi_pair_force_deltap_py(f_str[2][0][1], c_loc[2][0][1], phi_c, p_at(-1, 1, 0), p_at(1, -1, 0), w_ed)
-    f_xzp = bouzidi_pair_force_deltap_py(f_str[2][1][0], c_loc[2][1][0], phi_c, p_at(-1, 0, -1), p_at(1, 0, 1), w_ed)
-    f_xzm = bouzidi_pair_force_deltap_py(f_str[2][1][1], c_loc[2][1][1], phi_c, p_at(-1, 0, 1), p_at(1, 0, -1), w_ed)
-    f_yzp = bouzidi_pair_force_deltap_py(f_str[2][2][0], c_loc[2][2][0], phi_c, p_at(0, -1, -1), p_at(0, 1, 1), w_ed)
-    f_yzm = bouzidi_pair_force_deltap_py(f_str[2][2][1], c_loc[2][2][1], phi_c, p_at(0, -1, 1), p_at(0, 1, -1), w_ed)
-    return [
-        fx_ax + f_xyp + f_xym + f_xzp + f_xzm,
-        fy_ax + f_xyp - f_xym + f_yzp + f_yzm,
-        fz_ax + f_xzp - f_xzm + f_yzp - f_yzm,
-    ]
-
-
-def sdf_cell_area_from_phi6_py(phi_ax, n_hat) -> float:
-    (p_xm, p_xp), (p_ym, p_yp), (p_zm, p_zp) = phi_ax
-    cx = (1.0 if p_xm <= 0.0 else 0.0) + (1.0 if p_xp <= 0.0 else 0.0)
-    cy = (1.0 if p_ym <= 0.0 else 0.0) + (1.0 if p_yp <= 0.0 else 0.0)
-    cz = (1.0 if p_zm <= 0.0 else 0.0) + (1.0 if p_zp <= 0.0 else 0.0)
-    return cx * abs(n_hat[0]) + cy * abs(n_hat[1]) + cz * abs(n_hat[2])
-
-
-def sdf_surface_stress_force_py(rho: float, u_tau: float, d_area: float, t_hat, n_hat):
-    p_excess = (1.0 / 3.0) * (rho - 1.0)
-    return [(-p_excess * d_area) * n_hat[j] + (rho * u_tau * u_tau * d_area) * t_hat[j] for j in range(3)]
-
-
-def wall_model_pi_neq_py(rho: float, u_tau: float, nu_tot: float, t_hat, n_hat):
-    coeff = -max(rho, 1e-12) * (u_tau * u_tau) * (1.0 + (1.0 / 6.0) / max(nu_tot, 1e-6))
-    diag = [2.0 * t_hat[0] * n_hat[0] * coeff, 2.0 * t_hat[1] * n_hat[1] * coeff, 2.0 * t_hat[2] * n_hat[2] * coeff]
-    off = [
-        (t_hat[0] * n_hat[1] + t_hat[1] * n_hat[0]) * coeff,
-        (t_hat[0] * n_hat[2] + t_hat[2] * n_hat[0]) * coeff,
-        (t_hat[1] * n_hat[2] + t_hat[2] * n_hat[1]) * coeff,
-    ]
-    return diag, off
-
-
-def bouzidi_force_cell_py(idx: int, f_str, c_loc, geom_grid, dims: tuple[int, int, int]):
-    return bouzidi_force_cell_slip_py(idx, f_str, c_loc, geom_grid, dims, 1.0, [0.0, 0.0, 0.0])
-
-
 def phi_ax_at_py(idx: int, geom_grid, dims: tuple[int, int, int]):
     nx, ny, nz = dims
     yz = ny * nz
@@ -644,23 +501,6 @@ def phi_ax_at_py(idx: int, geom_grid, dims: tuple[int, int, int]):
     def p_at(dx, dy, dz):
         return geom_grid[wrap_idx(ix, iy, iz, dx, dy, dz, dims)][1]
     return ((p_at(-1, 0, 0), p_at(1, 0, 0)), (p_at(0, -1, 0), p_at(0, 1, 0)), (p_at(0, 0, -1), p_at(0, 0, 1)))
-
-
-def urans_outward_idx_py(idx: int, n_hat, dims: tuple[int, int, int]) -> int:
-    nx, ny, nz = dims
-    yz = ny * nz
-    ix = idx // yz
-    rem = idx % yz
-    iy = rem // nz
-    iz = rem % nz
-    ax, ay, az = abs(n_hat[0]), abs(n_hat[1]), abs(n_hat[2])
-    if ax >= ay and ax >= az:
-        dx, dy, dz = (1 if n_hat[0] >= 0.0 else -1), 0, 0
-    elif ay >= az:
-        dx, dy, dz = 0, (1 if n_hat[1] >= 0.0 else -1), 0
-    else:
-        dx, dy, dz = 0, 0, (1 if n_hat[2] >= 0.0 else -1)
-    return wrap_idx(ix, iy, iz, dx, dy, dz, dims)
 
 
 def make_test_brick_and_craft():
@@ -721,264 +561,3 @@ def make_test_brick_and_craft():
     foils4 = [main_wing, t_strut, inactive, inactive]
     pose = ((0.02, -0.01, 0.01), (0.0, 0.0, 0.0), euler_to_quat(0.03, -0.04, 0.02), 0.0)
     return bk, foils4, pose
-
-
-def build_tgv_initial_fields(N: int, u0: float = 0.08, re_num: float = 1600.0):
-    """Exact Chapman-Enskog D3Q19 initial populations for the 3D Taylor-Green Vortex on [0, 2*pi)^3."""
-    import numpy as np
-
-    L_ref = N / (2.0 * math.pi)
-    nu0 = (u0 * L_ref) / re_num
-    omega0 = 1.0 / (0.5 + 3.0 * nu0)
-    gam0 = 1.0 - omega0
-
-    idx = np.arange(N, dtype=np.float64)
-    x = (2.0 * math.pi * idx) / N
-    X, Y, Z = np.meshgrid(x, x, x, indexing="ij")
-
-    ux = u0 * np.sin(X) * np.cos(Y) * np.cos(Z)
-    uy = -u0 * np.cos(X) * np.sin(Y) * np.cos(Z)
-    uz = np.zeros_like(ux)
-
-    p0 = (u0 * u0 / 16.0) * (np.cos(2.0 * X) + np.cos(2.0 * Y)) * (np.cos(2.0 * Z) + 2.0)
-    rho = 1.0 + 3.0 * p0
-
-    inv_L = 1.0 / L_ref
-    dux_dx = (u0 * inv_L) * np.cos(X) * np.cos(Y) * np.cos(Z)
-    dux_dy = -(u0 * inv_L) * np.sin(X) * np.sin(Y) * np.cos(Z)
-    dux_dz = -(u0 * inv_L) * np.sin(X) * np.cos(Y) * np.sin(Z)
-    duy_dx = (u0 * inv_L) * np.sin(X) * np.sin(Y) * np.cos(Z)
-    duy_dy = -(u0 * inv_L) * np.cos(X) * np.cos(Y) * np.cos(Z)
-    duy_dz = (u0 * inv_L) * np.cos(X) * np.sin(Y) * np.sin(Z)
-
-    fac = -rho / (3.0 * omega0)
-    pxx = fac * (2.0 * dux_dx)
-    pyy = fac * (2.0 * duy_dy)
-    pzz = np.zeros_like(pxx)
-    pxy = fac * (dux_dy + duy_dx)
-    pxz = fac * dux_dz
-    pyz = fac * duy_dz
-    tr3 = (pxx + pyy + pzz) / 3.0
-
-    u2 = ux * ux + uy * uy + uz * uz
-    b0 = 1.0 - 1.5 * u2
-
-    def ep(wr, cu, f1_val):
-        ev = wr * (b0 + 4.5 * cu * cu) + gam0 * f1_val
-        od = 3.0 * wr * cu
-        return ev + od, ev - od
-
-    f0 = (1.0 / 3.0) * rho * b0 + gam0 * (-1.5 * tr3)
-    w_ax = (1.0 / 18.0) * rho
-    w_ed = (1.0 / 36.0) * rho
-
-    fxp, fxm = ep(w_ax, ux, 0.25 * (pxx - tr3))
-    fyp, fym = ep(w_ax, uy, 0.25 * (pyy - tr3))
-    fzp, fzm = ep(w_ax, uz, 0.25 * (pzz - tr3))
-
-    bxy = pxx + pyy - tr3
-    bxz = pxx + pzz - tr3
-    byz = pyy + pzz - tr3
-    xy_pp, xy_mm = ep(w_ed, ux + uy, 0.125 * (bxy + 2.0 * pxy))
-    xy_pm, xy_mp = ep(w_ed, ux - uy, 0.125 * (bxy - 2.0 * pxy))
-    xz_pp, xz_mm = ep(w_ed, ux + uz, 0.125 * (bxz + 2.0 * pxz))
-    xz_pm, xz_mp = ep(w_ed, ux - uz, 0.125 * (bxz - 2.0 * pxz))
-    yz_pp, yz_mm = ep(w_ed, uy + uz, 0.125 * (byz + 2.0 * pyz))
-    yz_pm, yz_mp = ep(w_ed, uy - uz, 0.125 * (byz - 2.0 * pyz))
-
-    f19 = np.stack(
-        [
-            f0,
-            fxp, fxm, fyp, fym, fzp, fzm,
-            xy_pp, xy_mm, xy_pm, xy_mp,
-            xz_pp, xz_mm, xz_pm, xz_mp,
-            yz_pp, yz_mm, yz_pm, yz_mp,
-        ],
-        axis=-1,
-    ).astype(np.float32).reshape(-1, 19)
-
-    u3 = np.stack([ux, uy, uz], axis=-1).astype(np.float32).reshape(-1, 3)
-    return f19, u3, float(nu0), float(L_ref)
-
-
-# ---------------------------------------------------------------------------
-# Shared SDF-brick & LBM Metal runner helpers (used by remaining Python CFD
-# validation scripts after `validate_lbm_sdf.py` was ported to Rust).
-# ---------------------------------------------------------------------------
-
-LES_CORPUS = os.path.join(os.path.dirname(SCRIPT_DIR), "lam_les", "les.lay")
-
-
-def eq19_grid(rho, ux, uy, uz):
-    """Vectorized D3Q19 equilibrium matching `stdlib/lbm.lam` flat 19-float layout."""
-    import numpy as np
-
-    u2 = ux * ux + uy * uy + uz * uz
-    b0 = 1.0 - 1.5 * u2
-    out = np.empty(rho.shape + (19,), dtype=np.float32)
-    out[..., 0] = (1.0 / 3.0) * rho * b0
-    w_ax = (1.0 / 18.0) * rho
-    w_ed = (1.0 / 36.0) * rho
-
-    def set_pair(idx_p, idx_m, w, cu):
-        ev = w * (b0 + 4.5 * cu * cu)
-        od = 3.0 * w * cu
-        out[..., idx_p] = ev + od
-        out[..., idx_m] = ev - od
-
-    set_pair(1, 2, w_ax, ux)
-    set_pair(3, 4, w_ax, uy)
-    set_pair(5, 6, w_ax, uz)
-    set_pair(7, 8, w_ed, ux + uy)
-    set_pair(9, 10, w_ed, ux - uy)
-    set_pair(11, 12, w_ed, ux + uz)
-    set_pair(13, 14, w_ed, ux - uz)
-    set_pair(15, 16, w_ed, uy + uz)
-    set_pair(17, 18, w_ed, uy - uz)
-    return out
-
-
-def parse_sim_stdout(stdout: str) -> dict:
-    import re
-
-    m = re.search(
-        r"steps=(\d+)\s+cells=(\d+)\s+gpu_ms=([0-9.]+)\s+wall_ms=([0-9.]+)\s+ms_per_step=([0-9.]+)\s+MLUPS=([0-9.]+)",
-        stdout,
-    )
-    if m:
-        return {
-            "steps": int(m.group(1)),
-            "cells": int(m.group(2)),
-            "gpu_ms": float(m.group(3)),
-            "wall_ms": float(m.group(4)),
-            "ms_per_step": float(m.group(5)),
-            "mlups": float(m.group(6)),
-        }
-    return {"raw": stdout.strip()}
-
-
-def pack_two_level_dims_f32(bk: dict) -> list[float]:
-    fnx, fny, fnz = bk["fine_dims"]
-    bdx, bdy, bdz = bk["block_dims"]
-    cnx, cny, cnz = bk["coarse_dims"]
-    return [
-        float(fnx), float(fny), float(fnz),
-        float(bk["block_size"]),
-        float(bdx), float(bdy), float(bdz),
-        float(cnx), float(cny), float(cnz),
-        float(bk["sym_axis"]),
-    ]
-
-
-def pack_two_level_geom_f32(bk: dict) -> list[float]:
-    return [
-        *[float(x) for x in bk["fine_origin"]],
-        *[float(x) for x in bk["fine_spacing"]],
-        *[float(x) for x in bk["coarse_origin"]],
-        *[float(x) for x in bk["coarse_spacing"]],
-        float(bk["sym_value"]),
-    ]
-
-
-def pack_pose_f32(cg, pivot, quat, demi_off) -> list[float]:
-    return [
-        *[float(x) for x in cg],
-        *[float(x) for x in pivot],
-        *[float(x) for x in quat],
-        float(demi_off),
-    ]
-
-
-def pack_foil3d_f32(f: Foil3D) -> list[float]:
-    sec = [float(x) for x in lam_params(f.section_kwargs)]
-    pf = [
-        float(f.span_min), float(f.span_max), float(f.chord_root), float(f.chord_tip),
-        float(f.sweep_tip), float(f.dihedral_tip), float(f.twist_root), float(f.twist_tip),
-        float(f.d_thickness_tip), float(f.d_camber_tip), float(f.tip_radius),
-        1.0 if f.cap_min else 0.0,
-    ]
-    return (
-        sec
-        + pf
-        + [float(x) for x in f.mount_origin]
-        + [float(x) for x in f.mount_quat]
-        + [float(f.sym_axis), float(f.sym_value), float(f.demi_off), float(f.csg_op), float(f.smooth_k)]
-        + [1.0 if f.active else 0.0]
-    )
-
-
-def run_sdf_diag_metal(
-    diag_dir: str,
-    state_f32,
-    geom_f32,
-    dims: tuple[int, int, int],
-    nu0: float,
-    is_urans: bool,
-):
-    import subprocess
-    import numpy as np
-
-    n_cells = dims[0] * dims[1] * dims[2]
-    in_bin = os.path.join(diag_dir, "diag_in.bin")
-    out_bin = os.path.join(diag_dir, "diag_out.bin")
-    tail = np.array([float(dims[0]), float(dims[1]), float(dims[2]), float(nu0)], dtype=np.float32)
-    np.concatenate([state_f32.reshape(-1), geom_f32.reshape(-1), tail]).tofile(in_bin)
-    subprocess.run(
-        [os.path.join(diag_dir, "bench_metal"), in_bin, out_bin, "1", f"N={n_cells}"],
-        capture_output=True, text=True, check=True,
-    )
-    out = np.fromfile(out_bin, dtype=np.float32)
-    if is_urans:
-        return dict(mass=float(out[0]), max_ratio=float(out[1]), mom=out[2:5].tolist(), force=out[5:8].tolist())
-    return dict(mass=float(out[0]), ke=float(out[1]), max_ratio=float(out[2]), mom=out[3:6].tolist(), force=out[6:9].tolist())
-
-
-def pack_les_state(dims: tuple[int, int, int], is_solid, u_inf: float):
-    import numpy as np
-
-    rho = np.ones(dims, dtype=np.float32)
-    ux = np.where(is_solid, 0.0, u_inf).astype(np.float32)
-    uy = np.zeros(dims, dtype=np.float32)
-    uz = np.zeros(dims, dtype=np.float32)
-    f19 = eq19_grid(rho, ux, uy, uz)
-    state = np.zeros(dims + (23,), dtype=np.float32)
-    state[..., :19] = f19
-    state[..., 19] = ux
-    return state
-
-
-def run_lbm_sim(
-    bdir: str,
-    bin_name: str,
-    state0,
-    geom_flat,
-    dims: tuple[int, int, int],
-    steps: int,
-    nu0: float,
-    u_inf: float,
-    sponge_rate: float,
-    is_urans: bool,
-    sigma_hrr: float = 0.98,
-    c_v: float = 0.036,
-    c_w: float = 0.0,
-):
-    import subprocess
-    import numpy as np
-
-    n_cells = dims[0] * dims[1] * dims[2]
-    in_bin = os.path.join(bdir, f"{bin_name}_in.bin")
-    out_bin = os.path.join(bdir, f"{bin_name}_out.bin")
-    if is_urans:
-        tail = np.array([dims[0], dims[1], dims[2], nu0, u_inf, 0.0, 0.0, sponge_rate], dtype=np.float32)
-    else:
-        tail = np.array(
-            [dims[0], dims[1], dims[2], nu0, sigma_hrr, c_v, c_w, u_inf, 0.0, 0.0, sponge_rate],
-            dtype=np.float32,
-        )
-    np.concatenate([state0.reshape(-1), geom_flat.reshape(-1), tail]).tofile(in_bin)
-    res = subprocess.run(
-        [os.path.join(bdir, bin_name), in_bin, out_bin, str(steps), f"N={n_cells}"],
-        capture_output=True, text=True, check=True,
-    )
-    out = np.fromfile(out_bin, dtype=np.float32)
-    return parse_sim_stdout(res.stdout), out
