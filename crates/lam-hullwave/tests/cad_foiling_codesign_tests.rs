@@ -1395,6 +1395,13 @@ fn audit_strut_connectivity(
 // 5. End-to-End CI Verification Test (Gates 1, 2, and 3)
 // ============================================================================
 
+struct TempDirGuard(std::path::PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn end_to_end_cad_foiling_codesign_and_ap214_step() {
     let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
@@ -1690,6 +1697,7 @@ fn end_to_end_cad_foiling_codesign_and_ap214_step() {
         .unwrap_or_else(std::env::temp_dir);
     let tmp_dir = base_tmp.join(format!("cad_foiling_codesign_{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let _tmp_guard = TempDirGuard(tmp_dir.clone());
 
     let (tgt_opt, _) = cad.eval_targets_and_jac([theta_opt[0], theta_opt[1], theta_opt[2]]);
     let (ctrl_opt_buf, ctrl_opt_vec) = cad.solve_controls_from_targets(&tgt_opt).expect("opt VBS solve");
@@ -1791,6 +1799,13 @@ fn end_to_end_cad_foiling_codesign_and_ap214_step() {
         merged_mm.extend_from_slice(&st_s_tris_mm);
         merged_mm.extend_from_slice(&st_p_tris_mm);
 
+        let merged_aud = MeshArtifact::audit_manifold_f64(&merged_mm, 0.0, 0.0, 1.0e-5)
+            .unwrap_or_else(|e| panic!("{label}/combined f64 manifold audit failed: {e}"));
+        assert_eq!(merged_aud.open_edges, 0, "{label}/combined has open edges");
+        assert_eq!(merged_aud.nonmanifold_edges, 0, "{label}/combined has non-manifold edges");
+        assert_eq!(merged_aud.inconsistent_winding_edges, 0, "{label}/combined has flipped edges");
+        assert!(merged_aud.signed_volume_m3 > 0.0);
+
         let merged_f32: Vec<[f32; 9]> = merged_mm
             .iter()
             .map(|t| [
@@ -1804,7 +1819,20 @@ fn end_to_end_cad_foiling_codesign_and_ap214_step() {
         mesh_art.write_binary_stl(&stl_path).expect("write binary STL");
         let rt_stl = MeshArtifact::read_stl(&stl_path).expect("read back binary STL");
         assert_eq!(rt_stl.tris.len(), merged_mm.len());
+        let rt_f64: Vec<[f64; 9]> = rt_stl
+            .tris
+            .iter()
+            .map(|t| [
+                t[0] as f64, t[1] as f64, t[2] as f64,
+                t[3] as f64, t[4] as f64, t[5] as f64,
+                t[6] as f64, t[7] as f64, t[8] as f64,
+            ])
+            .collect();
+        let rt_aud = MeshArtifact::audit_manifold_f64(&rt_f64, 0.0, 0.0, 1.0e-4)
+            .unwrap_or_else(|e| panic!("{label}/roundtrip STL manifold audit failed: {e}"));
+        assert_eq!(rt_aud.open_edges, 0, "{label}/roundtrip STL has open edges");
+        assert_eq!(rt_aud.nonmanifold_edges, 0, "{label}/roundtrip STL has non-manifold edges");
+        assert_eq!(rt_aud.inconsistent_winding_edges, 0, "{label}/roundtrip STL has flipped edges");
+        assert!(rt_aud.signed_volume_m3 > 0.0);
     }
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
