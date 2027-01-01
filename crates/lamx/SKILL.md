@@ -1,6 +1,6 @@
 ---
 name: laminate-physics-cli
-description: Run Laminate Physics marine CAD, SDF brick baking, SE(3) mesh hydrostatics & GZ stability, nonlinear cut-cell hull wave drag & @grad shape optimization, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll/FSI co-design, multi-fidelity HullWave->VOF warm-start, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless PNG/APNG/MP4/storyboard & sequence rendering, ParaView .vtr export, live remote HTML/SSE viewer (`lamx serve` & in-process `--serve` over Tailscale/SSH), 31 native Rust validation suites (`lamx validate`), and Lam Studio 3D/2D live views (`lamx view`) via `lamx` and `workflow.toml`.
+description: Run Laminate Physics marine CAD, SDF brick baking, SE(3) mesh hydrostatics & GZ stability, nonlinear cut-cell hull wave drag & @grad shape optimization, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll/FSI co-design, multi-fidelity HullWave->VOF warm-start, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless PNG/APNG/MP4/storyboard & sequence rendering, ParaView .vtr export, live remote HTML/SSE viewer (`lamx serve` & in-process `--serve` over Tailscale/SSH), 32 native Rust validation suites (`lamx validate`), and Lam Studio 3D/2D live views (`lamx view`) via `lamx` and `workflow.toml`.
 ---
 
 # `lamx` — Laminate Physics CLI & Workflow Runner
@@ -126,7 +126,7 @@ lamx --json render slice /tmp/study/tank.field.json --field alpha --axis y --coo
 lamx --json render wave /tmp/study/wake.wave.json -o /tmp/study/wave_eta.png
 lamx --json render isosurface /tmp/study/tank.field.json --field alpha --iso 0.5 -o /tmp/study/free_surface.stl
 lamx --json render sequence /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf --layout split --slice-field u_mag --apng /tmp/study/tow_vel.apng --storyboard /tmp/study/tow_vel_sb.png
-# 31 native Rust validation suites (15 fast + 16 full)
+# 32 native Rust validation suites (15 fast + 17 full)
 lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/study/strip.json
 lamx validate all --tier fast

@@ -33,15 +33,6 @@ lam_py_test(
 )
 
 lam_py_test(
-    name = "test_hullwave_steady_vlm",
-    script = "test_hullwave_steady_vlm.py",
-    script_args = ["--no-metal"],
-    data = [":all_scripts"],
-    size = "small",
-    tags = ["focused", "c99"],
-)
-
-lam_py_test(
     name = "test_p2_7_cache_and_wake",
     script = "test_p2_7_cache_and_wake.py",
     data = [
@@ -214,20 +205,6 @@ lam_py_test(
     needs_lam = False,
     size = "medium",
     tags = ["validation"],
-)
-
-lam_py_test(
-    name = "validate_hullwave_wadlin_efd_test",
-    script = "validate_hullwave_foiling_efd.py",
-    script_args = ["--only", "wadlin"],
-    data = [
-        ":all_scripts",
-        "//validation:all_data",
-    ],
-    lam_deps = ["//lam_hullwave:hullwave_vlm_lib"],
-    size = "medium",
-    timeout = "moderate",
-    tags = ["validation", "c99"],
 )
 
 lam_py_test(

@@ -3147,3 +3147,322 @@ fn steady_grid_builders_form_factor_and_offset_hull_baker() {
         -rep_wet_ov.result.mean_force_n[0]
     );
 }
+
+#[test]
+fn steady_vlm_session_parity_warmstart_wave_making_and_hull_coupling() {
+    use lam_hullwave::{
+        ForwardSteadyConfig, HullPoseSpec, HullwaveForwardSolver, SteadyWaveConfig, anderson_step,
+        bake_offset_hull_brick, offset_table_to_mesh,
+    };
+
+    let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
+    let fwd = HullwaveForwardSolver::new(&rt).expect("forward steady solver");
+
+    // 1. Dummy above-water brick (`z in [4.0, 4.1]`) so the fluid tank (`z <= 0.3`) is pure open water.
+    let xs_d = [-0.05, -0.025, 0.0, 0.025, 0.05];
+    let zs_d = [4.00, 4.025, 4.05, 4.075, 4.10];
+    let mut hb_d = vec![0.02_f64; xs_d.len() * zs_d.len()];
+    for k in 0..zs_d.len() {
+        hb_d[k] = 0.0;
+        hb_d[(xs_d.len() - 1) * zs_d.len() + k] = 0.0;
+    }
+    let open_brick = bake_offset_hull_brick(&xs_d, &zs_d, &hb_d, 0.025, 2).expect("open brick");
+
+    // Compact stretched tank sized for a 0.20 m chord, 0.80 m span submerged hydrofoil at U = 2.0 m/s
+    let u_spd = 2.0_f64;
+    let chord = 0.20_f64;
+    let span = 0.80_f64;
+    let tank = TankGridSpec::uniform(-2.4, 1.6, 25, -1.2, 1.2, 12, 9, 0.85, 0.35);
+    let base_cfg = ForwardSteadyConfig {
+        steady: SteadyWaveConfig {
+            speed: u_spd,
+            upwind: 1.2,
+            pose: HullPoseSpec {
+                yaw180: false,
+                ..HullPoseSpec::default()
+            },
+            ..SteadyWaveConfig::default()
+        },
+        max_pcg_it: 100,
+        use_surface_forces: false,
+        ..ForwardSteadyConfig::default()
+    };
+
+    // Validation error checks on ForwardSteadySession & anderson_step
+    let mut sess_bare = fwd
+        .create_steady_session(&tank, &open_brick, None, None, &base_cfg)
+        .expect("bare session");
+    let nf = sess_bare.nf();
+    assert!(sess_bare.eval_and_precond(&[0.0], &[0.0], 0.0, 0.0, false, false, false).is_err());
+    assert!(
+        sess_bare
+            .eval_and_precond(&vec![0.0; nf], &vec![0.0; nf], f64::NAN, 0.0, false, false, false)
+            .is_err()
+    );
+    let mut bad_eta = vec![0.0_f64; nf];
+    bad_eta[0] = f64::NAN;
+    assert!(
+        sess_bare
+            .eval_and_precond(&bad_eta, &vec![0.0; nf], 0.0, 0.0, false, false, false)
+            .is_err()
+    );
+    let mut bad_phi = vec![0.0_f64; nf];
+    bad_phi[0] = f64::INFINITY;
+    assert!(
+        sess_bare
+            .eval_and_precond(&vec![0.0; nf], &bad_phi, 0.0, 0.0, false, false, false)
+            .is_err()
+    );
+    assert!(sess_bare.set_vlm_wake_len(-1.0).is_err());
+    assert!(sess_bare.set_transom_bc(f64::NAN, 0.0).is_err());
+    assert!(sess_bare.set_transom_bc(f64::INFINITY, 0.0).is_err());
+    assert!(sess_bare.set_transom_bc(0.5, 1.5).is_err());
+    assert!(sess_bare.set_transom_bc(0.5, 1.0).is_ok());
+    assert!(anderson_step(&[0.0], &[0.0], &[], &[], &[1.0], 0.5).is_none());
+    assert!(anderson_step(&[0.0], &[0.0], &[vec![0.0, 1.0]], &[vec![0.0]], &[1.0], 0.5).is_none());
+
+    // T4a: Bare-hull 0-ULP repeatability when VLM is disabled
+    let z0 = vec![0.0_f64; nf];
+    let ev0 = sess_bare
+        .eval_and_precond(&z0, &z0, 0.0, 0.0, false, false, false)
+        .expect("bare eval 0");
+    sess_bare.reset_warm();
+    let ev1 = sess_bare
+        .eval_and_precond(&z0, &z0, 0.0, 0.0, false, false, false)
+        .expect("bare eval 1");
+    let diff_e = ev0
+        .r_eta
+        .iter()
+        .zip(&ev1.r_eta)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
+    let diff_p = ev0
+        .r_phi
+        .iter()
+        .zip(&ev1.r_phi)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
+    assert_eq!(diff_e, 0.0, "expected 0-ULP repeatability in r_eta");
+    assert_eq!(diff_p, 0.0, "expected 0-ULP repeatability in r_phi");
+
+    // Helper: run damped Anderson steady free-surface solve on an isolated submerged foil at h/c
+    let run_foil_depth = |h_over_c: f64, do_warmstart_checks: bool| -> (f64, f64, f64, f64) {
+        let z_sub = h_over_c * chord;
+        let foil = CoupledVlmFoilSpec::rectangular_wing(
+            span,
+            chord,
+            0.0,
+            -z_sub,
+            3.0,
+            3,
+            8,
+            12,
+        );
+        let mut sess = fwd
+            .create_steady_session(&tank, &open_brick, None, Some(&foil), &base_cfg)
+            .expect("foil session");
+        sess.set_vlm_wake_len(20.0).expect("set wake len");
+
+        // T4b: Warm-start phiS-only perturbation updates bound circulation Gamma, and
+        //      bow-down +pitch reduces lift.
+        if do_warmstart_checks {
+            let e_zero = sess
+                .eval_and_precond(&z0, &z0, 0.0, 0.0, true, false, false)
+                .expect("zero eval");
+            let mut phi_pert = vec![0.0_f64; nf];
+            for (ix, &xv) in tank.x.iter().enumerate() {
+                for iy in 0..tank.y.len() {
+                    phi_pert[ix * tank.y.len() + iy] = 0.25 * (2.0 * xv).cos();
+                }
+            }
+            let e_pert = sess
+                .eval_and_precond(&z0, &phi_pert, 0.0, 0.0, true, false, false)
+                .expect("pert eval");
+            assert!(
+                (e_pert.foil_force[2] - e_zero.foil_force[2]).abs() > 0.1,
+                "expected warm-started phiS perturbation to update VLM lift: {} -> {}",
+                e_zero.foil_force[2],
+                e_pert.foil_force[2]
+            );
+            let e_p0 = sess
+                .eval_and_precond(&z0, &z0, 0.0, 0.0, true, false, false)
+                .expect("pitch 0");
+            let e_pd = sess
+                .eval_and_precond(&z0, &z0, 0.0, 3.0_f64.to_radians(), true, false, false)
+                .expect("pitch +3deg");
+            assert!(
+                e_pd.foil_force[2] < e_p0.foil_force[2],
+                "expected bow-down +pitch to reduce lift: {} vs {}",
+                e_pd.foil_force[2],
+                e_p0.foil_force[2]
+            );
+            sess.reset_warm();
+        }
+
+        let mut u = vec![0.0_f64; 2 * nf];
+        let weights = vec![1.0_f64; 2 * nf];
+        let mut x_hist: Vec<Vec<f64>> = Vec::new();
+        let mut f_hist: Vec<Vec<f64>> = Vec::new();
+        let mut xp: Option<Vec<f64>> = None;
+        let mut fp: Option<Vec<f64>> = None;
+        let mut rms = 1.0_f64;
+        let mut last_foil_f = [0.0_f64; 3];
+        let area_sqrt = sess.area().sqrt();
+
+        for _ in 0..24 {
+            let phi_s: Vec<f64> = u[nf..].iter().map(|&v| v * u_spd).collect();
+            let ev = sess
+                .eval_and_precond(&u[..nf], &phi_s, 0.0, 0.0, true, true, false)
+                .expect("foil iter");
+            last_foil_f = ev.foil_force;
+            let r_norm2: f64 = ev
+                .r_eta
+                .iter()
+                .chain(&ev.r_phi)
+                .map(|&v| v * v)
+                .sum();
+            rms = r_norm2.sqrt() / area_sqrt;
+            if rms < 1.0e-4 {
+                break;
+            }
+            let f: Vec<f64> = ev
+                .d_eta
+                .iter()
+                .chain(&ev.d_phi)
+                .map(|&v| -v)
+                .collect();
+            let mut unew = if let (Some(xp_v), Some(fp_v)) = (&xp, &fp) {
+                x_hist.push((0..(2 * nf)).map(|i| u[i] - xp_v[i]).collect());
+                f_hist.push((0..(2 * nf)).map(|i| f[i] - fp_v[i]).collect());
+                if x_hist.len() > 5 {
+                    x_hist.remove(0);
+                    f_hist.remove(0);
+                }
+                match anderson_step(&u, &f, &x_hist, &f_hist, &weights, 0.40) {
+                    Some(cand) => cand,
+                    None => {
+                        x_hist.clear();
+                        f_hist.clear();
+                        (0..(2 * nf)).map(|i| u[i] + 0.40 * f[i]).collect()
+                    }
+                }
+            } else {
+                (0..(2 * nf)).map(|i| u[i] + 0.40 * f[i]).collect()
+            };
+            let max_de = (0..nf)
+                .map(|i| (unew[i] - u[i]).abs())
+                .fold(0.0_f64, f64::max);
+            let max_dp = (nf..(2 * nf))
+                .map(|i| (unew[i] - u[i]).abs())
+                .fold(0.0_f64, f64::max);
+            let sc = 1.0_f64
+                .min(0.05 / max_de.max(1.0e-30))
+                .min(0.15 / max_dp.max(1.0e-30));
+            for i in 0..nf {
+                unew[i] = (u[i] + sc * (unew[i] - u[i])).clamp(-0.30, 0.30);
+            }
+            for i in nf..(2 * nf) {
+                unew[i] = (u[i] + sc * (unew[i] - u[i])).clamp(-0.50, 0.50);
+            }
+            xp = Some(u);
+            fp = Some(f);
+            u = unew;
+        }
+        let q_s = 0.5 * 1000.0 * u_spd * u_spd * span * chord;
+        let eta_max = u[..nf].iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        let (eta_ex, phi_s_ex, phi_3d_ex) = sess.extract_fields();
+        let (nx_s, ny_s, nz_s) = sess.dims();
+        assert_eq!(eta_ex.len(), nf);
+        assert_eq!(phi_s_ex.len(), nf);
+        assert_eq!(phi_3d_ex.len(), nf * nz_s);
+        assert!(eta_ex.iter().all(|v| v.is_finite()));
+        assert!(phi_s_ex.iter().all(|v| v.is_finite()));
+        assert!(phi_3d_ex.iter().all(|v| v.is_finite()));
+        let mut top_jump = 0.0_f64;
+        for ij in 0..(nx_s * ny_s) {
+            let a = phi_3d_ex[ij * nz_s + (nz_s - 1)];
+            let b = phi_3d_ex[ij * nz_s + (nz_s - 2)];
+            top_jump = top_jump.max((a - b).abs());
+        }
+        assert!(top_jump.is_finite() && top_jump < 1.0, "expected continuous phi_3d top layer, got top_jump={top_jump}");
+        (rms, last_foil_f[2] / q_s, -last_foil_f[0] / q_s, eta_max)
+    };
+
+    // T4c: Wave-making, finite-Froude positive drag, and shallow-submergence lift loss
+    let (rms_d, cl_d, cd_d, eta_d) = run_foil_depth(2.0, true);
+    let (rms_s, cl_s, cd_s, eta_s) = run_foil_depth(1.0, false);
+    assert!(rms_d < 1.0e-4 && rms_s < 1.0e-4, "steady foil rms: {rms_d}, {rms_s}");
+    assert!(cl_d > 0.15 && cl_s > 0.10, "expected positive lift: {cl_d}, {cl_s}");
+    assert!(cd_d > 0.0 && cd_s > 0.0, "expected positive inviscid drag: {cd_d}, {cd_s}");
+    assert!(cl_s < cl_d, "expected shallow lift loss CL(1.0)={cl_s} < CL(2.0)={cl_d}");
+    assert!(eta_s > eta_d && eta_d > 1.0e-4, "expected larger wave at h/c=1: {eta_s} vs {eta_d}");
+
+    // T4d: Coupled hull + stern foil two-way force coupling
+    let xs_h: Vec<f64> = (0..17).map(|i| -0.5 + (i as f64) / 16.0).collect();
+    let zs_h: Vec<f64> = (0..13).map(|i| -0.12 + 0.18 * (i as f64) / 12.0).collect();
+    let mut hb_h = vec![0.0_f64; xs_h.len() * zs_h.len()];
+    for (i, &xv) in xs_h.iter().enumerate() {
+        let xi = 2.0 * xv;
+        let fx = (1.0 - xi * xi).max(0.0);
+        for (j, &zv) in zs_h.iter().enumerate() {
+            let zeta = zv.min(0.0) / 0.12;
+            let fz = (1.0 - zeta * zeta).max(0.0);
+            hb_h[i * zs_h.len() + j] = 0.08 * fx * fz;
+        }
+    }
+    let hull_brick = bake_offset_hull_brick(&xs_h, &zs_h, &hb_h, 0.025, 2).expect("hull brick");
+    let hull_mesh = offset_table_to_mesh("wigley_small", &xs_h, &zs_h, &hb_h, None).expect("hull mesh");
+    let coup_cfg = ForwardSteadyConfig {
+        use_surface_forces: true,
+        ..base_cfg
+    };
+    let mut sess_h_bare = fwd
+        .create_steady_session(&tank, &hull_brick, Some(&hull_mesh), None, &coup_cfg)
+        .expect("hull bare session");
+    let ev_bare = sess_h_bare
+        .eval_and_precond(&z0, &z0, 0.0, 0.0, true, false, false)
+        .expect("hull bare eval");
+    let stern_foil = CoupledVlmFoilSpec::rectangular_wing(
+        0.60,
+        0.12,
+        -0.65,
+        -0.18,
+        3.0,
+        3,
+        6,
+        12,
+    );
+    let mut sess_h_coup = fwd
+        .create_steady_session(&tank, &hull_brick, Some(&hull_mesh), Some(&stern_foil), &coup_cfg)
+        .expect("hull+foil session");
+    sess_h_coup.set_vlm_wake_len(15.0).expect("set wake len");
+    let ev_coup = sess_h_coup
+        .eval_and_precond(&z0, &z0, 0.0, 0.0, true, false, false)
+        .expect("hull+foil eval");
+    assert!(
+        (ev_coup.hull_force[0] - ev_bare.hull_force[0]).abs() > 1.0e-4,
+        "expected foil-to-hull WLS coupling: bare_Fx={} vs coup_Fx={}",
+        ev_bare.hull_force[0],
+        ev_coup.hull_force[0]
+    );
+    assert!(
+        ev_coup.foil_force[2] > 1.0 && ev_coup.foil_mean_upwash.abs() > 1.0e-4,
+        "expected non-zero foil lift ({}) and hull-induced upwash ({})",
+        ev_coup.foil_force[2],
+        ev_coup.foil_mean_upwash
+    );
+    // Verify `do_forces == false` zeros all force/moment/hydrostatic fields (no stale values)
+    let ev_noforce = sess_h_coup
+        .eval_and_precond(&z0, &z0, 0.0, 0.0, false, false, false)
+        .expect("hull+foil no-force eval");
+    assert_eq!(ev_noforce.force, [0.0; 3]);
+    assert_eq!(ev_noforce.hull_force, [0.0; 3]);
+    assert_eq!(ev_noforce.foil_force, [0.0; 3]);
+    assert_eq!(ev_noforce.foil_moment, [0.0; 3]);
+    assert_eq!(ev_noforce.foil_mean_upwash, 0.0);
+    assert_eq!(ev_noforce.hyd_force, [0.0; 3]);
+    assert_eq!(ev_noforce.hyd_moment, [0.0; 3]);
+    assert_eq!(ev_noforce.volume_m3, 0.0);
+    assert_eq!(ev_noforce.wetted_area_m2, 0.0);
+    assert_eq!(ev_noforce.transom_depth_m, 0.0);
+}

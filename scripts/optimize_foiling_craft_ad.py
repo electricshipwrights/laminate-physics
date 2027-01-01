@@ -347,7 +347,11 @@ def run_forward_metal_foiling_crosscheck(
     `prepare_design_fn(p_vec)` returns `(br, tris, x_f, chord_r, tc, make_foil_fn)` where
     `make_foil_fn(z_off, pitch)` returns `(wp, te_idx, s_ref, x_qc_hw, z_world)`.
     """
-    from validate_hullwave_foiling_efd import foil_profile_cd0
+    def foil_profile_cd0(re_c: float, t_over_c: float, cl_local: float = 0.0) -> float:
+        cf_turb = 0.074 / (max(re_c, 5e4) ** 0.2)
+        form_fac = 1.0 + 2.0 * t_over_c + 60.0 * (t_over_c ** 4)
+        return 2.0 * cf_turb * form_fac + 0.0025 * (cl_local ** 2)
+
     from validate_hullwave_surface import (
         MetalSurfaceSteadySolver,
         build_metal_surface_lib,
