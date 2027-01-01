@@ -343,7 +343,7 @@
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
       "summary": "Identical bare 3.0 m deep-draft offshore Wigley hull (247 kg, T = 320 mm, F = 350 mm, no foils) advancing at U = 3.0 m/s through the exact same 24-component oblique JONSWAP storm wave realization (Hs = 220 mm, up to 413 mm peak-to-trough) in an 11 m wide tank. Use the Compare button above to flip directly to the Tandem T-Foil Craft at the exact same timestamp and camera angle.",
-      "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
+      "reproCommand": "LAM_HW_SEAKEEPING_TESTS=9 lamx validate run hullwave_seakeeping --bench-gpu",
       "metrics": [
         {
           "label": "Storm sea state",
@@ -411,7 +411,7 @@
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
       "summary": "3.0 m deep-draft offshore Wigley craft (247 kg) fitted with tall struts, a 1.65 m submerged main T-foil, and a 1.05 m aft stabilizer at z = -0.64 m advancing at U = 3.0 m/s through heavy 24-component oblique JONSWAP storm seas (Hs = 220 mm, Tp = 2.00 s, \u03b2 = 150\u00b0, up to 413 mm peak-to-trough) in an 11 m wide tank with live two-way M7 VLM coupling. Compared to the bare hull-borne boat in the exact same storm waves, the foils generate +1739 N of lift, raise the hull +158.9 mm, and cut heave by 61%, pitch by 64%, and roll by 80%.",
-      "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
+      "reproCommand": "LAM_HW_SEAKEEPING_TESTS=9 lamx validate run hullwave_seakeeping --bench-gpu",
       "metrics": [
         {
           "label": "Storm sea state",

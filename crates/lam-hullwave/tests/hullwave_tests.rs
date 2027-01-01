@@ -3033,4 +3033,51 @@ fn steady_grid_builders_form_factor_and_offset_hull_baker() {
     assert!(gs_bad.h_depth.is_finite() && gs_bad.h_depth > 0.0);
     let gc_bad = build_catamaran_grid(0.0, f64::NAN, -1.0, 0.0, 0.0, None);
     assert!(gc_bad.y.windows(2).all(|w| w[1] > w[0]));
+
+    // 8. CoupledVlmFoilSpec::concat and CoupledSeakeepingConfig::transom_bc_override validation
+    let f_main = CoupledVlmFoilSpec::rectangular_wing(0.70, 0.14, 0.10, -0.28, 3.0, 3, 4, 16);
+    let f_aft = CoupledVlmFoilSpec::rectangular_wing(0.50, 0.10, -0.75, -0.28, 1.0, 2, 3, 20);
+    let tandem = CoupledVlmFoilSpec::concat(&[f_main.clone(), f_aft.clone()]).expect("concat foils");
+    assert_eq!(tandem.panels.len(), f_main.panels.len() + f_aft.panels.len());
+    assert_eq!(tandem.n_span, f_main.n_span + f_aft.n_span);
+    assert_eq!(tandem.te_idx_map.len(), tandem.n_span);
+    assert_eq!(tandem.n_wake_rows, 20);
+    assert!(tandem.panels[..f_main.panels.len()].iter().all(|p| p.foilId == 0));
+    assert!(tandem.panels[f_main.panels.len()..].iter().all(|p| p.foilId == 1));
+    assert!(CoupledVlmFoilSpec::concat(&[]).is_err());
+
+    let cpl = HullwaveCoupledSolver::new(&rt).expect("coupled solver");
+    let bad_override = CoupledSeakeepingConfig {
+        steps: 1,
+        transom_bc_override: Some([1.5, 1.0]),
+        ..CoupledSeakeepingConfig::default()
+    };
+    assert!(
+        cpl.rollout(&tank_small, &brick, Some(&mesh), None, &TdRigidSpec::default(), &[], &bad_override)
+            .is_err()
+    );
+    let ok_override = CoupledSeakeepingConfig {
+        steps: 1,
+        dt: 0.01,
+        speed: 1.0,
+        max_pcg_it: 20,
+        transom_bc_override: Some([0.5, 1.0]),
+        ..CoupledSeakeepingConfig::default()
+    };
+    let (rep_ov, _) = cpl
+        .rollout(
+            &tank_small,
+            &brick,
+            Some(&mesh),
+            None,
+            &TdRigidSpec {
+                mass_kg: 10.0,
+                dof_mask: 0,
+                ..TdRigidSpec::default()
+            },
+            &[],
+            &ok_override,
+        )
+        .expect("transom_bc_override rollout");
+    assert!((rep_ov.diagnostics.last_dry_frac - 0.5).abs() < 1.0e-12);
 }
