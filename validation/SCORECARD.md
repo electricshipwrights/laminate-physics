@@ -76,16 +76,16 @@ All suites combined: 33 ran clean.
 | [m1](#m1) | Code verif. | `lamx validate run m1` | ran | 6 s | 4 / 0 |  |  | 2026-12-31 at `1623d91` |
 | [lit_potential](#lit_potential) | Empirical val. | `lamx validate run lit_potential` | ran | 1193 s |  | 50 / 50 | 0.827 | 2026-12-31 at `1623d91`+ |
 | [hummingbird](#hummingbird) | Code verif. | `lamx validate run hummingbird` | ran | 670 s | 29 / 0 | 20 / 30 | 0.894 | 2027-01-01 at `d0a545b` |
-| [hullwave_m1](#hullwave_m1) | Code verif. | `lamx validate run hullwave_m1` | ran | 31 s |  |  |  | 2026-12-31 at `1623d91`+ |
-| [hullwave_rk4](#hullwave_rk4) | Code verif. | `lamx validate run hullwave_rk4` | ran | 55 s |  |  |  | 2026-12-31 at `1623d91`+ |
+| [hullwave_m1](#hullwave_m1) | Code verif. | `lamx validate run hullwave_m1` | ran | 6 s | 9 / 0 |  |  | 2027-01-01 at `e4e83c2` |
+| [hullwave_rk4](#hullwave_rk4) | Code verif. | `lamx validate run hullwave_rk4` | ran | 42 s | 7 / 0 |  |  | 2027-01-01 at `e4e83c2` |
 | [hullwave_coupled](#hullwave_coupled) | Code verif. | `lamx validate run hullwave_coupled` | ran | 9 s | 5 / 0 |  |  | 2027-01-01 at `d0a545b` |
-| [hullwave_steady](#hullwave_steady) | Code verif. | `lamx validate run hullwave_steady` | ran | 0 s | 1 / 0 |  |  | 2026-12-31 at `1623d91`+ |
+| [hullwave_steady](#hullwave_steady) | Code verif. | `lamx validate run hullwave_steady` | ran | 0 s | 1 / 0 |  |  | 2027-01-01 at `e4e83c2` |
 | [hullwave_surface](#hullwave_surface) | Empirical val. | `lamx validate run hullwave_surface` | ran | 1344 s | 6 / 0 | 17 / 18 | 0.853 | 2026-12-31 at `1623d91`+ |
 | [hullwave_vlm](#hullwave_vlm) | Code verif. | `lamx validate run hullwave_vlm` | ran | 1 s | 7 / 0 |  |  | 2026-12-31 at `1623d91` |
-| [hullwave_seakeeping](#hullwave_seakeeping) | Empirical val. | `lamx validate run hullwave_seakeeping` | ran | 14949 s | 9 / 0 |  |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_seakeeping](#hullwave_seakeeping) | Empirical val. | `lamx validate run hullwave_seakeeping` | ran | 3210 s | 10 / 0 |  |  | 2027-01-01 at `e4e83c2` |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | `lamx validate run hullwave_cad_seakeeping` | ran | 2136 s | 4 / 0 | 4 / 16 | 0.587 | 2027-01-01 at `d0a545b` |
-| [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `lamx validate run hullwave_foiling_efd` | ran | 580 s | 2 / 0 | 9 / 9 | 0.927 | 2026-12-31 at `1623d91` |
-| [roll_hulme](#roll_hulme) | Empirical val. | `lamx validate run roll_hulme` | ran | 3767 s |  |  |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_foiling_efd](#hullwave_foiling_efd) | Empirical val. | `lamx validate run hullwave_foiling_efd` | ran | 262 s | 5 / 0 | 9 / 9 | 0.927 | 2027-01-01 at `e4e83c2` |
+| [roll_hulme](#roll_hulme) | Empirical val. | `lamx validate run roll_hulme` | ran | 1275 s | 13 / 0 |  |  | 2027-01-01 at `e4e83c2` |
 | [hullwave_grad](#hullwave_grad) | Code verif. | `lamx validate run hullwave_grad` | ran | 16 s | 7 / 0 |  |  | 2026-12-31 at `1623d91` |
 | [hullwave_grad_td](#hullwave_grad_td) | Code verif. | `lamx validate run hullwave_grad_td` | ran | 28 s | 4 / 0 |  |  | 2026-12-31 at `1623d91` |
 | [hullwave_vlm_grad](#hullwave_vlm_grad) | Code verif. | `lamx validate run hullwave_vlm_grad` | ran | 1 s | 7 / 0 |  |  | 2026-12-31 at `1623d91` |
@@ -392,17 +392,17 @@ One row per case, one column per pipeline: measured value, error, and continuous
 
 M1 cut-cell Laplace solve. *(Primary category: **Code verification**)*
 
-`python3 scripts/validate_hullwave_m1.py`
+`lamx validate run hullwave_m1 --bench-gpu`
 
-No structured results yet; this suite is tracked by its exit code only.
+No structured results yet; this suite is tracked by its exit code and its log: 9 checks passed, 0 failed.
 
 ### hullwave_rk4
 
 M2-M3 RK4 free surface and forces. *(Primary category: **Code verification**)*
 
-`python3 scripts/validate_hullwave_rk4.py`
+`lamx validate run hullwave_rk4 --bench-gpu`
 
-No structured results yet; this suite is tracked by its exit code only.
+No structured results yet; this suite is tracked by its exit code and its log: 7 checks passed, 0 failed.
 
 ### hullwave_coupled
 
@@ -416,7 +416,7 @@ No structured results yet; this suite is tracked by its exit code and its log: 5
 
 M4 direct steady solve. *(Primary category: **Code verification**)*
 
-`python3 scripts/validate_hullwave_steady.py`
+`lamx validate run hullwave_steady --bench-gpu`
 
 No structured results yet; this suite is tracked by its exit code and its log: 1 checks passed, 0 failed.
 
@@ -466,9 +466,9 @@ No structured results yet; this suite is tracked by its exit code and its log: 7
 
 M8 seakeeping: GZ, roll decay, oblique and irregular seas. *(Primary category: **Empirical validation**)*
 
-`python3 scripts/validate_hullwave_seakeeping.py`
+`lamx validate run hullwave_seakeeping --bench-gpu`
 
-No structured results yet; this suite is tracked by its exit code and its log: 9 checks passed, 0 failed.
+No structured results yet; this suite is tracked by its exit code and its log: 10 checks passed, 0 failed.
 
 ### hullwave_cad_seakeeping
 
@@ -503,7 +503,7 @@ Wadlin 1955 submerged foil and 2026 catamaran Hull Vane. *(Primary category: **E
 
 Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.927** (min 0.883, n = 5) · V_verif = 0.976 (n = 4).
 
-`python3 scripts/validate_hullwave_foiling_efd.py --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json`
+`lamx validate run hullwave_foiling_efd --bench-gpu --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json`
 
 | Check | V&V | Measured | Reference | Error | V | Target |  |
 |---|---|---:|---:|---:|---:|---:|---|
@@ -512,51 +512,51 @@ Validation metric & error tuple `(E4, E1, V)`: V_emp = **0.927** (min 0.883, n =
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method) | Code verif. | 0.9072 | 0.9444 | -3.9% | 0.961 | ±10% | met |
 | Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method) | Code verif. | 0.8355 | 0.8679 | -3.7% | 0.963 | ±10% | met |
 | Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance | Empirical val. | 19.26 N | 21.81 | -11.7% | 0.883 | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | Empirical val. | 0.05054 deg | -0.2211 | +0.272 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim | Empirical val. | 0.05055 deg | -0.2211 | +0.272 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull | Empirical val. | 3.827 % pts | 5.424 | -1.6 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.327: HV3 trim | Empirical val. | 0.9483 deg | 0.3391 | +0.609 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | Empirical val. | 9.709 % pts | 11.58 | -1.87 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull | Empirical val. | 9.71 % pts | 11.58 | -1.87 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.327: HV7 trim | Empirical val. | 1.388 deg | 0.4229 | +0.966 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance | Empirical val. | 46.85 N | 52.47 | -10.7% | 0.893 | ±15% | met |
 | Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim | Empirical val. | -1.277 deg | -1.419 | +0.142 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | Empirical val. | -11.8 % pts | -7.806 | -4 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull | Empirical val. | -11.81 % pts | -7.806 | -4 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.457: HV3 trim | Empirical val. | 1.277 deg | -0.07564 | +1.35 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | Empirical val. | -8.825 % pts | -2.143 | -6.68 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull | Empirical val. | -8.827 % pts | -2.143 | -6.68 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.457: HV7 trim | Empirical val. | 2.057 deg | 0.196 | +1.86 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | Empirical val. | 68.6 N | 77.74 | -11.8% | 0.883 | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance | Empirical val. | 68.6 N | 77.74 | -11.7% | 0.883 | ±15% | met |
 | Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim | Empirical val. | -1.842 deg | -2.581 | +0.738 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | Empirical val. | -3.628 % pts | -1.11 | -2.52 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull | Empirical val. | -3.633 % pts | -1.11 | -2.52 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.588: HV3 trim | Empirical val. | 1.405 deg | -1.046 | +2.45 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | Empirical val. | -2.517 % pts | 3.935 | -6.45 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull | Empirical val. | -2.523 % pts | 3.935 | -6.46 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.588: HV7 trim | Empirical val. | 2.693 deg | -0.6256 | +3.32 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | Empirical val. | 83.16 N | 84.83 | -2.0% | 0.980 | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | Empirical val. | -1.698 deg | -2.149 | +0.451 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | Empirical val. | 7.445 % pts | 5.222 | +2.22 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance | Empirical val. | 83.15 N | 84.83 | -2.0% | 0.980 | ±15% | met |
+| Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim | Empirical val. | -1.697 deg | -2.149 | +0.451 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull | Empirical val. | 7.449 % pts | 5.222 | +2.23 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.718: HV3 trim | Empirical val. | 1.024 deg | -0.5626 | +1.59 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | Empirical val. | 8.473 % pts | 9.249 | -0.776 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull | Empirical val. | 8.477 % pts | 9.249 | -0.772 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.718: HV7 trim | Empirical val. | 2.908 deg | 0.09444 | +2.81 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance | Empirical val. | 92.62 N | 93.02 | -0.4% | 0.996 | ±15% | met |
-| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | Empirical val. | -1.676 deg | -1.904 | +0.227 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | Empirical val. | 9.242 % pts | 3.007 | +6.23 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim | Empirical val. | -1.676 deg | -1.904 | +0.228 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull | Empirical val. | 9.242 % pts | 3.007 | +6.24 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.784: HV3 trim | Empirical val. | 1.04 deg | -0.265 | +1.31 |  |  | — |
 | Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull | Empirical val. | 9.752 % pts | 14.38 | -4.63 |  |  | — |
-| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | Empirical val. | 3.096 deg | 0.4333 | +2.66 |  |  | — |
+| Catamaran with Hull Vane, Fn = 0.784: HV7 trim | Empirical val. | 3.095 deg | 0.4333 | +2.66 |  |  | — |
 | Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull | Empirical val. | -13.13 % pts | -7.799 | -5.33 |  |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | Empirical val. | -12.47 % pts | -7.085 | -5.39 |  |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | Empirical val. | -11.8 % pts | -7.806 | -4 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull | Empirical val. | -12.48 % pts | -7.085 | -5.39 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull | Empirical val. | -11.81 % pts | -7.806 | -4 |  |  | — |
 | Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull | Empirical val. | -11.06 % pts | -6.588 | -4.47 |  |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | Empirical val. | -10.59 % pts | -3.278 | -7.32 |  |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | Empirical val. | -9.69 % pts | -3.654 | -6.04 |  |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | Empirical val. | -8.823 % pts | -2.143 | -6.68 |  |  | — |
-| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | Empirical val. | -7.843 % pts | -2.247 | -5.6 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull | Empirical val. | -10.6 % pts | -3.278 | -7.33 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull | Empirical val. | -9.697 % pts | -3.654 | -6.04 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull | Empirical val. | -8.828 % pts | -2.143 | -6.68 |  |  | — |
+| Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull | Empirical val. | -7.848 % pts | -2.247 | -5.6 |  |  | — |
 
 ### roll_hulme
 
 Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance. *(Primary category: **Empirical validation**)*
 
-`python3 scripts/validate_roll_damping_and_hulme.py`
+`lamx validate run roll_hulme --bench-gpu`
 
-No structured results yet; this suite is tracked by its exit code only.
+No structured results yet; this suite is tracked by its exit code and its log: 13 checks passed, 0 failed.
 
 ### hullwave_grad
 

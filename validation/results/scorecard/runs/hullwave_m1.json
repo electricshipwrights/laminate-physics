@@ -1,20 +1,58 @@
 {
- "command": "python3 scripts/validate_hullwave_m1.py",
+ "command": "lamx validate run hullwave_m1 --bench-gpu",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
   "mem_gb": 36,
   "os": "Darwin 24.6.0"
  },
- "lam_bin_pinned": true,
+ "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "sources_digest": "f76c57623e05f7eee916",
- "sources_dirty": true,
- "started_utc": "2026-12-31T14:08:37Z",
+ "runner": "rust",
+ "sources_digest": "46b9a52b98fd81937ebe",
+ "sources_dirty": false,
+ "started_utc": "2027-01-01T03:24:18Z",
  "status": "ok",
- "status_lines": [],
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "M1 Sphere Dipole eta_amp=0.00 a/dx= 4: max_err=2.312% (<=2.50%), rms=0.3546%, iters=9 (<=10), sym=3.68e-10 (<=1e-6), res=1.21e-6"
+  },
+  {
+   "status": "pass",
+   "text": "M1 Sphere Dipole eta_amp=0.00 a/dx= 8: max_err=0.740% (<=0.85%), rms=0.0911%, iters=9 (<=10), sym=8.77e-12 (<=1e-6), res=3.01e-6"
+  },
+  {
+   "status": "pass",
+   "text": "M1 Sphere Dipole eta_amp=0.00 a/dx=16: max_err=0.198% (<=0.25%), rms=0.0223%, iters=10 (<=10), sym=1.66e-11 (<=1e-6), res=5.96e-6"
+  },
+  {
+   "status": "pass",
+   "text": "M1 Sphere Dipole eta_amp=0.05 a/dx= 4: max_err=3.547% (<=3.80%), rms=0.4417%, iters=9 (<=15), sym=1.86e-10 (<=1e-6), res=1.22e-6"
+  },
+  {
+   "status": "pass",
+   "text": "M1 Sphere Dipole eta_amp=0.05 a/dx= 8: max_err=1.084% (<=1.25%), rms=0.1483%, iters=10 (<=15), sym=4.22e-11 (<=1e-6), res=3.04e-6"
+  },
+  {
+   "status": "pass",
+   "text": "M1 Sphere Dipole eta_amp=0.05 a/dx=16: max_err=0.566% (<=0.70%), rms=0.0554%, iters=11 (<=15), sym=1.90e-12 (<=1e-6), res=5.90e-6"
+  },
+  {
+   "status": "pass",
+   "text": "M1 Benchmark [Sphere 97x97x61 (574k, flat)]: solve=34.25 ms iters=15 res=7.66e-6 (mg=1.0 ms, asm=6.6 ms, flt=0x0)"
+  },
+  {
+   "status": "pass",
+   "text": "M1 Benchmark [Sphere 97x97x61 (574k, wavy)]: solve=37.14 ms iters=16 res=7.71e-6 (mg=1.1 ms, asm=8.4 ms, flt=0x0)"
+  },
+  {
+   "status": "pass",
+   "text": "M1 Benchmark [Wigley 210x125x22 (577k stretched)]: solve=45.92 ms iters=20 res=1.53e-6 (mg=1.1 ms, asm=6.1 ms, flt=0x0)"
+  }
+ ],
  "suite": "hullwave_m1",
- "wall_s": 30.8
+ "wall_s": 6.4
 }

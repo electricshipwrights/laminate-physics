@@ -1,20 +1,74 @@
 {
- "suite": "roll_hulme",
- "started_utc": "2026-12-27T22:44:36Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "77ba7e476c25ae80928c",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_roll_damping_and_hulme.py",
- "wall_s": 3767.3,
+ "command": "lamx validate run roll_hulme --bench-gpu",
  "exit_code": 0,
+ "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "runner": "rust",
+ "sources_digest": "b7f8b67ef6c47f9c4178",
+ "sources_dirty": false,
+ "started_utc": "2027-01-01T03:29:29Z",
  "status": "ok",
- "status_lines": []
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "Hulme inf heave: A33/M=0.5011 (ref 0.5000, err=+0.22%, gate <=2.0%)"
+  },
+  {
+   "status": "pass",
+   "text": "Hulme inf surge: A11/M=0.2805 (ref 0.2732, err=+2.69%, gate <=5.0%)"
+  },
+  {
+   "status": "pass",
+   "text": "Hulme heave k0R=0.5: A=0.5800 (ref 0.5861, -1.03%), B=0.3521 (ref 0.3391, +3.84%) [32.2s]"
+  },
+  {
+   "status": "pass",
+   "text": "Hulme heave k0R=1.0: A=0.4251 (ref 0.4284, -0.77%), B=0.2565 (ref 0.2484, +3.25%) [30.4s]"
+  },
+  {
+   "status": "pass",
+   "text": "Hulme heave k0R=2.0: A=0.4045 (ref 0.3884, +4.14%), B=0.1018 (ref 0.1031, -1.22%) [44.4s]"
+  },
+  {
+   "status": "pass",
+   "text": "Hulme surge k0R=0.5: A=0.6073 (ref 0.6439, -5.68%), B=0.0971 (ref 0.0987, -1.58%) [36.7s]"
+  },
+  {
+   "status": "pass",
+   "text": "Hulme surge k0R=1.0: A=0.5361 (ref 0.5740, -6.61%), B=0.3271 (ref 0.3535, -7.48%) [28.1s]"
+  },
+  {
+   "status": "pass",
+   "text": "Hulme surge k0R=2.0: A=0.2580 (ref 0.2493, +3.48%), B=0.3185 (ref 0.3424, -6.98%) [29.3s]"
+  },
+  {
+   "status": "pass",
+   "text": "DTMB 5512 Fr=0 roll decay: +Kato/Ikeda dec=0.0712 > 2.5x pot_only (0.0172)"
+  },
+  {
+   "status": "pass",
+   "text": "DTMB 5512 Fr=0.069 roll decay: BK dec=0.1108 > BH (0.0694)"
+  },
+  {
+   "status": "pass",
+   "text": "DTMB 5512 Fr=0.138 roll decay: BK dec=0.1256 > BH (0.0831)"
+  },
+  {
+   "status": "pass",
+   "text": "ACE JONSWAP resonant roll RMS: pot_only=3.20 > BH=2.97 > BK=2.82 deg"
+  },
+  {
+   "status": "pass",
+   "text": "DSYHS Fn=0.25 lam/L=1.5 ranking: Sysser16=0.1341 > Sysser01=0.0407 [Sysser01(V=0.03759, LCB=-0.0295, tris=1982, z/A=1.236, th/kA=1.289, Rcalm=+0.239, Raw=+0.125 -> 0.0407, WLS_c=748/748, WLS_w=686/686, fb=0/0); Sysser16(V=0.04965, LCB=+0.0082, tris=1830, z/A=1.727, th/kA=1.647, Rcalm=+0.708, Raw=+0."
+  }
+ ],
+ "suite": "roll_hulme",
+ "wall_s": 1275.3
 }

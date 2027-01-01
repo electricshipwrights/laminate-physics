@@ -1,25 +1,26 @@
 {
- "command": "python3 scripts/validate_hullwave_steady.py",
+ "command": "lamx validate run hullwave_steady --bench-gpu",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
   "mem_gb": 36,
   "os": "Darwin 24.6.0"
  },
- "lam_bin_pinned": true,
+ "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "sources_digest": "887730a7e462ec9f6ea3",
- "sources_dirty": true,
- "started_utc": "2026-12-31T18:09:00Z",
+ "runner": "rust",
+ "sources_digest": "5e6e9075b420ec996683",
+ "sources_dirty": false,
+ "started_utc": "2027-01-01T03:25:07Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "TEST 4.1 (exact discrete FV Jacobian inverse on GPU)"
+   "text": "TEST 4.1 (exact discrete FV Jacobian inverse on GPU/CPU): ||P(Jv)_eta - v||/||v||=6.436e-5, phi=2.784e-4 (<2e-3)"
   }
  ],
  "suite": "hullwave_steady",
- "wall_s": 0.2
+ "wall_s": 0.5
 }
