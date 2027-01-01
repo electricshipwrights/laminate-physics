@@ -42,11 +42,11 @@
     "pass": true,
     "rest_fx_max_N": 9.103828801926284e-15,
     "run_fx_N": [
-     80.87803649902344,
-     79.63237762451172,
-     81.58548736572266
+     80.9726333618164,
+     79.72894287109375,
+     81.6819076538086
     ],
-    "run_fx_spread_rel": 0.02420251308505857,
+    "run_fx_spread_rel": 0.024172003200031423,
     "stretched_buoy_N": [
      653.7450561523438,
      654.0525512695312,
@@ -57,11 +57,11 @@
     "stretched_rest_fx_max_N": 5.3290705182007506e-15
    },
    "interfoam_reflection_symmetry": {
-    "p_mirror_rel": 5.797497225085929e-7,
+    "p_mirror_rel": 6.031617740194098e-7,
     "pass": true,
-    "ux_mirror_rel": 8.139179977617257e-8,
-    "uy_antisym_rel": 6.104384983212941e-8,
-    "uz_mirror_rel": 4.0695899888086285e-8
+    "ux_mirror_rel": 1.6279641258569298e-7,
+    "uy_antisym_rel": 4.133502663308611e-8,
+    "uz_mirror_rel": 4.0699103146423246e-8
    }
   },
   "hullwave_fs_wls": {

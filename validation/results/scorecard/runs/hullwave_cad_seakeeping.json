@@ -1,34 +1,39 @@
 {
- "suite": "hullwave_cad_seakeeping",
- "started_utc": "2026-12-27T21:14:23Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "506fcfd4dff1b8408226",
- "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
- "lam_bin_pinned": true,
- "host": {
-  "os": "Darwin 24.6.0",
-  "machine": "arm64",
-  "cpu": "Apple M4 Max",
-  "mem_gb": 36
- },
- "command": "python3 scripts/validate_hullwave_cad_seakeeping.py",
- "wall_s": 5251.7,
+ "command": "lamx validate run hullwave_cad_seakeeping --bench-gpu --json-out validation/results/hullwave_m8_cad_seakeeping_efd.json",
  "exit_code": 0,
+ "git_sha": "d0a545b4f6de0feefdce73a12de1cbb5f3b210c0",
+ "host": {
+  "cpu": "Apple M4 Max",
+  "machine": "aarch64",
+  "mem_gb": 36,
+  "os": "Darwin 24.6.0"
+ },
+ "lam_bin_pinned": false,
+ "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+ "result_sha256": "b9371173bf3106f0372977e9363dc0c71df785970c3516e1725705224c2cdde0",
+ "runner": "rust",
+ "sources_digest": "735573acd715039048c5",
+ "sources_dirty": false,
+ "started_utc": "2027-01-01T01:51:39Z",
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "Test C1"
+   "text": "KCS C0 calm (313.8s, WLS 3876/3876, dry=0.00): R_calm=33.1N (Cw=1.328e-3), sink/L=-0.00119, trim=-0.111 deg"
   },
   {
    "status": "pass",
-   "text": "Test C2"
+   "text": "Test C1 KCS Case 2.10: C1(z=0.243,th=0.105) C2(z=0.136,th=0.115) C3(z=1.525,sig_aw=8.63,dCT=+2.64) C4(th=1.236) C5(z_err=-1.2%,th=1.266)"
   },
   {
    "status": "pass",
-   "text": "Test C3"
+   "text": "Test C2 DTMB 5512 roll decay (193.5s, WLS 1446/1446): V=0.0845, GM=0.0435, T_phi=1.6714s (EFD 1.6783s, -0.41%), A44/Ixx=0.196, zeta_rad=0.93%"
+  },
+  {
+   "status": "pass",
+   "text": "Test C3 DTMB 5415 oblique & short-crested JONSWAP: 180deg |phi|_max=0.0009 deg, 135deg phi_amp=1.85 deg, 150deg s=4 Hs_z=42.8mm Hs_roll=12.18deg Hs_pitch=2.77deg"
   }
  ],
- "result_sha256": "1c9e677270b579b38fb5633290a904b0eb750ff7998de390bbb2c389c061a7e6"
+ "suite": "hullwave_cad_seakeeping",
+ "wall_s": 2136.4
 }
