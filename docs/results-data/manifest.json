@@ -66,357 +66,6 @@
   },
   "cases": [
     {
-      "id": "heavy-seas-foiling",
-      "title": "Tandem T-Foil Craft in Storm Seas (Hs = 220 mm, 3-DOF vs Hull-Borne)",
-      "shortTitle": "T-Foil Storm Seas",
-      "category": "foils",
-      "categoryLabel": "Hydrofoils \u00b7 A/B",
-      "solver": "HullWave M6 WLS + M7 VLM",
-      "kind": "transient",
-      "brickId": "wigley_tfoil_3m",
-      "brickUrl": "results-data/bricks/wigley_tfoil_3m.json",
-      "traceUrl": "results-data/traces/heavy_seas_foiling.6dof.json",
-      "bytesGz": 2387139,
-      "solveWallS": 215.69,
-      "simDurationS": 4.95,
-      "tankWidthM": 11.0,
-      "compareWith": "heavy-seas-hullborne",
-      "compareLabel": "Compare: Hull-Borne in Same Storm \u21c4",
-      "cameraAnchor": {
-        "center": [
-          0.012,
-          0.0,
-          -0.05
-        ],
-        "scale": 3.924
-      },
-      "defaultCamera": {
-        "azimuthDeg": -128,
-        "elevationDeg": 18,
-        "distanceScale": 1.65,
-        "cameraMode": "rest"
-      },
-      "defaultWaveScale": 1.0,
-      "defaultPlotSeries": "attitude",
-      "summary": "3.0 m deep-draft offshore Wigley craft (247 kg) fitted with tall struts, a 1.65 m submerged main T-foil, and a 1.05 m aft stabilizer at z = -0.64 m advancing at U = 3.0 m/s through heavy 24-component oblique JONSWAP storm seas (Hs = 220 mm, Tp = 2.00 s, \u03b2 = 150\u00b0, up to 413 mm peak-to-trough) in an 11 m wide tank with live two-way M7 VLM coupling. Compared to the bare hull-borne boat in the exact same storm waves, the foils generate +1739 N of lift, raise the hull +158.9 mm, and cut heave by 61%, pitch by 64%, and roll by 80%.",
-      "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
-      "metrics": [
-        {
-          "label": "Storm sea state",
-          "value": "U = 3.0 m/s \u00b7 JONSWAP Hs = 220 mm, Tp = 2.00 s, \u03b2 = 150\u00b0"
-        },
-        {
-          "label": "Wave peak-to-trough",
-          "value": "-190 to +223 mm (413 mm max)"
-        },
-        {
-          "label": "Foil lift & ride height",
-          "value": "+1739 N lift \u00b7 +158.9 mm vs hull-borne"
-        },
-        {
-          "label": "Heave Hs (vs bare)",
-          "value": "63.7 mm (-61% vs 165.2 mm)"
-        },
-        {
-          "label": "Pitch / Roll Hs (vs bare)",
-          "value": "Pitch 2.66\u00b0 (-64%) \u00b7 Roll 1.75\u00b0 (-80%)"
-        },
-        {
-          "label": "Tank / duration",
-          "value": "11.0 m wide \u00b7 100f \u00b7 4.95 s"
-        }
-      ],
-      "tableRow": {
-        "geometry": "3.0 m deep-draft hull + tandem T-foils (1.65 m span)",
-        "regime": "U = 3.0 m/s, storm JONSWAP Hs = 220 mm",
-        "keyResult": "Lift +159 mm; heave -61%, pitch -64%, roll -80%",
-        "grid": "56\u00d741\u00d711, 11.0 m wide"
-      }
-    },
-    {
-      "id": "heavy-seas-hullborne",
-      "title": "Hull-Borne Craft in Same Storm Seas (Hs = 220 mm, 3-DOF Baseline)",
-      "shortTitle": "Hull-Borne Storm Seas",
-      "category": "foils",
-      "categoryLabel": "Hull-Borne \u00b7 A/B",
-      "solver": "HullWave M6 WLS",
-      "kind": "transient",
-      "brickId": "wigley_3m",
-      "brickUrl": "results-data/bricks/wigley_3m.json",
-      "traceUrl": "results-data/traces/heavy_seas_hullborne.6dof.json",
-      "bytesGz": 2388979,
-      "solveWallS": 172.41,
-      "simDurationS": 4.95,
-      "tankWidthM": 11.0,
-      "compareWith": "heavy-seas-foiling",
-      "compareLabel": "Compare: Tandem T-Foil in Same Storm \u21c4",
-      "cameraAnchor": {
-        "center": [
-          0.012,
-          0.0,
-          -0.05
-        ],
-        "scale": 3.924
-      },
-      "defaultCamera": {
-        "azimuthDeg": -128,
-        "elevationDeg": 18,
-        "distanceScale": 1.65,
-        "cameraMode": "rest"
-      },
-      "defaultWaveScale": 1.0,
-      "defaultPlotSeries": "attitude",
-      "summary": "Identical bare 3.0 m deep-draft offshore Wigley hull (247 kg, T = 320 mm, F = 350 mm, no foils) advancing at U = 3.0 m/s through the exact same 24-component oblique JONSWAP storm wave realization (Hs = 220 mm, up to 413 mm peak-to-trough) in an 11 m wide tank. Use the Compare button above to flip directly to the Tandem T-Foil Craft at the exact same timestamp and camera angle.",
-      "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
-      "metrics": [
-        {
-          "label": "Storm sea state",
-          "value": "U = 3.0 m/s \u00b7 JONSWAP Hs = 220 mm, Tp = 2.00 s, \u03b2 = 150\u00b0"
-        },
-        {
-          "label": "Wave peak-to-trough",
-          "value": "-190 to +223 mm (413 mm max)"
-        },
-        {
-          "label": "Mean heave / range",
-          "value": "-34.4 mm (-110..+69 mm)"
-        },
-        {
-          "label": "Heave Hs",
-          "value": "165.2 mm"
-        },
-        {
-          "label": "Pitch / Roll Hs",
-          "value": "Pitch 7.31\u00b0 (-0.6\u00b0..+7.4\u00b0) \u00b7 Roll 8.96\u00b0"
-        },
-        {
-          "label": "Tank / duration",
-          "value": "11.0 m wide \u00b7 100f \u00b7 4.95 s"
-        }
-      ],
-      "tableRow": {
-        "geometry": "3.0 m deep-draft bare hull (no foils)",
-        "regime": "U = 3.0 m/s, storm JONSWAP Hs = 220 mm",
-        "keyResult": "Hs_z 165 mm, pitch 7.3\u00b0, roll 9.0\u00b0",
-        "grid": "56\u00d741\u00d711, 11.0 m wide"
-      }
-    },
-    {
-      "id": "vp1304-prop-opt",
-      "title": "VP1304 5-Blade Propeller (@grad VLM Optimization & Open-Water Polar)",
-      "shortTitle": "5-Blade Prop @grad",
-      "category": "foils",
-      "categoryLabel": "Propeller \u00b7 @grad VLM",
-      "solver": "lamx prop opt + polar",
-      "kind": "transient",
-      "brickId": "vp1304_prop_opt",
-      "brickUrl": "results-data/bricks/vp1304_prop_opt.json",
-      "traceUrl": "results-data/traces/vp1304_prop_opt.6dof.json",
-      "bytesGz": 719038,
-      "solveWallS": 0.371,
-      "simDurationS": 0.0,
-      "tankWidthM": 0.0,
-      "runtimeNote": "@grad L-BFGS-B opt + 10-pt open-water polar",
-      "readoutKind": "prop",
-      "defaultShowWater": true,
-      "defaultCamera": {
-        "azimuthDeg": -142,
-        "elevationDeg": -7,
-        "distanceScale": 3.0,
-        "panOffset": [
-          0.34,
-          0.0,
-          -0.02
-        ],
-        "cameraMode": "rest"
-      },
-      "defaultWaveScale": 1.0,
-      "defaultPlotSeries": "forces",
-      "summary": "Reverse-mode @grad L-BFGS-B blade pitch + camber optimization on the 5-blade VP1304 marine propeller (D = 0.25 m, n = 15 rps, J = 1.0, Va = 3.75 m/s) followed by a 10-point open-water VLM polar sweep (J = 0.4..1.3). Optimization hits target KT = 0.28 while raising open-water efficiency from 63.8% to 67.7% (peak \u03b7_O = 71.5% at J = 1.2) in 371 ms. Volumetric propwash renders the 5 contracting helical tip-vortex cores (C_T = 0.72, pitch = J\u00b7D), central hub vortex, swirling slipstream jet, and surface boil beneath Snell's window.",
-      "reproCommand": "lamx prop opt --preset vp1304 --diam 0.25 --blades 5 --rps 15 --j-adv 1.0 --kt-target 0.28 --vary-camber -o vp1304_opt.prop.json && lamx prop polar --spec vp1304_opt.prop.json",
-      "metrics": [
-        {
-          "label": "Propeller spec",
-          "value": "VP1304 5-blade \u00b7 D = 0.25 m \u00b7 Ae/A0 = 0.736"
-        },
-        {
-          "label": "@grad \u03b7_O gain (J=1.0)",
-          "value": "63.84% \u2192 67.71% (+3.86 pts)"
-        },
-        {
-          "label": "Peak open-water \u03b7_O",
-          "value": "71.46% at J = 1.2"
-        },
-        {
-          "label": "Design KT / 10KQ (J=1.0)",
-          "value": "KT = 0.2816 (target 0.28) \u00b7 10KQ = 0.6607"
-        },
-        {
-          "label": "Thrust / Torque (15 rps)",
-          "value": "T = 247.5 N \u00b7 Q = 14.52 N\u00b7m"
-        },
-        {
-          "label": "Opt + 10-pt polar time",
-          "value": "361 ms opt + 10 ms polar"
-        }
-      ],
-      "tableRow": {
-        "geometry": "VP1304 5-blade propeller (D = 0.25 m)",
-        "regime": "n = 15 rps, J = 0.4..1.3, @grad pitch+camber",
-        "keyResult": "\u03b7_O 63.8% \u2192 67.7% (peak 71.5%)",
-        "grid": "VLM + 1.8 mm SDF brick"
-      },
-      "propwash": {
-        "origin": [
-          0.012,
-          0.0,
-          -0.18
-        ],
-        "radius": 0.1245,
-        "pitch": 0.25,
-        "ct": 0.717,
-        "wakeLen": 1.05,
-        "blades": 5,
-        "tipPhaseRad": 1.76
-      }
-    },
-    {
-      "id": "wigley-seakeeping-regular",
-      "title": "Wigley 2-DOF Regular Head Waves \u2014 Two-Phase VOF CFD (vs HullWave)",
-      "shortTitle": "Head Waves \u00b7 VOF CFD",
-      "category": "cfd",
-      "categoryLabel": "Two-Phase CFD \u00b7 A/B",
-      "solver": "lamx seakeeping tank",
-      "kind": "transient",
-      "brickId": "wigley_3m",
-      "brickUrl": "results-data/bricks/wigley_3m.json",
-      "traceUrl": "results-data/traces/wigley_seakeeping_regular.6dof.json",
-      "bytesGz": 3057588,
-      "solveWallS": 26.649,
-      "simDurationS": 7.9,
-      "tankWidthM": 17.1,
-      "compareWith": "wigley-hullwave-regular",
-      "compareLabel": "Compare: HullWave Time-Domain \u21c4",
-      "cameraAnchor": {
-        "center": [
-          0.012,
-          0.0,
-          0.04
-        ],
-        "scale": 3.924
-      },
-      "defaultCamera": {
-        "azimuthDeg": -125,
-        "elevationDeg": 18,
-        "distanceScale": 1.65,
-        "cameraMode": "rest"
-      },
-      "defaultWaveScale": 1.0,
-      "defaultPlotSeries": "attitude",
-      "summary": "Time-stepped 3D two-phase viscous CFD (k-\u03c9 SST + MYC-PLIC) on the 3.0 m deep-draft Wigley hull (247.5 kg) in regular monochromatic head waves (A = 40 mm, \u03bb = 3.75 m, \u03bb/L = 1.25, U = 1.40 m/s) over 7.9 s in a 17.1 m wide stretched GPU wave basin (26.6 s solve). Click Compare above to flip directly to the matched nonlinear potential-flow HullWave time-domain run at the exact same timestamp and camera angle.",
-      "reproCommand": "lamx seakeeping tank --brick wigley_3m.json --stretched --free-heave-pitch --mass-kg 247.47 --iyy-kg-m2 139.20 --speed 1.4 --wave-amp 0.040 --wave-len 3.75 --nx 64 --ny 40 --nz 24 --steps 1600 --frame-every 20 --snapshots-dir snaps",
-      "metrics": [
-        {
-          "label": "Matched wave case",
-          "value": "A = 40 mm (80 mm H), \u03bb = 3.75 m (\u03bb/L = 1.25), U = 1.40 m/s"
-        },
-        {
-          "label": "Heave range (vs HW)",
-          "value": "-66.4 to +34.2 mm (HW: -68.3..+49.2 mm)"
-        },
-        {
-          "label": "Pitch range (vs HW)",
-          "value": "-3.12\u00b0 to +2.98\u00b0 (HW: -4.37\u00b0..+3.52\u00b0)"
-        },
-        {
-          "label": "Mean Fx (total vs wave)",
-          "value": "34.9 N viscous+wave (HW inviscid: 10.7 N)"
-        },
-        {
-          "label": "Mass err / max Co",
-          "value": "0.0857% \u00b7 Co 0.05"
-        },
-        {
-          "label": "Tank / duration",
-          "value": "17.1 m wide \u00b7 80f \u00b7 7.90 s"
-        }
-      ],
-      "tableRow": {
-        "geometry": "3.0 m deep-draft Wigley (2-DOF A/B)",
-        "regime": "U = 1.40 m/s, A = 40 mm, \u03bb = 3.75 m, VOF CFD",
-        "keyResult": "Heave -66..+34 mm, pitch -3.1..+3.0\u00b0, Fx 34.9 N",
-        "grid": "64\u00d740\u00d724, 17.1 m wide (80f)"
-      }
-    },
-    {
-      "id": "wigley-hullwave-regular",
-      "title": "Wigley 2-DOF Regular Head Waves \u2014 HullWave Time-Domain (vs VOF)",
-      "shortTitle": "Head Waves \u00b7 HullWave TD",
-      "category": "hullwave",
-      "categoryLabel": "HullWave TD \u00b7 A/B",
-      "solver": "HullWave M6 WLS (TD 2-DOF)",
-      "kind": "transient",
-      "brickId": "wigley_3m",
-      "brickUrl": "results-data/bricks/wigley_3m.json",
-      "traceUrl": "results-data/traces/wigley_hullwave_regular.6dof.json",
-      "bytesGz": 1594692,
-      "solveWallS": 334.85,
-      "simDurationS": 7.9,
-      "tankWidthM": 11.0,
-      "compareWith": "wigley-seakeeping-regular",
-      "compareLabel": "Compare: Two-Phase VOF CFD \u21c4",
-      "cameraAnchor": {
-        "center": [
-          0.012,
-          0.0,
-          0.04
-        ],
-        "scale": 3.924
-      },
-      "defaultCamera": {
-        "azimuthDeg": -125,
-        "elevationDeg": 18,
-        "distanceScale": 1.65,
-        "cameraMode": "rest"
-      },
-      "defaultWaveScale": 1.0,
-      "defaultPlotSeries": "attitude",
-      "summary": "Direct time-domain nonlinear potential-flow (HullWave RK4 + M6 WLS) counterpart to the Two-Phase VOF CFD regular-wave run: identical 3.0 m deep-draft Wigley hull (247.5 kg, I_yy = 139.2 kg\u00b7m\u00b2), speed U = 1.40 m/s, regular head waves (A = 40 mm, \u03bb = 3.75 m, phase-aligned to VOF), and 80 matching timestamps over 7.9 s in an 11 m wide tank. Click Compare above to flip back and forth against viscous VOF CFD.",
-      "reproCommand": "lamx hullwave seakeeping wigley_3m.json --mesh wigley_3m.stl --speed 1.4 --wave-amp 0.040 --wave-len 3.75 --heading-deg 180 --dof-mask 20 --tank-width 11 --steps 320 --dt 0.025 --yaw180 --trace-out hw_regular",
-      "metrics": [
-        {
-          "label": "Matched wave case",
-          "value": "A = 40 mm (80 mm H), \u03bb = 3.75 m (\u03bb/L = 1.25), U = 1.40 m/s"
-        },
-        {
-          "label": "Heave range (vs VOF)",
-          "value": "-68.3 to +49.2 mm (VOF: -66.4..+34.2 mm)"
-        },
-        {
-          "label": "Pitch range (vs VOF)",
-          "value": "-4.37\u00b0 to +3.52\u00b0 (VOF: -3.12\u00b0..+2.98\u00b0)"
-        },
-        {
-          "label": "Mean Fx (inviscid vs VOF)",
-          "value": "10.7 N wave+added (VOF total: 34.9 N)"
-        },
-        {
-          "label": "Free surface \u03b7",
-          "value": "-103.5 to +97.6 mm"
-        },
-        {
-          "label": "Tank / duration",
-          "value": "11.0 m wide \u00b7 80f \u00b7 7.90 s"
-        }
-      ],
-      "tableRow": {
-        "geometry": "3.0 m deep-draft Wigley (2-DOF A/B)",
-        "regime": "U = 1.40 m/s, A = 40 mm, \u03bb = 3.75 m, HullWave TD",
-        "keyResult": "Heave -68..+49 mm, pitch -4.4..+3.5\u00b0, Fx 10.7 N",
-        "grid": "56\u00d741\u00d711, 11.0 m wide (80f)"
-      }
-    },
-    {
       "id": "wigley-hullwave",
       "title": "Wigley Monohull Kelvin Wake",
       "shortTitle": "Wigley Kelvin Wake",
@@ -522,6 +171,357 @@
         "regime": "U = 1.80 m/s, Fn = 0.43, 2-DOF",
         "keyResult": "Rw = 4.92 N, \u03b7 up to +51.4 mm",
         "grid": "43\u00d736\u00d78 \u03c3-grid"
+      }
+    },
+    {
+      "id": "wigley-hullwave-regular",
+      "title": "Wigley 2-DOF Regular Head Waves \u2014 HullWave Time-Domain (vs VOF)",
+      "shortTitle": "Head Waves \u00b7 HullWave TD",
+      "category": "hullwave",
+      "categoryLabel": "HullWave TD \u00b7 A/B",
+      "solver": "HullWave M6 WLS (TD 2-DOF)",
+      "kind": "transient",
+      "brickId": "wigley_3m",
+      "brickUrl": "results-data/bricks/wigley_3m.json",
+      "traceUrl": "results-data/traces/wigley_hullwave_regular.6dof.json",
+      "bytesGz": 1594692,
+      "solveWallS": 334.85,
+      "simDurationS": 7.9,
+      "tankWidthM": 11.0,
+      "compareWith": "wigley-seakeeping-regular",
+      "compareLabel": "Compare: Two-Phase VOF CFD \u21c4",
+      "cameraAnchor": {
+        "center": [
+          0.012,
+          0.0,
+          0.04
+        ],
+        "scale": 3.924
+      },
+      "defaultCamera": {
+        "azimuthDeg": -125,
+        "elevationDeg": 18,
+        "distanceScale": 1.65,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "attitude",
+      "summary": "Direct time-domain nonlinear potential-flow (HullWave RK4 + M6 WLS) counterpart to the Two-Phase VOF CFD regular-wave run: identical 3.0 m deep-draft Wigley hull (247.5 kg, I_yy = 139.2 kg\u00b7m\u00b2), speed U = 1.40 m/s, regular head waves (A = 40 mm, \u03bb = 3.75 m, phase-aligned to VOF), and 80 matching timestamps over 7.9 s in an 11 m wide tank. Click Compare above to flip back and forth against viscous VOF CFD.",
+      "reproCommand": "lamx hullwave seakeeping wigley_3m.json --mesh wigley_3m.stl --speed 1.4 --wave-amp 0.040 --wave-len 3.75 --heading-deg 180 --dof-mask 20 --tank-width 11 --steps 320 --dt 0.025 --yaw180 --trace-out hw_regular",
+      "metrics": [
+        {
+          "label": "Matched wave case",
+          "value": "A = 40 mm (80 mm H), \u03bb = 3.75 m (\u03bb/L = 1.25), U = 1.40 m/s"
+        },
+        {
+          "label": "Heave range (vs VOF)",
+          "value": "-68.3 to +49.2 mm (VOF: -66.4..+34.2 mm)"
+        },
+        {
+          "label": "Pitch range (vs VOF)",
+          "value": "-4.37\u00b0 to +3.52\u00b0 (VOF: -3.12\u00b0..+2.98\u00b0)"
+        },
+        {
+          "label": "Mean Fx (inviscid vs VOF)",
+          "value": "10.7 N wave+added (VOF total: 34.9 N)"
+        },
+        {
+          "label": "Free surface \u03b7",
+          "value": "-103.5 to +97.6 mm"
+        },
+        {
+          "label": "Tank / duration",
+          "value": "11.0 m wide \u00b7 80f \u00b7 7.90 s"
+        }
+      ],
+      "tableRow": {
+        "geometry": "3.0 m deep-draft Wigley (2-DOF A/B)",
+        "regime": "U = 1.40 m/s, A = 40 mm, \u03bb = 3.75 m, HullWave TD",
+        "keyResult": "Heave -68..+49 mm, pitch -4.4..+3.5\u00b0, Fx 10.7 N",
+        "grid": "56\u00d741\u00d711, 11.0 m wide (80f)"
+      }
+    },
+    {
+      "id": "wigley-seakeeping-regular",
+      "title": "Wigley 2-DOF Regular Head Waves \u2014 Two-Phase VOF CFD (vs HullWave)",
+      "shortTitle": "Head Waves \u00b7 VOF CFD",
+      "category": "cfd",
+      "categoryLabel": "Two-Phase CFD \u00b7 A/B",
+      "solver": "lamx seakeeping tank",
+      "kind": "transient",
+      "brickId": "wigley_3m",
+      "brickUrl": "results-data/bricks/wigley_3m.json",
+      "traceUrl": "results-data/traces/wigley_seakeeping_regular.6dof.json",
+      "bytesGz": 3057588,
+      "solveWallS": 26.649,
+      "simDurationS": 7.9,
+      "tankWidthM": 17.1,
+      "compareWith": "wigley-hullwave-regular",
+      "compareLabel": "Compare: HullWave Time-Domain \u21c4",
+      "cameraAnchor": {
+        "center": [
+          0.012,
+          0.0,
+          0.04
+        ],
+        "scale": 3.924
+      },
+      "defaultCamera": {
+        "azimuthDeg": -125,
+        "elevationDeg": 18,
+        "distanceScale": 1.65,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "attitude",
+      "summary": "Time-stepped 3D two-phase viscous CFD (k-\u03c9 SST + MYC-PLIC) on the 3.0 m deep-draft Wigley hull (247.5 kg) in regular monochromatic head waves (A = 40 mm, \u03bb = 3.75 m, \u03bb/L = 1.25, U = 1.40 m/s) over 7.9 s in a 17.1 m wide stretched GPU wave basin (26.6 s solve). Click Compare above to flip directly to the matched nonlinear potential-flow HullWave time-domain run at the exact same timestamp and camera angle.",
+      "reproCommand": "lamx seakeeping tank --brick wigley_3m.json --stretched --free-heave-pitch --mass-kg 247.47 --iyy-kg-m2 139.20 --speed 1.4 --wave-amp 0.040 --wave-len 3.75 --nx 64 --ny 40 --nz 24 --steps 1600 --frame-every 20 --snapshots-dir snaps",
+      "metrics": [
+        {
+          "label": "Matched wave case",
+          "value": "A = 40 mm (80 mm H), \u03bb = 3.75 m (\u03bb/L = 1.25), U = 1.40 m/s"
+        },
+        {
+          "label": "Heave range (vs HW)",
+          "value": "-66.4 to +34.2 mm (HW: -68.3..+49.2 mm)"
+        },
+        {
+          "label": "Pitch range (vs HW)",
+          "value": "-3.12\u00b0 to +2.98\u00b0 (HW: -4.37\u00b0..+3.52\u00b0)"
+        },
+        {
+          "label": "Mean Fx (total vs wave)",
+          "value": "34.9 N viscous+wave (HW inviscid: 10.7 N)"
+        },
+        {
+          "label": "Mass err / max Co",
+          "value": "0.0857% \u00b7 Co 0.05"
+        },
+        {
+          "label": "Tank / duration",
+          "value": "17.1 m wide \u00b7 80f \u00b7 7.90 s"
+        }
+      ],
+      "tableRow": {
+        "geometry": "3.0 m deep-draft Wigley (2-DOF A/B)",
+        "regime": "U = 1.40 m/s, A = 40 mm, \u03bb = 3.75 m, VOF CFD",
+        "keyResult": "Heave -66..+34 mm, pitch -3.1..+3.0\u00b0, Fx 34.9 N",
+        "grid": "64\u00d740\u00d724, 17.1 m wide (80f)"
+      }
+    },
+    {
+      "id": "heavy-seas-hullborne",
+      "title": "Hull-Borne Craft in Same Storm Seas (Hs = 220 mm, 3-DOF Baseline)",
+      "shortTitle": "Hull-Borne Storm Seas",
+      "category": "foils",
+      "categoryLabel": "Hull-Borne \u00b7 A/B",
+      "solver": "HullWave M6 WLS",
+      "kind": "transient",
+      "brickId": "wigley_3m",
+      "brickUrl": "results-data/bricks/wigley_3m.json",
+      "traceUrl": "results-data/traces/heavy_seas_hullborne.6dof.json",
+      "bytesGz": 2388979,
+      "solveWallS": 172.41,
+      "simDurationS": 4.95,
+      "tankWidthM": 11.0,
+      "compareWith": "heavy-seas-foiling",
+      "compareLabel": "Compare: Tandem T-Foil in Same Storm \u21c4",
+      "cameraAnchor": {
+        "center": [
+          0.012,
+          0.0,
+          -0.05
+        ],
+        "scale": 3.924
+      },
+      "defaultCamera": {
+        "azimuthDeg": -128,
+        "elevationDeg": 18,
+        "distanceScale": 1.65,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "attitude",
+      "summary": "Identical bare 3.0 m deep-draft offshore Wigley hull (247 kg, T = 320 mm, F = 350 mm, no foils) advancing at U = 3.0 m/s through the exact same 24-component oblique JONSWAP storm wave realization (Hs = 220 mm, up to 413 mm peak-to-trough) in an 11 m wide tank. Use the Compare button above to flip directly to the Tandem T-Foil Craft at the exact same timestamp and camera angle.",
+      "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
+      "metrics": [
+        {
+          "label": "Storm sea state",
+          "value": "U = 3.0 m/s \u00b7 JONSWAP Hs = 220 mm, Tp = 2.00 s, \u03b2 = 150\u00b0"
+        },
+        {
+          "label": "Wave peak-to-trough",
+          "value": "-190 to +223 mm (413 mm max)"
+        },
+        {
+          "label": "Mean heave / range",
+          "value": "-34.4 mm (-110..+69 mm)"
+        },
+        {
+          "label": "Heave Hs",
+          "value": "165.2 mm"
+        },
+        {
+          "label": "Pitch / Roll Hs",
+          "value": "Pitch 7.31\u00b0 (-0.6\u00b0..+7.4\u00b0) \u00b7 Roll 8.96\u00b0"
+        },
+        {
+          "label": "Tank / duration",
+          "value": "11.0 m wide \u00b7 100f \u00b7 4.95 s"
+        }
+      ],
+      "tableRow": {
+        "geometry": "3.0 m deep-draft bare hull (no foils)",
+        "regime": "U = 3.0 m/s, storm JONSWAP Hs = 220 mm",
+        "keyResult": "Hs_z 165 mm, pitch 7.3\u00b0, roll 9.0\u00b0",
+        "grid": "56\u00d741\u00d711, 11.0 m wide"
+      }
+    },
+    {
+      "id": "heavy-seas-foiling",
+      "title": "Tandem T-Foil Craft in Storm Seas (Hs = 220 mm, 3-DOF vs Hull-Borne)",
+      "shortTitle": "T-Foil Storm Seas",
+      "category": "foils",
+      "categoryLabel": "Hydrofoils \u00b7 A/B",
+      "solver": "HullWave M6 WLS + M7 VLM",
+      "kind": "transient",
+      "brickId": "wigley_tfoil_3m",
+      "brickUrl": "results-data/bricks/wigley_tfoil_3m.json",
+      "traceUrl": "results-data/traces/heavy_seas_foiling.6dof.json",
+      "bytesGz": 2387139,
+      "solveWallS": 215.69,
+      "simDurationS": 4.95,
+      "tankWidthM": 11.0,
+      "compareWith": "heavy-seas-hullborne",
+      "compareLabel": "Compare: Hull-Borne in Same Storm \u21c4",
+      "cameraAnchor": {
+        "center": [
+          0.012,
+          0.0,
+          -0.05
+        ],
+        "scale": 3.924
+      },
+      "defaultCamera": {
+        "azimuthDeg": -128,
+        "elevationDeg": 18,
+        "distanceScale": 1.65,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "attitude",
+      "summary": "3.0 m deep-draft offshore Wigley craft (247 kg) fitted with tall struts, a 1.65 m submerged main T-foil, and a 1.05 m aft stabilizer at z = -0.64 m advancing at U = 3.0 m/s through heavy 24-component oblique JONSWAP storm seas (Hs = 220 mm, Tp = 2.00 s, \u03b2 = 150\u00b0, up to 413 mm peak-to-trough) in an 11 m wide tank with live two-way M7 VLM coupling. Compared to the bare hull-borne boat in the exact same storm waves, the foils generate +1739 N of lift, raise the hull +158.9 mm, and cut heave by 61%, pitch by 64%, and roll by 80%.",
+      "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
+      "metrics": [
+        {
+          "label": "Storm sea state",
+          "value": "U = 3.0 m/s \u00b7 JONSWAP Hs = 220 mm, Tp = 2.00 s, \u03b2 = 150\u00b0"
+        },
+        {
+          "label": "Wave peak-to-trough",
+          "value": "-190 to +223 mm (413 mm max)"
+        },
+        {
+          "label": "Foil lift & ride height",
+          "value": "+1739 N lift \u00b7 +158.9 mm vs hull-borne"
+        },
+        {
+          "label": "Heave Hs (vs bare)",
+          "value": "63.7 mm (-61% vs 165.2 mm)"
+        },
+        {
+          "label": "Pitch / Roll Hs (vs bare)",
+          "value": "Pitch 2.66\u00b0 (-64%) \u00b7 Roll 1.75\u00b0 (-80%)"
+        },
+        {
+          "label": "Tank / duration",
+          "value": "11.0 m wide \u00b7 100f \u00b7 4.95 s"
+        }
+      ],
+      "tableRow": {
+        "geometry": "3.0 m deep-draft hull + tandem T-foils (1.65 m span)",
+        "regime": "U = 3.0 m/s, storm JONSWAP Hs = 220 mm",
+        "keyResult": "Lift +159 mm; heave -61%, pitch -64%, roll -80%",
+        "grid": "56\u00d741\u00d711, 11.0 m wide"
+      }
+    },
+    {
+      "id": "vp1304-prop-opt",
+      "title": "VP1304 5-Blade Propeller (@grad VLM Optimization & Open-Water Polar)",
+      "shortTitle": "5-Blade Prop @grad",
+      "category": "foils",
+      "categoryLabel": "Propeller \u00b7 @grad VLM",
+      "solver": "lamx prop opt + polar",
+      "kind": "transient",
+      "brickId": "vp1304_prop_opt",
+      "brickUrl": "results-data/bricks/vp1304_prop_opt.json",
+      "traceUrl": "results-data/traces/vp1304_prop_opt.6dof.json",
+      "bytesGz": 719038,
+      "solveWallS": 0.371,
+      "simDurationS": 0.0,
+      "tankWidthM": 0.0,
+      "runtimeNote": "@grad L-BFGS-B opt + 10-pt open-water polar",
+      "readoutKind": "prop",
+      "defaultShowWater": true,
+      "defaultCamera": {
+        "azimuthDeg": -142,
+        "elevationDeg": -7,
+        "distanceScale": 3.0,
+        "panOffset": [
+          0.34,
+          0.0,
+          -0.02
+        ],
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "forces",
+      "summary": "Reverse-mode @grad L-BFGS-B blade pitch + camber optimization on the 5-blade VP1304 marine propeller (D = 0.25 m, n = 15 rps, J = 1.0, Va = 3.75 m/s) followed by a 10-point open-water VLM polar sweep (J = 0.4..1.3). Optimization hits target KT = 0.28 while raising open-water efficiency from 63.8% to 67.7% (peak \u03b7_O = 71.5% at J = 1.2) in 371 ms. Volumetric propwash renders the 5 contracting helical tip-vortex cores (C_T = 0.72, pitch = J\u00b7D), central hub vortex, swirling slipstream jet, and surface boil beneath Snell's window.",
+      "reproCommand": "lamx prop opt --preset vp1304 --diam 0.25 --blades 5 --rps 15 --j-adv 1.0 --kt-target 0.28 --vary-camber -o vp1304_opt.prop.json && lamx prop polar --spec vp1304_opt.prop.json",
+      "metrics": [
+        {
+          "label": "Propeller spec",
+          "value": "VP1304 5-blade \u00b7 D = 0.25 m \u00b7 Ae/A0 = 0.736"
+        },
+        {
+          "label": "@grad \u03b7_O gain (J=1.0)",
+          "value": "63.84% \u2192 67.71% (+3.86 pts)"
+        },
+        {
+          "label": "Peak open-water \u03b7_O",
+          "value": "71.46% at J = 1.2"
+        },
+        {
+          "label": "Design KT / 10KQ (J=1.0)",
+          "value": "KT = 0.2816 (target 0.28) \u00b7 10KQ = 0.6607"
+        },
+        {
+          "label": "Thrust / Torque (15 rps)",
+          "value": "T = 247.5 N \u00b7 Q = 14.52 N\u00b7m"
+        },
+        {
+          "label": "Opt + 10-pt polar time",
+          "value": "361 ms opt + 10 ms polar"
+        }
+      ],
+      "tableRow": {
+        "geometry": "VP1304 5-blade propeller (D = 0.25 m)",
+        "regime": "n = 15 rps, J = 0.4..1.3, @grad pitch+camber",
+        "keyResult": "\u03b7_O 63.8% \u2192 67.7% (peak 71.5%)",
+        "grid": "VLM + 1.8 mm SDF brick"
+      },
+      "propwash": {
+        "origin": [
+          0.012,
+          0.0,
+          -0.18
+        ],
+        "radius": 0.1245,
+        "pitch": 0.25,
+        "ct": 0.717,
+        "wakeLen": 1.05,
+        "blades": 5,
+        "tipPhaseRad": 1.76
       }
     },
     {
