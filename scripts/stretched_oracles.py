@@ -2150,7 +2150,7 @@ def _rkw_py(kv, kinf):
     return kv if (kv[0] > 0.0 and kv[1] > 0.0) else kinf
 
 
-def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv: bool):
+def oracle_if2_sdf_stretched_mom_sst_predict(sgrid, kw_in, dims, cfg, helpers):
     dt, _, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -2254,7 +2254,7 @@ def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv:
         w_quick = (1.0 / (1.0 + 4.0 * d_fs2 * grad_a_sq)) * clamp_py((0.65 - co3d) * 4.0, 0.0, 1.0)
         adv_tot, vd_tot, wf_tot, diag_diff = _if_sdf_stretched_mom_axes_py(
             sc, u_inf, scm1, scp1, scm2, scp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dt, w_quick, helpers,
-            zero_wall_slope=False, include_adv=include_adv,
+            zero_wall_slope=False,
         )
         denom_visc = 1.0 + max(0.0, (diag_diff * inv_rho_c) * dt - 0.5)
         denom_adv = 1.0 + max(0.0, co3d - 0.55)
@@ -2265,10 +2265,6 @@ def _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv:
         mid_buf.append((vel_half, base_acc, nu_new, w_quick))
         out_kw.append(kw_out)
     return _if2_sdf_stretched_rk2_finish_py(sgrid, mid_buf, dims, cfg, helpers), out_kw
-
-
-def oracle_if2_sdf_stretched_mom_sst_predict(sgrid, kw_in, dims, cfg, helpers):
-    return _if_sdf_stretched_sst_core_py(sgrid, kw_in, dims, cfg, helpers, include_adv=True)
 
 
 def _if_plic_apply_bc(sgrid, a_raw, v_raw=None, v_zm=None):

@@ -215,9 +215,9 @@ def tvdLwFace(qL, qR, dqPos, dqNeg, phi) = {
 
 // Free-surface-blended bounded 3rd-order QUICK/LUST + 2nd-order TVD-MC face reconstruction
 // (shared by `lam_interfoam` and `lam_seakeeping` cut-cell momentum predictors):
-//   - In single-phase water (`wQuick -> 1.0`), uses bounded QUICK/LUST (`0.375 * dDn + 0.125 * dUp`,
-//     clamped within `25%` of `|dq|` around `[min(qL, qR), max(qL, qR)]`) so smooth leading-edge
-//     velocity peaks are not clipped back to 1st-order upwind.
+//   - In single-phase water (`wQuick -> 1.0`), uses bounded QUICK (`0.375 * dDn + 0.125 * dUp`)
+//     clamped to exact Leonard (1991) CBC `[min(qL, qR), max(qL, qR)]`, preserving 3rd-order
+//     reconstruction across `-3 <= dUp/dDn <= 5` without overshooting at staircased cut-cell kinks.
 //   - Across sharp 833:1 air-water interfaces (`wQuick -> 0.0`), smoothly blends to monotone
 //     2nd-order Monotonized-Central (MC) TVD for bounded free-surface transport.
 def vofQuickCflWeight(coF) = {

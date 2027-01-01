@@ -164,17 +164,6 @@ def ifSdfSpaldingFromProbe(phiC, uRef, hasNb, nHat, dArea, dx, nuMol) = {
   }
 }
 
-// Momentum-consistent explicit Spalding wall-shear sink on active fluid cells (`phi > 0`)
-// (exact Newton's 3rd law counterpart to `if6Sdf*`: `F_craft_shear = +rho * uTau^2 * dArea * tHat`).
-def ifSdfApplyWallAndBc(velPred, bc, uTau, dArea, tHat, uInf, dt, dv) = {
-  val velDamped = if (dArea > 0.0) {
-    velPred + tHat * (-uTau.sq * dArea * dt / dv.max(1.0e-18))
-  } else {
-    velPred
-  }
-  if (bc > 0.0) velDamped.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else velDamped
-}
-
 // Free-surface-blended bounded 3rd-order spatial QUICK + 2nd-order TVD-MC face reconstruction
 // (delegated to `stdlib.vof.vofQuickTvdFaceVec3` + `vofQuickCflWeight` / `vofQuickSpatialCflWeight`).
 def ifSdfAdvFace(qL, qR, dq, dupPos, dupNeg, uFn, dtOverDx, wQuick) = {
@@ -387,7 +376,7 @@ def if2SdfMomLesStage1Core(
 }
 
 // Stage-2 midpoint RK2 advection axis operator on `velHalf` (shared by stretched LES & SST,
-// preserving exact Stage-1 Spalding-slip GCIBM cut-face ghost velocities `uMEff, uPEff`).
+// using Spalding-slip GCIBM cut-face ghost velocities `uMEff, uPEff` recomputed on `velHalf`).
 def ifSdfRk2AdvAxis(
   velH, rhoC, cm1, cp1, vm2, uMEff, uPEff, vp2,
   opM1, opP1, cutM1, cutP1, opM2, opP2, ax, dM, dC, dP, dt, wQuick,
