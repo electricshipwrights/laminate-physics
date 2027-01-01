@@ -3065,6 +3065,9 @@ pub fn run_workflow(
                     max_morph_m: *max_morph_m,
                     reg_weight: *reg_weight,
                     check_fd: *check_fd,
+                    bulb: false,
+                    transom_cfg: None,
+                    visc_cfg: None,
                     lbfgs: LbfgsConfig {
                         max_iters: *max_iters,
                         ..LbfgsConfig::default()

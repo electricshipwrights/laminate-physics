@@ -689,6 +689,15 @@ enum HullwaveCmd {
         max_iters: usize,
         #[arg(long)]
         check_fd: bool,
+        /// Rotate canonical `-x`-forward brick 180 deg so bow advances along HullWave `+x`.
+        #[arg(long)]
+        yaw180: bool,
+        /// Enable 3 differentiable Kracht bulbous-bow SDF parameters (`r_bulb`, `x_protrude`, `z_bulb`).
+        #[arg(long)]
+        bulb: bool,
+        /// Optional stern transom ventilation x-threshold [m] in `+x`-forward brick coordinates (`transom_cfg = [x_tr, 0.35, 0.12]`, activates dry-transom + live ITTC-78 viscous `@grad` kernel).
+        #[arg(long, allow_hyphen_values = true)]
+        transom_x: Option<f64>,
         /// Optional base path to write the optimized format-v2 `SDFBrick`.
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -3880,11 +3889,16 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             reg_weight,
             max_iters,
             check_fd,
+            yaw180,
+            bulb,
+            transom_x,
             out,
             live_serve,
         } => {
             let art = SdfBrickArtifact::read_laminate(&brick)?;
             let tank = TankGridSpec::auto_for_brick(&art, cells_per_len, nz, depth);
+            let mut pose = HullPoseSpec::default();
+            pose.yaw180 = yaw180;
             let opt_cfg = HullWaveOptConfig {
                 steady: SteadyWaveConfig {
                     speed,
@@ -3892,11 +3906,15 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     mass_kg: mass,
                     wetted_area_m2: wetted_area,
                     waterline_length_m: length,
+                    pose,
                     ..SteadyWaveConfig::default()
                 },
                 max_morph_m: max_morph,
                 reg_weight,
                 check_fd,
+                bulb,
+                transom_cfg: transom_x.map(|xt| [xt, 0.35, 0.12]),
+                visc_cfg: None,
                 lbfgs: LbfgsConfig {
                     max_iters,
                     ..LbfgsConfig::default()

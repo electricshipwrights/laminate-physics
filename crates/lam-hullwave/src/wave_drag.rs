@@ -920,6 +920,7 @@ impl HullwaveGradSolver {
             cfg,
             None,
             None,
+            None,
         )
     }
 
@@ -1036,6 +1037,7 @@ impl HullwaveGradSolver {
         cfg: &SteadyWaveConfig,
         mass_opt: Option<f64>,
         hydro_dims: Option<(f64, f64, f64)>,
+        transom_visc: Option<([f64; 3], [f64; 3])>,
     ) -> Result<f64, String> {
         let (k0, k2) = self.ad_kernels();
         let rt = k0.runtime();
@@ -1050,7 +1052,15 @@ impl HullwaveGradSolver {
                 None => resolve_awp_il(brick, cfg),
             };
             let sb = SteadyBufs2::upload(rt, tank, kelvin)?;
-            call_steady_grad_2dof!(k2, hw_grad_steady_2dof_wave_drag_f64, sb, tank, cfg, mass, a_wp, i_l, bb)
+            if let Some((tr_cfg, vs_cfg)) = transom_visc {
+                let tr = g2::Vec3_F64 { x: tr_cfg[0], y: tr_cfg[1], z: tr_cfg[2] };
+                let vs = g2::Vec3_F64 { x: vs_cfg[0], y: vs_cfg[1], z: vs_cfg[2] };
+                call_steady_grad_2dof_transom!(
+                    k2, hw_grad_steady_2dof_transom_drag_f64, sb, tank, cfg, mass, a_wp, i_l, tr, vs, bb
+                )
+            } else {
+                call_steady_grad_2dof!(k2, hw_grad_steady_2dof_wave_drag_f64, sb, tank, cfg, mass, a_wp, i_l, bb)
+            }
         } else {
             let sb = SteadyBufs0::upload(rt, tank, kelvin)?;
             call_steady_grad_0dof!(k0, hw_grad_steady_wave_drag_f64, sb, tank, cfg, bb)
@@ -1070,6 +1080,7 @@ impl HullwaveGradSolver {
         cfg: &SteadyWaveConfig,
         mass_opt: Option<f64>,
         hydro_dims: Option<(f64, f64, f64)>,
+        transom_visc: Option<([f64; 3], [f64; 3])>,
     ) -> Result<SteadyWaveGradResult, String> {
         let (k0, k2) = self.ad_kernels();
         let rt = k0.runtime();
@@ -1096,6 +1107,24 @@ impl HullwaveGradSolver {
                 None => self.resolve_2dof_mass(tank, brick, cfg)?,
             };
             let sb = SteadyBufs2::upload(rt, tank, kelvin)?;
+            if let Some((tr_cfg, vs_cfg)) = transom_visc {
+                let tr = g2::Vec3_F64 { x: tr_cfg[0], y: tr_cfg[1], z: tr_cfg[2] };
+                let vs = g2::Vec3_F64 { x: vs_cfg[0], y: vs_cfg[1], z: vs_cfg[2] };
+                let (rtot, grad) = call_steady_grad_2dof_transom!(
+                    k2, hw_grad_steady_2dof_transom_drag_f64_vjp, sb, tank, cfg, mass, a_wp_pre, i_l_pre, tr, vs, bb, 1.0
+                )?;
+                let (sinkage, trim_rad) = (grad.d_pcg_max_it, grad.d_conv_tol);
+                // rtot already includes live ITTC-78 viscous friction; report r_fric = 0 in build_steady_result so total_drag_n == rtot
+                return Ok(SteadyWaveGradResult {
+                    primal: build_steady_result(
+                        rt, cfg, fn_num, 0.0, rtot, mass * cfg.grav, 0.0, sinkage, trim_rad, mass,
+                    ),
+                    d_cg: [grad.d_pool.cg.x, grad.d_pool.cg.y, grad.d_pool.cg.z],
+                    d_mass: Some(grad.d_mass),
+                    d_pool: grad.d_w_th.to_vec(),
+                    d_coarse: grad.d_transom_cfg.to_vec(),
+                });
+            }
             let (rx, grad) = call_steady_grad_2dof!(
                 k2, hw_grad_steady_2dof_wave_drag_f64_vjp, sb, tank, cfg, mass, a_wp_pre, i_l_pre, bb, 1.0
             )?;
@@ -1206,7 +1235,17 @@ impl HullwaveGradSolver {
         let base_coarse: Vec<f64> = brick.coarse.iter().map(|&v| v as f64).collect();
         let (pool_basis, coarse_basis) = build_sdf_morph_basis(brick, base_pool.len());
 
-        let build_morphed = |c: &[f64]| -> (Vec<f64>, Vec<f64>) {
+        // Optional differentiable bulbous-bow parameterization (`--bulb`):
+        // Adds 3 Kracht-style ellipsoidal bow-bulb parameters `(r_bulb, x_protrude, z_bulb)`
+        // fused via exact C1 polynomial smooth-minimum into the baseline hull SDF.
+        let bulb_ctx = if opt_cfg.bulb {
+            Some(BulbMorphContext::from_brick(brick, opt_cfg.steady.pose.yaw180, base_pool.len()))
+        } else {
+            None
+        };
+        let n_vars = if bulb_ctx.is_some() { 6 } else { 3 };
+
+        let build_morphed_with_derivs = |c: &[f64]| -> (Vec<f64>, Vec<f64>, Option<BulbFieldDerivs>) {
             let mut p = base_pool.clone();
             for (dst, b) in p.iter_mut().zip(pool_basis.iter()) {
                 *dst += c[0] * b[0] + c[1] * b[1] + c[2] * b[2];
@@ -1215,11 +1254,37 @@ impl HullwaveGradSolver {
             for (dst, b) in cr.iter_mut().zip(coarse_basis.iter()) {
                 *dst += c[0] * b[0] + c[1] * b[1] + c[2] * b[2];
             }
-            (p, cr)
+            if let Some(ref bctx) = bulb_ctx {
+                let derivs = bctx.apply_smin_bulb(&mut p, &mut cr, c[3], c[4], c[5]);
+                (p, cr, Some(derivs))
+            } else {
+                (p, cr, None)
+            }
         };
 
+        let eval_reg = |c: &[f64]| -> f64 {
+            let mut pen = 0.5 * opt_cfg.reg_weight * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+            if let Some(ref bctx) = bulb_ctx {
+                // Gentle bulb regularization around seed so bulb grows only when it cuts wave drag
+                let br = 0.25 * opt_cfg.reg_weight;
+                let dr = c[3] - bctx.r0;
+                let dx = c[4] - bctx.x_protrude0;
+                let dz = c[5] - bctx.z0;
+                pen += 0.5 * br * (dr * dr + 0.35 * dx * dx + 0.5 * dz * dz);
+            }
+            pen
+        };
+
+        let transom_visc = opt_cfg.transom_cfg.map(|tr| {
+            let l_wl = opt_cfg.steady.waterline_length_m.unwrap_or(hm.length);
+            let vs = opt_cfg
+                .visc_cfg
+                .unwrap_or([1.10, l_wl, opt_cfg.steady.nu_m2_s * 1.0e6]);
+            (tr, vs)
+        });
+
         let eval_primal_obj = |c: &[f64]| -> Result<f64, String> {
-            let (p_buf, c_buf) = build_morphed(c);
+            let (p_buf, c_buf, _) = build_morphed_with_derivs(c);
             let rw = self.eval_steady_primal_f64_buffers(
                 tank,
                 &kelvin,
@@ -1229,13 +1294,13 @@ impl HullwaveGradSolver {
                 &opt_cfg.steady,
                 mass_opt,
                 hydro_dims,
+                transom_visc,
             )?;
-            let pen = 0.5 * opt_cfg.reg_weight * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
-            Ok(rw + pen)
+            Ok(rw + eval_reg(c))
         };
 
         let eval_obj_grad = |c: &[f64]| -> Result<(f64, Vec<f64>, SteadyWaveResult, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>), String> {
-            let (p_buf, c_buf) = build_morphed(c);
+            let (p_buf, c_buf, bulb_derivs) = build_morphed_with_derivs(c);
             let g = self.eval_steady_vjp_f64_buffers(
                 tank,
                 &kelvin,
@@ -1245,25 +1310,52 @@ impl HullwaveGradSolver {
                 &opt_cfg.steady,
                 mass_opt,
                 hydro_dims,
+                transom_visc,
             )?;
-            let mut grad_c = vec![0.0f64; 3];
-            for (dp, b) in g.d_pool.iter().zip(pool_basis.iter()) {
-                grad_c[0] += dp * b[0];
-                grad_c[1] += dp * b[1];
-                grad_c[2] += dp * b[2];
-            }
-            for (dc, b) in g.d_coarse.iter().zip(coarse_basis.iter()) {
-                grad_c[0] += dc * b[0];
-                grad_c[1] += dc * b[1];
-                grad_c[2] += dc * b[2];
+            let mut grad_c = vec![0.0f64; n_vars];
+            if let Some(ref bd) = bulb_derivs {
+                for (i, (&dp, b)) in g.d_pool.iter().zip(pool_basis.iter()).enumerate() {
+                    let da = dp * bd.pool_da[i];
+                    grad_c[0] += da * b[0];
+                    grad_c[1] += da * b[1];
+                    grad_c[2] += da * b[2];
+                    grad_c[3] += dp * bd.pool_dr[i];
+                    grad_c[4] += dp * bd.pool_dx[i];
+                    grad_c[5] += dp * bd.pool_dz[i];
+                }
+                for (i, (&dc, b)) in g.d_coarse.iter().zip(coarse_basis.iter()).enumerate() {
+                    let da = dc * bd.coarse_da[i];
+                    grad_c[0] += da * b[0];
+                    grad_c[1] += da * b[1];
+                    grad_c[2] += da * b[2];
+                    grad_c[3] += dc * bd.coarse_dr[i];
+                    grad_c[4] += dc * bd.coarse_dx[i];
+                    grad_c[5] += dc * bd.coarse_dz[i];
+                }
+            } else {
+                for (dp, b) in g.d_pool.iter().zip(pool_basis.iter()) {
+                    grad_c[0] += dp * b[0];
+                    grad_c[1] += dp * b[1];
+                    grad_c[2] += dp * b[2];
+                }
+                for (dc, b) in g.d_coarse.iter().zip(coarse_basis.iter()) {
+                    grad_c[0] += dc * b[0];
+                    grad_c[1] += dc * b[1];
+                    grad_c[2] += dc * b[2];
+                }
             }
             let reg = opt_cfg.reg_weight;
-            let pen = 0.5 * reg * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
             for m in 0..3 {
                 grad_c[m] += reg * c[m];
             }
+            if let Some(ref bctx) = bulb_ctx {
+                let br = 0.25 * reg;
+                grad_c[3] += br * (c[3] - bctx.r0);
+                grad_c[4] += br * 0.35 * (c[4] - bctx.x_protrude0);
+                grad_c[5] += br * 0.5 * (c[5] - bctx.z0);
+            }
             Ok((
-                g.primal.wave_drag_n + pen,
+                g.primal.wave_drag_n + eval_reg(c),
                 grad_c,
                 g.primal,
                 p_buf,
@@ -1282,8 +1374,33 @@ impl HullwaveGradSolver {
             b
         };
 
-        let x0 = vec![0.0, 0.0, 0.0];
-        let (f0, g0_vec, init_res, p0, c0, dp0, dc0) = eval_obj_grad(&x0)?;
+        // Evaluate true unmorphed baseline drag for honest reduction reporting
+        let baseline_res = if bulb_ctx.is_some() {
+            Some(
+                self.eval_steady_vjp_f64_buffers(
+                    tank,
+                    &kelvin,
+                    brick,
+                    &base_pool,
+                    &base_coarse,
+                    &opt_cfg.steady,
+                    mass_opt,
+                    hydro_dims,
+                    transom_visc,
+                )?
+                .primal,
+            )
+        } else {
+            None
+        };
+
+        let x0 = if let Some(ref bctx) = bulb_ctx {
+            vec![0.0, 0.0, 0.0, bctx.r0, bctx.x_protrude0, bctx.z0]
+        } else {
+            vec![0.0, 0.0, 0.0]
+        };
+        let (f0, g0_vec, seed_res, p0, c0, dp0, dc0) = eval_obj_grad(&x0)?;
+        let init_res = baseline_res.unwrap_or(seed_res);
         if let Some(cb) = on_progress.as_deref_mut() {
             cb(HullWaveOptProgress {
                 eval_idx: 0,
@@ -1307,7 +1424,12 @@ impl HullwaveGradSolver {
         };
 
         let mut eval_counter = 0usize;
-        let bounds = vec![(-opt_cfg.max_morph_m, opt_cfg.max_morph_m); 3];
+        let mut bounds = vec![(-opt_cfg.max_morph_m, opt_cfg.max_morph_m); 3];
+        if let Some(ref bctx) = bulb_ctx {
+            bounds.push(bctx.r_bounds);
+            bounds.push(bctx.x_bounds);
+            bounds.push(bctx.z_bounds);
+        }
         let lbfgs_res = lbfgs_b_minimize(&x0, &bounds, &opt_cfg.lbfgs, |x| {
             match eval_obj_grad(x) {
                 Ok((f, g, res, pb, cb, dp, dc)) if f.is_finite() && g.iter().all(|v| v.is_finite()) => {
@@ -1328,8 +1450,8 @@ impl HullwaveGradSolver {
                     }
                     Ok((f, g))
                 }
-                Ok(_) => Ok((f64::INFINITY, vec![0.0; 3])),
-                Err(msg) if msg.contains("NOCONVERGE") => Ok((f64::INFINITY, vec![0.0; 3])),
+                Ok(_) => Ok((f64::INFINITY, vec![0.0; n_vars])),
+                Err(msg) if msg.contains("NOCONVERGE") => Ok((f64::INFINITY, vec![0.0; n_vars])),
                 Err(e) => Err(e),
             }
         })?;
@@ -1340,10 +1462,7 @@ impl HullwaveGradSolver {
         if let Some(cb) = on_progress.as_deref_mut() {
             cb(HullWaveOptProgress {
                 eval_idx: eval_counter + 1,
-                objective: opt_res.wave_drag_n
-                    + 0.5
-                        * opt_cfg.reg_weight
-                        * (lbfgs_res.x[0].powi(2) + lbfgs_res.x[1].powi(2) + lbfgs_res.x[2].powi(2)),
+                objective: opt_res.wave_drag_n + eval_reg(&lbfgs_res.x),
                 wave_drag_n: opt_res.wave_drag_n,
                 total_drag_n: opt_res.total_drag_n,
                 sinkage_m: opt_res.sinkage_m,
@@ -1361,6 +1480,20 @@ impl HullwaveGradSolver {
             0.0
         };
         let mode_coeffs = [lbfgs_res.x[0], lbfgs_res.x[1], lbfgs_res.x[2]];
+        let bulb_params = bulb_ctx.as_ref().map(|bctx| BulbOptParams {
+            x_stem_wl_m: bctx.x_stem_wl,
+            bow_dir: bctx.bow_dir,
+            x_center_m: bctx.x_stem_wl + bctx.bow_dir * lbfgs_res.x[4],
+            z_center_m: lbfgs_res.x[5],
+            r_bulb_m: lbfgs_res.x[3],
+            x_protrude_m: lbfgs_res.x[4],
+            k_blend_m: bctx.k_blend,
+            semi_axes_m: [
+                1.90 * lbfgs_res.x[3],
+                0.85 * lbfgs_res.x[3],
+                0.95 * lbfgs_res.x[3],
+            ],
+        });
         let report = HullWaveOptReport {
             backend: opt_res.backend.clone(),
             speed_mps: opt_res.speed_mps,
@@ -1375,6 +1508,7 @@ impl HullwaveGradSolver {
             initial_trim_deg: init_res.trim_deg,
             optimized_trim_deg: opt_res.trim_deg,
             mode_coeffs_m: mode_coeffs,
+            bulb_params,
             lbfgs: lbfgs_res,
             fd_check,
         };
@@ -1411,6 +1545,17 @@ pub struct HullWaveOptConfig {
     /// Verify `@grad` mode derivatives against central finite differences at iteration 0.
     #[serde(default)]
     pub check_fd: bool,
+    /// Enable 3 additional differentiable Kracht bulbous-bow SDF parameters (`r_bulb`, `x_protrude`, `z_bulb`)
+    /// fused via exact C1 polynomial smooth-minimum into the submerged forefoot.
+    #[serde(default)]
+    pub bulb: bool,
+    /// Optional wet-to-dry stern transom ventilation `[x_tr, eps_x, c_base]` for `free_2dof`
+    /// (`hw_grad_steady_2dof_transom_drag_f64`, requires `+x`-forward brick so transom faces `-x`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transom_cfg: Option<[f64; 3]>,
+    /// Optional ITTC-78 viscous friction config `[1+k, l_wl, nu_1e6]` paired with `transom_cfg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visc_cfg: Option<[f64; 3]>,
     #[serde(default = "default_hw_lbfgs")]
     pub lbfgs: LbfgsConfig,
 }
@@ -1435,9 +1580,25 @@ impl Default for HullWaveOptConfig {
             max_morph_m: default_max_morph(),
             reg_weight: default_reg_weight(),
             check_fd: false,
+            bulb: false,
+            transom_cfg: None,
+            visc_cfg: None,
             lbfgs: default_hw_lbfgs(),
         }
     }
+}
+
+/// Optimized Kracht-style ellipsoidal bulbous-bow SDF parameters (`--bulb`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct BulbOptParams {
+    pub x_stem_wl_m: f64,
+    pub bow_dir: f64,
+    pub x_center_m: f64,
+    pub z_center_m: f64,
+    pub r_bulb_m: f64,
+    pub x_protrude_m: f64,
+    pub k_blend_m: f64,
+    pub semi_axes_m: [f64; 3],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -1455,6 +1616,8 @@ pub struct HullWaveOptReport {
     pub initial_trim_deg: f64,
     pub optimized_trim_deg: f64,
     pub mode_coeffs_m: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulb_params: Option<BulbOptParams>,
     pub lbfgs: LbfgsResult,
     pub fd_check: Option<FdCheckReport>,
 }
@@ -1535,6 +1698,223 @@ fn build_sdf_morph_basis(
         }
     }
     (pool_basis, coarse_basis)
+}
+
+struct BulbFieldDerivs {
+    pool_da: Vec<f64>,
+    pool_dr: Vec<f64>,
+    pool_dx: Vec<f64>,
+    pool_dz: Vec<f64>,
+    coarse_da: Vec<f64>,
+    coarse_dr: Vec<f64>,
+    coarse_dx: Vec<f64>,
+    coarse_dz: Vec<f64>,
+}
+
+struct BulbMorphContext {
+    x_stem_wl: f64,
+    bow_dir: f64,
+    k_blend: f64,
+    r0: f64,
+    x_protrude0: f64,
+    z0: f64,
+    r_bounds: (f64, f64),
+    x_bounds: (f64, f64),
+    z_bounds: (f64, f64),
+    pool_pts: Vec<[f64; 3]>,
+    coarse_pts: Vec<[f64; 3]>,
+}
+
+impl BulbMorphContext {
+    fn from_brick(brick: &SdfBrickArtifact, yaw180: bool, pool_len: usize) -> Self {
+        let hm = HullBrickMetrics::from_brick(brick);
+        let bow_dir = if yaw180 { -1.0 } else { 1.0 };
+        let m = &brick.meta;
+        let [cnx, cny, cnz] = m.coarse.dims;
+        let (px, py, pz) = (cnx + 2, cny + 2, cnz + 2);
+
+        // Scan submerged coarse nodes to locate the true keel depth and submerged waterline stem
+        let mut z_keel = f64::INFINITY;
+        let mut coarse_pts = vec![[0.0; 3]; brick.coarse.len()];
+        for ix in 0..px {
+            let x = m.coarse.origin[0] + (ix as f64 - 1.0) * m.coarse.spacing[0];
+            for iy in 0..py {
+                let y = m.coarse.origin[1] + (iy as f64 - 1.0) * m.coarse.spacing[1];
+                for iz in 0..pz {
+                    let z = m.coarse.origin[2] + (iz as f64 - 1.0) * m.coarse.spacing[2];
+                    let off = (ix * py + iy) * pz + iz;
+                    if off < coarse_pts.len() {
+                        coarse_pts[off] = [x, y, z];
+                        if brick.coarse[off] <= 0.0 && z < z_keel {
+                            z_keel = z;
+                        }
+                    }
+                }
+            }
+        }
+        let draft = if z_keel.is_finite() && z_keel < -0.05 {
+            -z_keel
+        } else {
+            (0.08 * hm.length).max(0.2)
+        };
+        let mut x_stem_wl = if yaw180 { f64::INFINITY } else { f64::NEG_INFINITY };
+        for (off, &[x, _, z]) in coarse_pts.iter().enumerate() {
+            if brick.coarse[off] <= 0.0 && z >= -0.88 * draft && z <= -0.04 * draft {
+                if yaw180 {
+                    if x < x_stem_wl { x_stem_wl = x; }
+                } else if x > x_stem_wl {
+                    x_stem_wl = x;
+                }
+            }
+        }
+        if !x_stem_wl.is_finite() {
+            x_stem_wl = if yaw180 { hm.x_min } else { hm.x_max };
+        }
+
+        let mut pool_pts = vec![[0.0; 3]; pool_len];
+        if m.block_size > 0 && !brick.pool.is_empty() {
+            let bs = m.block_size;
+            let eb = bs + 2;
+            let blk_len = eb * eb * eb;
+            let [nbx, nby, nbz] = m.block_dims;
+            for bx in 0..nbx {
+                for by in 0..nby {
+                    for bz in 0..nbz {
+                        let s_idx = (bx * nby + by) * nbz + bz;
+                        let slot = brick.slots.get(s_idx).copied().unwrap_or(-1);
+                        if slot < 0 { continue; }
+                        let base = (slot as usize) * blk_len;
+                        for lx in 0..eb {
+                            let x = m.origin[0] + ((bx * bs + lx) as f64 - 1.0) * m.spacing[0];
+                            for ly in 0..eb {
+                                let y = m.origin[1] + ((by * bs + ly) as f64 - 1.0) * m.spacing[1];
+                                for lz in 0..eb {
+                                    let z = m.origin[2] + ((bz * bs + lz) as f64 - 1.0) * m.spacing[2];
+                                    let off = base + (lx * eb + ly) * eb + lz;
+                                    if off < pool_len {
+                                        pool_pts[off] = [x, y, z];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Self {
+            x_stem_wl,
+            bow_dir,
+            k_blend: 0.35 * draft,
+            r0: 0.30 * draft,
+            x_protrude0: 0.28 * draft,
+            z0: -0.58 * draft,
+            r_bounds: (0.14 * draft, 0.52 * draft),
+            x_bounds: (-0.15 * draft, 0.95 * draft),
+            z_bounds: (-0.78 * draft, -0.34 * draft),
+            pool_pts,
+            coarse_pts,
+        }
+    }
+
+    #[inline]
+    fn eval_ellipsoid_and_derivs(
+        &self,
+        p: [f64; 3],
+        r_bulb: f64,
+        x_protrude: f64,
+        z_bulb: f64,
+    ) -> (f64, f64, f64, f64) {
+        let r = r_bulb.max(1.0e-3);
+        let ax = 1.90 * r;
+        let ay = 0.85 * r;
+        let az = 0.95 * r;
+        let xc = self.x_stem_wl + self.bow_dir * x_protrude;
+        let dx = p[0] - xc;
+        let dy = p[1];
+        let dz = p[2] - z_bulb;
+
+        let qx = dx / ax;
+        let qy = dy / ay;
+        let qz = dz / az;
+        let eps2 = 1.0e-8;
+        let q2 = qx * qx + qy * qy + qz * qz;
+        let k0 = (q2 + eps2).sqrt();
+
+        let rx = qx / ax;
+        let ry = qy / ay;
+        let rz = qz / az;
+        let r2 = rx * rx + ry * ry + rz * rz;
+        let k1 = (r2 + eps2).sqrt();
+
+        let phi = k0 * (k0 - 1.0) / k1;
+        let dphi_dk0 = (2.0 * k0 - 1.0) / k1;
+        let dphi_dk1 = -phi / k1;
+
+        // Exact analytical derivatives wrt (r_bulb, x_protrude, z_bulb)
+        let dk0_dr = -q2 / (k0 * r);
+        let dk1_dr = -2.0 * r2 / (k1 * r);
+        let dphi_dr = dphi_dk0 * dk0_dr + dphi_dk1 * dk1_dr;
+
+        let dk0_dx = -self.bow_dir * rx / k0;
+        let dk1_dx = -self.bow_dir * (rx / (ax * ax)) / k1;
+        let dphi_dx = dphi_dk0 * dk0_dx + dphi_dk1 * dk1_dx;
+
+        let dk0_dz = -rz / k0;
+        let dk1_dz = -(rz / (az * az)) / k1;
+        let dphi_dz = dphi_dk0 * dk0_dz + dphi_dk1 * dk1_dz;
+
+        (phi, dphi_dr, dphi_dx, dphi_dz)
+    }
+
+    fn apply_smin_bulb(
+        &self,
+        pool: &mut [f64],
+        coarse: &mut [f64],
+        r_bulb: f64,
+        x_protrude: f64,
+        z_bulb: f64,
+    ) -> BulbFieldDerivs {
+        let k = self.k_blend.max(1.0e-4);
+        let mut pool_da = vec![1.0; pool.len()];
+        let mut pool_dr = vec![0.0; pool.len()];
+        let mut pool_dx = vec![0.0; pool.len()];
+        let mut pool_dz = vec![0.0; pool.len()];
+        for (i, dst) in pool.iter_mut().enumerate() {
+            let a = *dst;
+            let (b, br, bx, bz) = self.eval_ellipsoid_and_derivs(self.pool_pts[i], r_bulb, x_protrude, z_bulb);
+            let t = (0.5 + 0.5 * (a - b) / k).clamp(0.0, 1.0);
+            *dst = (1.0 - t) * a + t * b - k * t * (1.0 - t);
+            pool_da[i] = 1.0 - t;
+            pool_dr[i] = t * br;
+            pool_dx[i] = t * bx;
+            pool_dz[i] = t * bz;
+        }
+        let mut coarse_da = vec![1.0; coarse.len()];
+        let mut coarse_dr = vec![0.0; coarse.len()];
+        let mut coarse_dx = vec![0.0; coarse.len()];
+        let mut coarse_dz = vec![0.0; coarse.len()];
+        for (i, dst) in coarse.iter_mut().enumerate() {
+            let a = *dst;
+            let (b, br, bx, bz) = self.eval_ellipsoid_and_derivs(self.coarse_pts[i], r_bulb, x_protrude, z_bulb);
+            let t = (0.5 + 0.5 * (a - b) / k).clamp(0.0, 1.0);
+            *dst = (1.0 - t) * a + t * b - k * t * (1.0 - t);
+            coarse_da[i] = 1.0 - t;
+            coarse_dr[i] = t * br;
+            coarse_dx[i] = t * bx;
+            coarse_dz[i] = t * bz;
+        }
+        BulbFieldDerivs {
+            pool_da,
+            pool_dr,
+            pool_dx,
+            pool_dz,
+            coarse_da,
+            coarse_dr,
+            coarse_dx,
+            coarse_dz,
+        }
+    }
 }
 
 macro_rules! define_steady_bufs {

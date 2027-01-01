@@ -1,5 +1,5 @@
 {
-  "version": 14,
+  "version": 15,
   "generatedBy": "lamx",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
@@ -62,6 +62,18 @@
       ],
       "spacing_mm": 2.2,
       "active_blocks": 1267
+    },
+    "nootka_20t_bulb": {
+      "name": "nootka_20t_bulb",
+      "url": "results-data/bricks/nootka_20t_bulb.json",
+      "bytes_gz": 4539010,
+      "dims": [
+        352,
+        88,
+        144
+      ],
+      "spacing_mm": 50.0,
+      "active_blocks": 853
     }
   },
   "cases": [
@@ -204,6 +216,174 @@
             "dryPct": 100.0
           }
         ]
+      },
+      "compareWith": "nootka-hullwave-bulb",
+      "compareLabel": "Compare: @grad Bulbous Bow \u21c4",
+      "cameraAnchor": {
+        "center": [
+          -1.45,
+          0.0,
+          0.25
+        ],
+        "scale": 17.5
+      }
+    },
+    {
+      "id": "nootka-hullwave-bulb",
+      "title": "Nootka Princess @grad Bulbous Bow (20 t, -26% Drag, 3\u20138 m/s A/B)",
+      "shortTitle": "Nootka @grad Bulb",
+      "category": "hullwave",
+      "categoryLabel": "HullWave \u00b7 @grad A/B",
+      "solver": "lamx hullwave opt --bulb",
+      "kind": "steady",
+      "brickId": "nootka_20t_bulb",
+      "brickUrl": "results-data/bricks/nootka_20t_bulb.json",
+      "traceUrl": "results-data/traces/nootka_hullwave_bulb.6dof.json",
+      "bytesGz": 20761,
+      "optWallS": 28.64,
+      "optLabel": "@grad opt",
+      "simLabel": "M6 WLS verify",
+      "solveWallS": 17.27,
+      "simDurationS": 0.0,
+      "tankWidthM": 20.0,
+      "runtimeNote": "19 L-BFGS-B iters (FD err 7.8e-05) \u00b7 6-speed sweep 3..8 m/s",
+      "compareWith": "nootka-hullwave",
+      "compareLabel": "Compare: Baseline Nootka \u21c4",
+      "cameraAnchor": {
+        "center": [
+          -1.45,
+          0.0,
+          0.25
+        ],
+        "scale": 17.5
+      },
+      "defaultCamera": {
+        "azimuthDeg": -130,
+        "elevationDeg": 20,
+        "distanceScale": 1.45,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "forces",
+      "summary": "Reverse-mode @grad L-BFGS-B hull + Kracht bulbous-bow SDF optimization on the 13.1 m Nootka Princess at 20.0 t displacement and U = 7.0 m/s (dry-transom + live ITTC-78 wetted-area friction adjoint, 19 iterations in 28.6 s, central-FD max rel err 7.8e-5 across all 6 shape & bulb parameters). The optimizer sculpts a streamlined submerged bow bulb (r = 0.39 m, protruding 0.60 m ahead of the waterline stem at z = -0.37 m) and refines forebody shoulders; verified independently in the high-res M6 WLS steady solver at exact 20.00 t displacement, it slashes wave drag by 31.1% and total drag by 26.1% at 7 m/s (115.6 \u2192 85.5 kW, saving 30.1 kW) and beats the baseline at every speed from 3 to 8 m/s. Open Side-by-side and orbit Under Keel to compare the sculpted bulbous bow against baseline Nootka.",
+      "reproCommand": "lamx hullwave opt nootka_20t_fwdx.json --speed 7.0 --free-2dof --mass 20000 --length 11.73 --depth 25.0 --cells-per-len 12 --nz 6 --bulb --transom-x -4.2 --max-morph 0.18 --reg-weight 40 --max-iters 18 --check-fd -o nootka_20t_bulb",
+      "metrics": [
+        {
+          "label": "@grad bulb opt (7 m/s)",
+          "value": "28.6 s (19 L-BFGS-B iters \u00b7 FD rel err 7.8e-05)"
+        },
+        {
+          "label": "Sculpted Kracht bulb",
+          "value": "r = 0.39 m \u00b7 +0.60 m protrude \u00b7 z = -0.37 m"
+        },
+        {
+          "label": "Verified 20 t hydrostatics",
+          "value": "20.005 t disp (+0.02%) \u00b7 S_wet 50.25 m\u00b2 (+1.5%)"
+        },
+        {
+          "label": "Drag at 7 m/s (vs base)",
+          "value": "Rw 9.59 kN (-31.1%) \u00b7 RT 12.21 kN (-26.1% \u00b7 -30.1 kW)"
+        },
+        {
+          "label": "All-speed gain (3..8 m/s)",
+          "value": "-32.8% (3) \u00b7 -13.5% (4) \u00b7 -2.9% (5) \u00b7 -18.5% (6) \u00b7 -26.1% (7) \u00b7 -9.8% (8)"
+        },
+        {
+          "label": "2-DOF squat / trim (7 m/s)",
+          "value": "-20.2 mm squat \u00b7 +1.33\u00b0 trim (hump squat -133 \u2192 -1.5 mm)"
+        }
+      ],
+      "tableRow": {
+        "geometry": "Nootka Princess 13.1 m + @grad bulb (20 t)",
+        "regime": "U = 3\u20138 m/s (opt at 7.0 m/s), 2-DOF",
+        "keyResult": "Rw -31.1%, RT -26.1% (85.5 vs 115.6 kW)",
+        "grid": "43\u00d722\u00d78 \u03c3-grid (6 speeds)"
+      },
+      "speedSweep": {
+        "defaultSpeedMps": 7.0,
+        "points": [
+          {
+            "speedMps": 3.0,
+            "fn": 0.272,
+            "rwN": 1100.7,
+            "rfN": 546.9,
+            "rtN": 1647.6,
+            "peKw": 4.94,
+            "sinkMm": -19.6,
+            "trimDeg": 0.08,
+            "dryPct": 0.0
+          },
+          {
+            "speedMps": 4.0,
+            "fn": 0.363,
+            "rwN": 2977.4,
+            "rfN": 930.0,
+            "rtN": 3907.4,
+            "peKw": 15.63,
+            "sinkMm": -33.3,
+            "trimDeg": 0.3,
+            "dryPct": 0.0
+          },
+          {
+            "speedMps": 5.0,
+            "fn": 0.453,
+            "rwN": 5916.8,
+            "rfN": 1404.9,
+            "rtN": 7321.7,
+            "peKw": 36.61,
+            "sinkMm": -46.7,
+            "trimDeg": 0.53,
+            "dryPct": 26.0
+          },
+          {
+            "speedMps": 6.0,
+            "fn": 0.544,
+            "rwN": 8015.9,
+            "rfN": 1968.9,
+            "rtN": 9984.8,
+            "peKw": 59.91,
+            "sinkMm": -1.5,
+            "trimDeg": 0.99,
+            "dryPct": 80.0
+          },
+          {
+            "speedMps": 7.0,
+            "fn": 0.635,
+            "rwN": 9592.0,
+            "rfN": 2619.8,
+            "rtN": 12211.8,
+            "peKw": 85.48,
+            "sinkMm": -20.2,
+            "trimDeg": 1.33,
+            "dryPct": 100.0
+          },
+          {
+            "speedMps": 8.0,
+            "fn": 0.725,
+            "rwN": 7125.2,
+            "rfN": 3355.8,
+            "rtN": 10481.1,
+            "peKw": 83.85,
+            "sinkMm": -27.5,
+            "trimDeg": 0.76,
+            "dryPct": 100.0
+          }
+        ]
+      },
+      "wakeFx": {
+        "speedMps": 7.0,
+        "foamStrength": 0.82,
+        "hullHalfLen": 6.75,
+        "sternX": 5.18,
+        "wakeHalfWidth": 1.9,
+        "plumeDepth": 0.65
+      },
+      "envMotion": {
+        "buoyLaneY": 13.5,
+        "buoySpacing": 24.0,
+        "buoyRadius": 0.42,
+        "shoreDist": 240.0,
+        "shoreHeight": 28.0
       }
     },
     {

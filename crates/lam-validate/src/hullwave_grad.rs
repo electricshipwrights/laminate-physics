@@ -187,6 +187,9 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         max_morph_m: 0.008,
         reg_weight: 100.0,
         check_fd: true,
+        bulb: false,
+        transom_cfg: None,
+        visc_cfg: None,
         lbfgs: LbfgsConfig {
             max_iters: 6,
             ..LbfgsConfig::default()

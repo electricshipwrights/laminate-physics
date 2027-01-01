@@ -5,14 +5,14 @@
 import {
   computeLocalBrickBounds,
   loadBrickFromUrl,
-} from './sdf_brick.js?v=16';
-import { WebGLSdfRaymarcher } from './raymarch_gl.js?v=16';
+} from './sdf_brick.js?v=17';
+import { WebGLSdfRaymarcher } from './raymarch_gl.js?v=17';
 import {
   buildFoilRibbonTexData,
   loadTraceFromUrl,
   sampleTraceAtTime,
   traceDuration,
-} from './trace_6dof.js?v=16';
+} from './trace_6dof.js?v=17';
 
 const $ = (id) => document.getElementById(id);
 
@@ -412,6 +412,12 @@ function renderPane(rm, c, trace, paneEl, simT, override = {}) {
 
 function formatShortDofHud(c, sample) {
   if (!sample) return '—';
+  if (isSpeedSweepCase(c)) {
+    const pt = evalSpeedSweep(c.speedSweep, state.wakeSpeedMps);
+    if (pt) {
+      return `RT ${(pt.rtN / 1000).toFixed(2)} kN (${pt.peKw.toFixed(1)} kW) · Squat ${pt.sinkMm >= 0 ? '+' : ''}${pt.sinkMm.toFixed(0)} mm · Trim ${pt.trimDeg >= 0 ? '+' : ''}${pt.trimDeg.toFixed(1)}°`;
+    }
+  }
   if (c?.readoutKind === 'prop') {
     return `T ${(sample.fx_n ?? 0).toFixed(0)} N · Helm ${state.helmDeg > 0 ? '+' : ''}${state.helmDeg.toFixed(0)}°`;
   }
@@ -1453,7 +1459,7 @@ async function init() {
   requestAnimationFrame(tick);
 
   try {
-    const res = await fetch('results-data/manifest.json?v=16', { cache: 'no-cache' });
+    const res = await fetch('results-data/manifest.json?v=17', { cache: 'no-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     state.manifest = await res.json();
     buildCasePickerAndTable(state.manifest);

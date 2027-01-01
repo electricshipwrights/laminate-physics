@@ -1,0 +1,62 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    352,
+    88,
+    144
+  ],
+  "origin": [
+    -10.013526558876038,
+    0.0,
+    -3.131858229637146
+  ],
+  "spacing": [
+    0.05,
+    0.05,
+    0.05
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    44,
+    11,
+    18
+  ],
+  "activeBlocks": 853,
+  "symAxis": 1,
+  "symValue": 0.0,
+  "band": 0.17500000000000002,
+  "coarse": {
+    "dims": [
+      176,
+      44,
+      72
+    ],
+    "origin": [
+      -10.013526558876038,
+      0.0,
+      -3.131858229637146
+    ],
+    "spacing": [
+      0.10028571428571428,
+      0.10116279069767443,
+      0.10070422535211268
+    ]
+  },
+  "frame": {
+    "forward": "-x",
+    "starboard": "+y",
+    "up": "+z",
+    "units": "m"
+  },
+  "reference": {
+    "name": "nootka_20t_bulb",
+    "displacement_t": 20.005,
+    "note": "Nootka Princess 13.1 m (20 t) @grad Kracht bulbous-bow + longitudinal hull optimization"
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "nootka_20t_bulb.blocks.bin.gz",
+    "pool": "nootka_20t_bulb.pool.bin.gz",
+    "coarse": "nootka_20t_bulb.coarse.bin.gz"
+  }
+}
