@@ -78,7 +78,7 @@ export default defineConfig({
     assetsDir: "hydro-app-assets",
     rollupOptions: {
       input: {
-        results: path.resolve(import.meta.dirname, "results.html"),
+        studio: path.resolve(import.meta.dirname, "studio.html"),
       },
     },
   },

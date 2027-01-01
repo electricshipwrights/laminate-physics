@@ -12,6 +12,7 @@ import "./index.css";
 const sdfRaymarchExt = sdfRaymarchExtension();
 
 const DOC_LINKS: { id: string; title: string; href: string }[] = [
+  { id: "hydro.docs.results", title: "Results Gallery (results.html)", href: "results.html" },
   { id: "hydro.docs.overview", title: "Overview (index.html)", href: "index.html" },
   { id: "hydro.docs.solvers", title: "Capabilities (solvers.html)", href: "solvers.html" },
   { id: "hydro.docs.lamx", title: "CLI & Workflows (lamx.html)", href: "lamx.html" },

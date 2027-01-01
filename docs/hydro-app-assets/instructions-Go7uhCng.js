@@ -1,4 +1,4 @@
-import{t}from"./capture-IWcG1uoR.js";function e(e){let n=e.tools.map(t=>({name:t.name,description:`${t.description} Scope: ${t.scope} Effects: ${t.effects}`,parameters:t.parameters,result:t.resultDescription}));return`Connected to ${e.app}, an app built with Morphable and open in the user's browser.${e.description?` ${e.description}`:``}
+import{t}from"./capture-CEDVKdFZ.js";function e(e){let n=e.tools.map(t=>({name:t.name,description:`${t.description} Scope: ${t.scope} Effects: ${t.effects}`,parameters:t.parameters,result:t.resultDescription}));return`Connected to ${e.app}, an app built with Morphable and open in the user's browser.${e.description?` ${e.description}`:``}
 
 session: ${e.session}
 

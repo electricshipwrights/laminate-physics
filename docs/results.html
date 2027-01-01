@@ -1,22 +1,741 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Laminate Physics — Interactive Hydrodynamics Workspace</title>
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230284c7'/%3E%3Cpath d='M3 10.5c2-1.8 4-1.8 5 0s3 1.8 5 0M3 6.5c2-1.8 4-1.8 5 0s3 1.8 5 0' stroke='%23fff' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"
-    />
-    <meta
-      name="description"
-      content="Interactive Morphable WebGL2 workspace of Laminate Physics HullWave, hydrofoil, propeller, bulbous-bow optimization, and two-phase VOF CFD runs."
-    />
-    <script type="module" crossorigin src="./hydro-app-assets/results-FsudX-A1.js"></script>
-    <link rel="modulepreload" crossorigin href="./hydro-app-assets/rolldown-runtime-BLXQ4ufn.js">
-    <link rel="stylesheet" crossorigin href="./hydro-app-assets/results-B1dpO8gB.css">
-  </head>
-  <body>
-    <div id="root"></div>
-  </body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interactive HullWave, Hydrofoil &amp; CFD Results — Laminate Physics</title>
+<link rel="stylesheet" href="site.css">
+<style>
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+  .case-picker {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .case-pill {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    cursor: pointer;
+    text-align: left;
+    font-family: var(--sans);
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .case-pill:hover { border-color: var(--accent); }
+  .case-pill.is-active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .case-pill-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  .case-pill.is-active .case-pill-title { color: var(--accent-ink); }
+  .case-pill-meta {
+    font: 11.5px/1.3 var(--mono);
+    color: var(--mut);
+  }
+
+  .viewer-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 980px) {
+    .viewer-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  .stage-shell {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .runtime-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 11px 14px;
+    background: var(--pale);
+    border-bottom: 1px solid var(--line);
+  }
+  .runtime-primary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 12px;
+  }
+  .runtime-label {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--mut);
+  }
+  .runtime-value {
+    font: 700 18px/1.15 var(--mono);
+    color: var(--ink);
+  }
+  .runtime-group {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+  .runtime-group[hidden] { display: none; }
+  .runtime-sep {
+    color: var(--line-strong, var(--line));
+    font: 400 16px/1 var(--mono);
+  }
+  .runtime-sep[hidden] { display: none; }
+  .runtime-meta {
+    font: 12.5px/1.3 var(--mono);
+    color: var(--mut);
+  }
+  .compare-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .compare-btn {
+    font: 600 13px/1.2 var(--sans);
+    padding: 7px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .compare-btn:hover { filter: brightness(0.96); }
+  .compare-btn[hidden] { display: none; }
+  .split-btn {
+    font: 600 12.5px/1.2 var(--sans);
+    padding: 7px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .split-btn:hover { border-color: var(--accent); color: var(--accent-ink); }
+  .split-btn[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+  .split-btn[hidden] { display: none; }
+  .canvas-stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    min-height: 320px;
+    background: #0d1624;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .canvas-stage.split-mode {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+    background: var(--line);
+    aspect-ratio: 16 / 8.5;
+  }
+  @media (max-width: 720px) {
+    .canvas-stage.split-mode {
+      grid-template-columns: minmax(0, 1fr);
+      aspect-ratio: auto;
+    }
+    .canvas-stage.split-mode .stage-pane {
+      aspect-ratio: 16 / 10;
+    }
+  }
+  .canvas-stage:active { cursor: grabbing; }
+  .stage-pane {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 240px;
+    background: #0d1624;
+    overflow: hidden;
+  }
+  .stage-pane[hidden] { display: none; }
+  .stage-pane canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .pane-label {
+    position: absolute;
+    left: 10px;
+    top: 8px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(10, 15, 24, 0.78);
+    color: #f8fafc;
+    font: 600 11.5px/1.3 var(--sans);
+    pointer-events: none;
+  }
+  .pane-label[hidden] { display: none; }
+  .stage-hud {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(10, 15, 24, 0.72);
+    color: #e2e8f0;
+    font: 11.5px/1.3 var(--mono);
+    pointer-events: none;
+  }
+  .stage-badge-top {
+    position: absolute;
+    right: 10px;
+    top: 8px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(10, 15, 24, 0.72);
+    color: #cbd5e1;
+    font: 11.5px/1.3 var(--mono);
+    pointer-events: none;
+  }
+  .loading-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10, 15, 24, 0.72);
+    color: #f1f5f9;
+    font: 13.5px/1.4 var(--mono);
+    padding: 16px;
+    text-align: center;
+  }
+  .loading-overlay[hidden] { display: none; }
+  .error-banner {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    top: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--bad-bg);
+    color: var(--bad-fg);
+    border: 1px solid var(--bad-bd);
+    font-size: 13.5px;
+  }
+  .error-banner[hidden] { display: none; }
+
+  .timeline-panel {
+    padding: 10px 12px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .timeline-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .timeline-row[hidden] { display: none; }
+  .scrub {
+    flex: 1 1 160px;
+    accent-color: var(--accent);
+  }
+  .readout-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 14px;
+    font: 12.5px/1.35 var(--mono);
+    color: var(--mut);
+  }
+  .plot-wrap {
+    position: relative;
+    height: 76px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .plot-wrap[hidden] { display: none; }
+  .plot-wrap canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: ew-resize;
+  }
+  .plot-select {
+    position: absolute;
+    right: 6px;
+    top: 4px;
+    font: 11px/1.2 var(--sans);
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+  }
+
+  .ctrl-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .ctrl-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .ctrl-card h3 {
+    font-size: 12.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--mut);
+    margin: 0 0 10px;
+  }
+  .ctrl-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 13px;
+  }
+  .ctrl-row:last-child { margin-bottom: 0; }
+  .ctrl-row label { color: var(--mut); white-space: nowrap; }
+  .ctrl-row select {
+    flex: 1 1 auto;
+    min-width: 0;
+    font: 13px/1.2 var(--sans);
+    padding: 5px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--ink);
+  }
+  .ctrl-row input[type="range"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    accent-color: var(--accent);
+  }
+  .ctrl-val {
+    font: 12px/1 var(--mono);
+    color: var(--mut);
+    min-width: 48px;
+    text-align: right;
+  }
+  .chk-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    margin: 6px 0 10px;
+    font-size: 13px;
+  }
+  .chk-grid label, .chk-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    color: var(--ink);
+    font-size: 13px;
+  }
+  .preset-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .sm-btn {
+    font: 600 12px/1.2 var(--sans);
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .sm-btn:hover { border-color: var(--accent); color: var(--accent-ink); }
+  .sm-btn.primary {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+  }
+  .ctrl-note {
+    font-size: 12px;
+    color: var(--mut);
+    margin: 8px 0 0;
+    line-height: 1.45;
+  }
+
+  .case-detail-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    gap: 20px;
+    margin-top: 16px;
+    align-items: start;
+  }
+  @media (max-width: 860px) {
+    .case-detail-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  .kv-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+  .kv-table th, .kv-table td {
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--line);
+    background: none;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+  .kv-table th {
+    color: var(--mut);
+    font-weight: 600;
+    width: 42%;
+    font-size: 13px;
+  }
+  .kv-table td {
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 12.5px;
+  }
+  .repro-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 12px 0 6px;
+  }
+  .repro-bar span {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--mut);
+  }
+</style>
+</head>
+<body>
+
+<div class="site-bar">
+  <div class="site-bar-inner">
+    <a class="site-brand" href="index.html">Laminate Physics <span class="brand-pill">lamx</span></a>
+    <nav class="site-switch" aria-label="Site navigation">
+      <a href="index.html">Overview</a>
+      <a href="lamx.html">CLI &amp; Workflows</a>
+      <a href="solvers.html">Capabilities</a>
+      <a href="results.html" class="active" aria-current="page">Results</a>
+      <a href="scorecard.html">Scorecard</a>
+      <a href="validation.html">V&amp;V</a>
+      <a href="hydro-architecture.html">Architecture</a>
+      <a class="ext" href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+    </nav>
+  </div>
+</div>
+
+<header class="page-head">
+  <div class="wrap">
+    <h1>Interactive HullWave, hydrofoil, propeller &amp; CFD results</h1>
+    <p class="lead">Static solver outputs from <code>lamx</code> &mdash; full-scale 13.1 m <strong>Nootka Princess</strong> cruiser (20 t, 7 m/s) in steady, 17.6 s 6-DOF quartering storm broach, and matched HullWave vs. two-phase VOF CFD head-wave runs; 7.25 m <strong>Larry</strong> bridgedeck catamaran tunnel wake, <code>@grad</code> tandem T-foil coastal-chop A/B, and two-phase VOF storm-seas slamming; and <code>@grad</code> VP1304 propeller optimization paired with 3D viscous spade-rudder CFD &mdash; raymarched live in your browser from Format-v2 <a href="sdf-brick.html"><code>SDFBrick</code></a> files using the WebGL2 renderer.</p>
+    <nav class="toc-links" aria-label="Page sections">
+      <a href="#viewerSection">Interactive 3D viewer</a>
+      <a href="#cases">All precomputed runs</a>
+      <a href="#how-it-works">How this page works</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<section class="band compact" id="viewerSection">
+  <div class="wrap">
+    <div class="filter-bar" role="group" aria-label="Filter cases by solver group">
+      <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">All (11)</button>
+      <button type="button" class="filter-btn" data-filter="hullwave" aria-pressed="false">HullWave</button>
+      <button type="button" class="filter-btn" data-filter="foils" aria-pressed="false">Foils &amp; Props</button>
+      <button type="button" class="filter-btn" data-filter="cfd" aria-pressed="false">Two-Phase CFD</button>
+      <span id="gpuBadge" class="badge b-cpu" style="margin-left: auto;">WebGL2</span>
+    </div>
+
+    <div class="case-picker" id="casePicker" aria-label="Select a precomputed simulation"></div>
+
+    <div class="viewer-grid">
+      <div class="stage-shell">
+        <div class="runtime-bar" aria-live="polite">
+          <div class="runtime-primary">
+            <span class="runtime-group" id="runtimeOptGroup" hidden>
+              <span class="runtime-label" id="runtimeOptLabel">@grad opt</span>
+              <span class="runtime-value" id="runtimeOptValue">—</span>
+            </span>
+            <span class="runtime-sep" id="runtimeSep" hidden>&middot;</span>
+            <span class="runtime-group">
+              <span class="runtime-label" id="runtimeSimLabel">Simulation runtime</span>
+              <span class="runtime-value" id="runtimeValue">—</span>
+            </span>
+            <span class="runtime-meta" id="runtimeMeta"></span>
+          </div>
+          <div class="compare-actions">
+            <button id="splitBtn" class="split-btn" type="button" hidden aria-pressed="false">Side-by-side</button>
+            <button id="compareBtn" class="compare-btn" type="button" hidden></button>
+          </div>
+        </div>
+
+        <div class="canvas-stage" id="canvasStage">
+          <div class="stage-pane" id="stagePaneA">
+            <canvas id="glCanvas"></canvas>
+            <div class="pane-label" id="paneLabelA" hidden>—</div>
+            <div class="stage-badge-top" id="sceneTag">—</div>
+            <div class="stage-hud" id="hudText">Initializing WebGL2…</div>
+          </div>
+          <div class="stage-pane" id="stagePaneB" hidden>
+            <canvas id="glCanvasB"></canvas>
+            <div class="pane-label" id="paneLabelB">—</div>
+            <div class="stage-badge-top" id="sceneTagB">—</div>
+            <div class="stage-hud" id="hudTextB">—</div>
+          </div>
+          <div class="loading-overlay" id="loadingOverlay">
+            <span id="loadingLabel">Loading manifest…</span>
+          </div>
+          <div class="error-banner" id="errorBanner" hidden></div>
+        </div>
+
+        <div class="timeline-panel">
+          <div class="timeline-row" id="speedControls" hidden>
+            <button id="steadyMotionBtn" class="sm-btn primary" type="button" title="Pause or resume buoy/shoreline motion (Space)">Pause</button>
+            <strong style="font-size: 13px; white-space: nowrap;">Speed</strong>
+            <input id="wakeSpeedSlider" class="scrub" type="range" min="3.0" max="8.0" step="0.1" value="7.0" aria-label="Vessel speed (m/s)">
+            <span id="wakeSpeedVal" class="ctrl-val" style="min-width: 62px; font-weight: 700; color: var(--ink);">7.0 m/s</span>
+            <button type="button" class="sm-btn" data-wake-speed="3.0">3 m/s</button>
+            <button type="button" class="sm-btn" data-wake-speed="5.0">5 m/s</button>
+            <button type="button" class="sm-btn" data-wake-speed="7.0">7 m/s</button>
+          </div>
+
+          <div class="timeline-row" id="playbackControls" hidden>
+            <button id="playBtn" class="sm-btn primary" type="button">Pause</button>
+            <button id="stepBackBtn" class="sm-btn" type="button" title="Previous frame (Left Arrow)">Prev</button>
+            <button id="stepFwdBtn" class="sm-btn" type="button" title="Next frame (Right Arrow)">Next</button>
+            <select id="speedSelect" class="sm-btn" title="Playback speed">
+              <option value="0.25">0.25&times;</option>
+              <option value="0.5">0.5&times;</option>
+              <option value="1" selected>1.0&times;</option>
+              <option value="2">2.0&times;</option>
+            </select>
+            <label class="chk-inline"><input id="interpChk" type="checkbox" checked> Smooth 60fps</label>
+            <input id="timeSlider" class="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="Simulation time">
+          </div>
+
+          <div class="readout-row">
+            <span id="timeReadout">—</span>
+            <span id="dofReadout">—</span>
+          </div>
+
+          <div class="plot-wrap" id="plotWrap" hidden>
+            <canvas id="plotCanvas"></canvas>
+            <select id="plotSeriesSelect" class="plot-select" aria-label="Telemetry plot channel">
+              <option value="forces">Forces Fx / Fz (N)</option>
+              <option value="attitude">Roll / Pitch / Yaw (deg)</option>
+              <option value="translation">Surge / Sway / Heave (mm)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <aside class="ctrl-rail">
+        <div class="ctrl-card" id="rudderPanel" hidden>
+          <h3>Rudder helm (in propwash)</h3>
+          <div class="ctrl-row">
+            <label for="helmSlider">Helm angle</label>
+            <input id="helmSlider" type="range" min="-30" max="30" step="1" value="18">
+            <span id="helmVal" class="ctrl-val">+18&deg;</span>
+          </div>
+          <div class="preset-grid">
+            <button type="button" class="sm-btn" data-helm="-18">-18&deg; Port</button>
+            <button type="button" class="sm-btn" data-helm="0">0&deg; Mid</button>
+            <button type="button" class="sm-btn" data-helm="18">+18&deg; Stbd</button>
+          </div>
+          <p class="ctrl-note" id="rudderForceNote">3D viscous k-&omega; SST rudder forces update live with helm angle.</p>
+        </div>
+
+        <div class="ctrl-card">
+          <h3>Shader &amp; display</h3>
+          <div class="ctrl-row">
+            <label for="modeSelect">Mode</label>
+            <select id="modeSelect">
+              <option value="shaded" selected>Shaded (Hull + Ocean)</option>
+              <option value="cutaway">Cutaway SDF Contours</option>
+              <option value="cutcell">Cut-Cell 3D DDA Voxels</option>
+              <option value="zebra">Zebra Fairness</option>
+              <option value="diag">Two-Level Brick Diag</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <label for="resSelect">Quality</label>
+            <select id="resSelect">
+              <option value="auto" selected>Auto (2&times; SSAA paused)</option>
+              <option value="0.65">Fast (0.65&times;)</option>
+              <option value="1">Native (1&times;)</option>
+              <option value="2">2&times;2 SSAA</option>
+            </select>
+          </div>
+          <div class="chk-grid">
+            <label><input id="waterChk" type="checkbox" checked> Free Surface</label>
+            <label><input id="fxChk" type="checkbox" checked> Wake / Flow FX</label>
+            <label><input id="envChk" type="checkbox" checked> Shore &amp; Buoys</label>
+            <label><input id="linesChk" type="checkbox"> Hull Lines</label>
+            <label><input id="floorChk" type="checkbox"> Floor</label>
+          </div>
+          <div class="ctrl-row">
+            <label for="waveAmpSlider">Wave scale</label>
+            <input id="waveAmpSlider" type="range" min="0" max="3.5" step="0.05" value="1.0">
+            <span id="waveAmpVal" class="ctrl-val">1.00&times;</span>
+          </div>
+        </div>
+
+        <div class="ctrl-card" id="slicePanel" hidden>
+          <h3>Slice / voxel plane</h3>
+          <div class="ctrl-row">
+            <label for="sliceAxisSelect">Axis</label>
+            <select id="sliceAxisSelect">
+              <option value="y" selected>Y (Centerplane)</option>
+              <option value="x">X (Station)</option>
+              <option value="z">Z (Waterplane)</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <label for="sliceOffSlider">Offset</label>
+            <input id="sliceOffSlider" type="range" min="-1" max="1" step="0.01" value="0">
+            <span id="sliceOffVal" class="ctrl-val">0.00 m</span>
+          </div>
+          <div class="ctrl-row" id="dxRow" hidden>
+            <label for="dxSlider">Voxel dx</label>
+            <input id="dxSlider" type="range" min="0.01" max="0.12" step="0.002" value="0.04">
+            <span id="dxVal" class="ctrl-val">40 mm</span>
+          </div>
+        </div>
+
+        <div class="ctrl-card">
+          <h3>Camera</h3>
+          <div class="preset-grid">
+            <button class="sm-btn" data-cam="-132,24,1.65" type="button">3/4 Bow</button>
+            <button class="sm-btn" data-cam="-90,14,1.55" type="button">Beam</button>
+            <button class="sm-btn" data-cam="-46,20,1.65" type="button">3/4 Stern</button>
+            <button class="sm-btn" data-cam="-90,82,2.05" type="button">Top Plan</button>
+            <button class="sm-btn" data-cam="-126,-16,1.45" type="button">Under Keel</button>
+            <button class="sm-btn" data-cam="reset" type="button">Reset</button>
+          </div>
+          <p class="ctrl-note">Drag to orbit &middot; Scroll to zoom &middot; Shift+drag or right-drag to pan &middot; Double-click to reset &middot; Space to play/pause.</p>
+          <div style="margin-top: 10px;">
+            <button id="pngBtn" class="sm-btn" type="button" style="width: 100%;">Save 2&times; SSAA PNG</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="card case-detail-grid">
+      <div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px;">
+          <span id="caseBadge" class="badge b-gpu">—</span>
+          <code id="caseSolver">—</code>
+        </div>
+        <h2 id="caseTitle" style="font-size: 21px; margin-bottom: 8px;">Select a case</h2>
+        <p id="caseSummary" style="margin-bottom: 0;"></p>
+
+        <div class="repro-bar">
+          <span>Reproduce locally with <code>lamx</code></span>
+          <button id="copyCmdBtn" class="sm-btn" type="button">Copy</button>
+        </div>
+        <pre><code id="reproCmd"></code></pre>
+      </div>
+      <div>
+        <table class="kv-table">
+          <tbody id="caseMetrics"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="cases">
+  <div class="wrap">
+    <h2>All precomputed runs</h2>
+    <p>Every entry below was produced directly by <code>lamx</code> / Laminate Physics on Apple Metal &amp; CPU and packaged as gzipped Format-v2 <code>SDFBrick</code> + <code>laminate_6dof_trace_v1</code> files. Shared geometries (Nootka Princess and Larry) are downloaded once and cached in memory across cases.</p>
+
+    <div class="table-wrap" style="margin-top: 14px;">
+      <table class="stack">
+        <thead>
+          <tr>
+            <th>Case</th>
+            <th>Solver</th>
+            <th>Geometry</th>
+            <th>Regime</th>
+            <th>Key result</th>
+            <th>Grid / Tank</th>
+            <th class="num">Solve time</th>
+            <th class="num">Size (gz)</th>
+          </tr>
+        </thead>
+        <tbody id="casesTbody"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="how-it-works">
+  <div class="wrap two">
+    <div>
+      <h2>How this page works</h2>
+      <p>The viewport runs the same GLSL ES 3.00 two-level SDF + 6-DOF free-surface raymarcher used by <code>lamx serve</code> (source in <code>web/sdf-raymarch/src/</code>, copied into <code>docs/viewer/</code> for static GitHub Pages hosting). Sparse <code>8&sup3;</code> fine SDF blocks and coarse grids are unpacked directly into <code>R32F</code> / <code>R32I</code> WebGL2 textures and sphere-traced analytically on your GPU.</p>
+      <p>Time-stepped CFD runs are packed with <code>//crates/lam-devtools:pack_trace</code> into a single contiguous float32 wave buffer (<code>.waves.bin.gz</code>) and decompressed in the browser via <code>DecompressionStream('gzip')</code>. Between CFD snapshots, the viewer interpolates 6-DOF rigid-body poses with quaternion SLERP and blends consecutive free-surface heightfields at 60 fps.</p>
+    </div>
+    <div>
+      <h3>Regenerate this dataset</h3>
+      <pre><code># Build lamx and pack_trace from source
+bazel build -c opt //crates/lamx:lamx //crates/lam-devtools:pack_trace
+
+# Re-run any case using its native lamx reproCommand in docs/results-data/manifest.json
+# (hullwave steady/seakeeping, seakeeping tank, or prop opt/polar); pack VOF snapshots
+# with pack_trace and compress .waves.bin / brick .bin buffers with `gzip -9 -n`.
+# Sync viewer JS modules if updated:
+for f in shaders.js sdf_brick.js trace_6dof.js raymarch_gl.js; do
+  cp "web/sdf-raymarch/src/$f" "docs/viewer/$f"
+done
+
+# Preview locally with any static HTTP server (e.g. http://localhost:8787/results.html)
+python3 -m http.server 8787 --directory docs</code></pre>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <span>Laminate Physics &middot; Built on <a href="https://electricshipwrights.github.io/laminate/">Laminate</a> &amp; <a href="https://electricshipwrights.github.io/laminate/studio.html">Lam Studio</a></span>
+    <span><a href="index.html">Overview</a> &middot; <a href="lamx.html">CLI &amp; Workflows</a> &middot; <a href="solvers.html">Capabilities</a> &middot; <a href="results.html">Results</a> &middot; <a href="scorecard.html">Scorecard</a> &middot; <a href="validation.html">V&amp;V</a> &middot; <a href="hydro-architecture.html">Architecture</a> &middot; <a href="sdf-brick.html">SDF Bricks</a></span>
+  </div>
+</footer>
+
+<script type="module" src="viewer/results_app.js?v=17"></script>
+</body>
 </html>
