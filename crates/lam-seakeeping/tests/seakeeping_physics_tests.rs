@@ -2271,4 +2271,78 @@ fn test_fsi_6dof_gamma_damping_bias_clamps_and_roll_tare() {
     let (roll_pos, wx_pos) = eval_tare(12.5, 7.0, 12.5);
     let (roll_neg, wx_neg) = eval_tare(12.5, -7.0, 12.5);
     assert!((roll_pos + roll_neg).abs() < 1.0e-8 && (wx_pos + wx_neg).abs() < 1.0e-7);
+
+    // 5. Negative-side excursion clamps, mooring + Munk stiffness, 3D gyroscopic coupling & error guards
+    let mut st_neg = RigidState6Dof::default();
+    for _ in 0..80 {
+        advance_fsi_6dof(
+            &mut st_neg,
+            63,
+            0.005,
+            0.0,
+            10.0,
+            [2.0, 2.0, 2.0],
+            1.0,
+            [0.0, 0.0, -500.0],
+            [-200.0, 0.0, 0.0],
+            [0.0; 4],
+        )
+        .unwrap();
+    }
+    assert!(st_neg.clamp_hits[2] > 0 && (st_neg.pos[2] + POS_LIMITS_M[2]).abs() < 1.0e-6);
+    assert!(
+        st_neg.clamp_hits[3] > 0 && (quat_to_euler_zyx(st_neg.quat)[0] + ANG_LIMITS_RAD[0]).abs() < 1.0e-6
+    );
+
+    // Mooring + Munk yaw restoring torque drives yaw back toward 0
+    let mut st_moor = RigidState6Dof {
+        pos: [0.10, -0.05, 0.0],
+        quat: euler_zyx_to_quat(0.0, 0.0, 0.20),
+        k_munk_nm_per_rad: 50.0,
+        ..RigidState6Dof::default()
+    };
+    advance_fsi_6dof(
+        &mut st_moor,
+        63,
+        0.01,
+        1.15,
+        100.0,
+        [10.0, 40.0, 50.0],
+        1.0,
+        [0.0; 3],
+        [0.0; 3],
+        [0.0; 4],
+    )
+    .unwrap();
+    assert!(st_moor.vel[0] < 0.0 && st_moor.vel[1] > 0.0 && st_moor.omega[2] < 0.0);
+
+    // 3D Euler gyroscopic coupling (I_x != I_y != I_z) produces non-zero cross-axis acceleration
+    let mut st_gyro = RigidState6Dof {
+        omega: [0.5, 0.8, 0.4],
+        ..RigidState6Dof::default()
+    };
+    advance_fsi_6dof(
+        &mut st_gyro,
+        63,
+        0.005,
+        0.0,
+        10.0,
+        [2.0, 5.0, 9.0],
+        1.0,
+        [0.0; 3],
+        [0.0; 3],
+        [0.0; 4],
+    )
+    .unwrap();
+    assert!(st_gyro.alpha_b_eff[0].abs() > 1.0e-3 && st_gyro.alpha_b_eff[1].abs() > 1.0e-3);
+
+    // Error guards reject NaN/Inf/degenerate inputs without corrupting state
+    let mut st_bad = RigidState6Dof::default();
+    assert!(advance_fsi_6dof(&mut st_bad, 63, 0.005, 0.0, 10.0, [1.0; 3], 1.0, [f64::NAN, 0.0, 0.0], [0.0; 3], [0.0; 4]).is_err());
+    assert!(advance_fsi_6dof(&mut st_bad, 63, 0.005, -1.0, 10.0, [1.0; 3], 1.0, [0.0; 3], [0.0; 3], [0.0; 4]).is_err());
+    assert!(advance_fsi_6dof(&mut st_bad, 63, 0.005, f64::INFINITY, 10.0, [1.0; 3], 1.0, [0.0; 3], [0.0; 3], [0.0; 4]).is_err());
+    st_bad.quat = [0.0; 4];
+    assert!(advance_fsi_6dof(&mut st_bad, 63, 0.005, 0.0, 10.0, [1.0; 3], 1.0, [0.0; 3], [0.0; 3], [0.0; 4]).is_err());
+    assert!(acc_filter_damping_bias(-1.0, 0.005, 1.0).is_err());
+    assert!(acc_filter_damping_bias(3.0, 0.0, 1.0).is_err());
 }

@@ -887,7 +887,7 @@ fn resolve_sk_kernel_index(
 }
 
 /// Configuration for [`SkStretchedFsiRunner::run_implicit_fsi`], matching
-/// `scripts/seakeeping_helpers.py:make_implicit_fsi_metal_src`.
+/// Configuration for `SkStretchedFsiRunner::run_implicit_fsi` (native Rust implicit FSI solver).
 #[derive(Clone, Debug)]
 pub struct SkImplicitFsiConfig {
     pub steps: usize,
@@ -1260,7 +1260,7 @@ impl SkStretchedFsiRunner {
     }
 
     /// Runs the coupled stretched 3-DOF (heave / roll / pitch) implicit added-mass FSI time-stepping
-    /// loop matching `scripts/seakeeping_helpers.py:make_implicit_fsi_metal_src`.
+    /// Implicit added-mass fixed-point FSI loop (native Rust 2-DOF/3-DOF stretched-grid solver).
     pub fn run_implicit_fsi(
         &mut self,
         init_cells: &[SkSCell],
@@ -2097,7 +2097,7 @@ pub fn acc_filter_damping_bias(
 
 fn quat_normalize(q: &mut [f64; 4]) {
     let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n > 1.0e-15 {
+    if n.is_finite() && n > 1.0e-15 {
         let inv = 1.0 / n;
         for c in q.iter_mut() {
             *c *= inv;
@@ -2186,9 +2186,37 @@ pub fn advance_fsi_6dof(
     if !dt.is_finite() || dt <= 0.0 || !mass_kg.is_finite() || mass_kg <= 0.0 {
         return Err(format!("invalid dt={dt} or mass_kg={mass_kg}"));
     }
+    if !omega_moor.is_finite() || omega_moor < 0.0 {
+        return Err(format!("invalid omega_moor={omega_moor} (must be finite and >= 0)"));
+    }
     if !inertia_b.iter().all(|&v| v.is_finite() && v > 0.0) {
         return Err(format!("invalid inertia_b={inertia_b:?}"));
     }
+    if !force_world_n.iter().all(|v| v.is_finite())
+        || !moment_world_nm.iter().all(|v| v.is_finite())
+        || !tare_fx_fz_mx_my.iter().all(|v| v.is_finite())
+    {
+        return Err("non-finite force, moment, or tare input to advance_fsi_6dof".to_string());
+    }
+    if !st.pos.iter().all(|v| v.is_finite())
+        || !st.vel.iter().all(|v| v.is_finite())
+        || !st.omega.iter().all(|v| v.is_finite())
+        || !st.acc_eff.iter().all(|v| v.is_finite())
+        || !st.alpha_b_eff.iter().all(|v| v.is_finite())
+        || !st.k_munk_nm_per_rad.is_finite()
+        || st.k_munk_nm_per_rad < 0.0
+    {
+        return Err("invalid non-finite or negative state field in RigidState6Dof".to_string());
+    }
+    if !st.quat.iter().all(|v| v.is_finite()) {
+        return Err(format!("non-finite quaternion in RigidState6Dof: {:?}", st.quat));
+    }
+    let qn0 =
+        (st.quat[0].powi(2) + st.quat[1].powi(2) + st.quat[2].powi(2) + st.quat[3].powi(2)).sqrt();
+    if !qn0.is_finite() || qn0 <= 1.0e-15 {
+        return Err(format!("degenerate quaternion norm {qn0} in RigidState6Dof"));
+    }
+    quat_normalize(&mut st.quat);
 
     let [_, _, yaw_cur] = quat_to_euler_zyx(st.quat);
     let k_xy = if omega_moor > 0.0 {
@@ -2323,6 +2351,7 @@ pub fn advance_fsi_6dof(
     }
     if ang_clamped {
         st.quat = euler_zyx_to_quat(ang_new[0], ang_new[1], ang_new[2]);
+        quat_normalize(&mut st.quat);
     }
 
     let r_new = quat_to_rot_matrix(st.quat);

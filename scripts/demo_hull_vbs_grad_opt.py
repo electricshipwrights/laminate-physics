@@ -73,7 +73,6 @@ from gen_lam_hullwave_grad import (  # noqa: E402
     pack_hwg_fs_cells,
     pack_hwg_grid_cells,
 )
-from lam_cache import user_work_dir  # noqa: E402
 from lam_cli import find_lam_bin  # noqa: E402
 from lamp_runtime import LampPlugin, compile_lamp_bundle  # noqa: E402
 from sdf_brick_py import pad_3d_quadratic_linear  # noqa: E402

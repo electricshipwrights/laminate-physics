@@ -1222,12 +1222,10 @@ def main() -> None:
         print(f"Saved 3-hull variational B-spline CAD figure -> {comp_svg}")
 
         if not args.no_video and plugin.has_metal and warped_brick_base:
-            out_mp4 = os.path.join(ROOT, "docs", "video_hull_cad_vbs.mp4")
-            preview_png = os.path.join(ROOT, "docs", "hull_cad_vbs_preview.png")
-            render_hull_turntable_video(warped_brick_base, out_mp4, preview_png)
-            summary["turntable_video"] = os.path.relpath(out_mp4, ROOT)
-            summary["turntable_preview"] = os.path.relpath(preview_png, ROOT)
-            print(f"Rendered 4x SSAA Metal GPU turntable -> {out_mp4}")
+            print(
+                f"  [info] Legacy Python video renderer retired; render {warped_brick_base} with `lamx render`.",
+                flush=True,
+            )
 
         res_path = os.path.join(ROOT, "validation", "results", "hull_cad_step_and_lamp_bridge.json")
         with open(res_path, "w", encoding="utf-8") as f:

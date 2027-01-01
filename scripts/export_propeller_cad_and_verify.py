@@ -1248,15 +1248,14 @@ def main():
         summary["independent_m7_unsteady_vlm_crosscheck"] = m7_rows
 
     if not args.no_video:
-        print("\n=== Direct-Mesh Asymmetric SDFBrick Bake & Metal GPU Spinning Propeller Render ===")
+        print("\n=== Direct-Mesh Asymmetric SDFBrick Bake ===")
         brick_base = os.path.join(ROOT, "validation", "bricks", "prop_grad_opt_b")
         brick_info = bake_propeller_sdf_brick(stl_solids_b_m, brick_base, h_fine=0.0012, z_body_offset=0.20)
-        out_mp4 = os.path.join(ROOT, "docs", "video_propeller_grad_opt_b.mp4")
-        preview_png = os.path.join(ROOT, "docs", "propeller_grad_opt_b_cad.png")
-        render_spinning_propeller_video(brick_base, out_mp4, preview_png, z_body_offset=0.20)
         summary["sdf_brick"] = brick_info
-        summary["video_mp4_bytes"] = os.path.getsize(out_mp4)
-        print(f"  Rendered spinning propeller video -> {os.path.relpath(out_mp4, ROOT)} ({os.path.getsize(out_mp4)/1024:.1f} KB)")
+        print(
+            f"  [info] Legacy Python video renderer retired; render {brick_base} with `lamx render`.",
+            flush=True,
+        )
 
     out_json = os.path.join(ROOT, "validation", "results", "propeller_cad_export_and_verify.json")
     with open(out_json, "w", encoding="utf-8") as f:
