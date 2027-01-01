@@ -1,45 +1,45 @@
 {
   "formatVersion": 2,
   "dims": [
-    360,
-    72,
-    128
+    328,
+    64,
+    136
   ],
   "origin": [
     -1.95,
     0.0,
-    -0.6300000071525573
+    -0.7699999928474426
   ],
   "spacing": [
-    0.011,
-    0.011,
-    0.011
+    0.012,
+    0.012,
+    0.012
   ],
   "blockSize": 8,
   "blockDims": [
-    45,
-    9,
-    16
+    41,
+    8,
+    17
   ],
-  "activeBlocks": 553,
+  "activeBlocks": 641,
   "symAxis": 1,
   "symValue": 0.0,
-  "band": 0.0385,
+  "band": 0.042,
   "coarse": {
     "dims": [
-      180,
-      36,
-      64
+      164,
+      32,
+      68
     ],
     "origin": [
       -1.95,
       0.0,
-      -0.6300000071525573
+      -0.7699999928474426
     ],
     "spacing": [
-      0.02206145251396648,
-      0.022314285714285714,
-      0.022174603174603173
+      0.02407361963190184,
+      0.02438709677419355,
+      0.024179104477611943
     ]
   },
   "frame": {
@@ -51,10 +51,10 @@
   "reference": {
     "name": "wigley_3m",
     "L_m": 3.0,
-    "B_m": 0.5,
-    "T_m": 0.18,
-    "F_m": 0.25,
-    "note": "3.0 m bare Wigley monohull (hull-borne baseline & 6-DOF quartering JONSWAP hull)"
+    "B_m": 0.58,
+    "T_m": 0.32,
+    "F_m": 0.35,
+    "note": "3.0 m deep-draft offshore Wigley hull (247.5 kg, T/L = 0.107) for storm-seas A/B, 6-DOF quartering sea, and time-domain VOF vs HullWave A/B"
   },
   "compression": "gzip",
   "files": {

@@ -1,45 +1,45 @@
 {
   "formatVersion": 2,
   "dims": [
-    360,
-    104,
-    152
+    328,
+    112,
+    168
   ],
   "origin": [
     -1.95,
     0.0,
-    -0.906851303577423
+    -1.1112002849578857
   ],
   "spacing": [
-    0.011,
-    0.011,
-    0.011
+    0.012,
+    0.012,
+    0.012
   ],
   "blockSize": 8,
   "blockDims": [
-    45,
-    13,
-    19
+    41,
+    14,
+    21
   ],
-  "activeBlocks": 674,
+  "activeBlocks": 774,
   "symAxis": 1,
   "symValue": 0.0,
-  "band": 0.0385,
+  "band": 0.042,
   "coarse": {
     "dims": [
-      180,
-      52,
-      76
+      164,
+      56,
+      84
     ],
     "origin": [
       -1.95,
       0.0,
-      -0.906851303577423
+      -1.1112002849578857
     ],
     "spacing": [
-      0.02206145251396648,
-      0.022215686274509806,
-      0.022146666666666665
+      0.02407361963190184,
+      0.02421818181818182,
+      0.024144578313253014
     ]
   },
   "frame": {
@@ -51,9 +51,9 @@
   "reference": {
     "name": "wigley_tfoil_3m",
     "L_m": 3.0,
-    "B_m": 1.35,
-    "T_m": 0.46,
-    "note": "3.0 m Wigley hull fitted with twin struts + submerged 1.35 m main T-foil and 0.90 m aft stabilizer"
+    "B_m": 1.65,
+    "T_m": 0.66,
+    "note": "3.0 m deep-draft Wigley hull fitted with tall struts + submerged 1.65 m main T-foil and 1.05 m aft stabilizer at z = -0.64 m"
   },
   "compression": "gzip",
   "files": {
