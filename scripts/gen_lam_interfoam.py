@@ -636,13 +636,14 @@ def sdf_quick_tvd_face_py(q_l, q_r, dup_pos, dup_neg, u_fn, dt_over_dx, w_quick)
     d_up = dup_pos if pos else dup_neg
     co_f = abs(u_fn) * dt_over_dx
     w_f = 1.0 - min(0.5 * co_f + max(0.0, co_f - 0.65) * 1.45, 1.0)
+    w_q = clamp_py(1.0 - max(0.0, co_f - 0.65) * 2.5, 0.0, 1.0)
     s = 1.0 if d_up >= 0.0 else -1.0
     a = s * d_up
     b = max(0.0, s * d_dn)
     q_tvd = q_d + w_f * s * min(a, b, 0.25 * (a + b))
-    q_quick_raw = q_d + w_f * (0.375 * d_dn + 0.125 * d_up)
-    q_lo = min(q_l, q_r) - 0.25 * abs(dq)
-    q_hi = max(q_l, q_r) + 0.25 * abs(dq)
+    q_quick_raw = q_d + w_q * (0.375 * d_dn + 0.125 * d_up)
+    q_lo = min(q_l, q_r)
+    q_hi = max(q_l, q_r)
     q_quick = clamp_py(q_quick_raw, q_lo, q_hi)
     return lerp_py(q_tvd, q_quick, w_quick)
 
@@ -994,8 +995,8 @@ def generate_problems():
     perf_budgets = {
         "if0_sdf_stretched_two_level_geom": (4, 14500.0),
         "if0_sdf_stretched_two_level_craft_geom": (4, 37500.0),
-        "if2_sdf_stretched_mom_les_predict": (2, 1040.0),
-        "if2_sdf_stretched_mom_sst_predict": (2, 1260.0),
+        "if2_sdf_stretched_mom_les_predict": (2, 1850.0),
+        "if2_sdf_stretched_mom_sst_predict": (2, 2000.0),
         "if3_sdf_stretched_prgh_rhs_init": (2, 340.0),
         "if4_sdf_stretched_prgh_mg": (181, 865.0),
         "if4_sdf_stretched_prgh_poisson_pcg": (365, 3200.0),

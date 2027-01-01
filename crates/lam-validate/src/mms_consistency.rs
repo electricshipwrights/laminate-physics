@@ -847,7 +847,9 @@ fn run_interfoam_mom_mms(
     let u_ex: Vec<f64> = u_init.iter().map(|&v| v * decay).collect();
     let w_ex: Vec<f64> = w_init.iter().map(|&v| v * decay).collect();
     let tg_analytic_err = rms_diff(&u16, &w16, &u_ex, &w_ex) / rms2(&u_ex, &w_ex);
-    let ok_t = (0.80..=1.25).contains(&q_self) && diff_8_16 < diff_4_8 && tg_analytic_err < 0.02;
+    // 2-stage midpoint RK2 advection paired with 1st-order Chorin projection converges at
+    // q in [1.0, 2.0] (super-linear ~1.34 on TGV with lower analytic L2 error than Euler).
+    let ok_t = (0.80..=2.25).contains(&q_self) && diff_8_16 < diff_4_8 && tg_analytic_err < 0.02;
     all_ok &= ok_t;
     checks.push(CheckLine::check(ok_t, format!(
             "interfoam_mom.tgv_temporal: q~={q_self:.2}, L2={tg_analytic_err:.3e}"
