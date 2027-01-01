@@ -170,6 +170,7 @@ export class WebGLSdfRaymarcher {
       'uVolDims', 'uVolOrigin', 'uVolSpacing', 'uVolParams',
       'uRibbonTex', 'uRibbonParams', 'uRibbonBoxMin', 'uRibbonBoxMax',
       'uWakeParams', 'uWakeExtra', 'uStrutX',
+      'uEnvParams', 'uEnvStyle',
     ];
     this.u = {};
     for (const name of uniformNames) {
@@ -726,6 +727,20 @@ export class WebGLSdfRaymarcher {
       gl.uniform4f(u.uWakeParams, 0, 0, 1, 0);
       gl.uniform4f(u.uWakeExtra, 0, 1, 0.2, 0);
       gl.uniform2f(u.uStrutX, 0, 0);
+    }
+
+    const env = opts.envMotion;
+    if (env && env.enabled !== false && showWater) {
+      const buoyLaneY = env.buoyLaneY ?? Math.max(1.06 * hullScale, 2.3);
+      const buoySpacing = env.buoySpacing ?? Math.max(1.85 * hullScale, 4.5);
+      const buoyRadius = env.buoyRadius ?? Math.max(0.075, Math.min(0.135, 0.034 * hullScale));
+      const shoreDist = env.shoreDist ?? Math.max(21.5 * hullScale, 55.0);
+      const shoreHeight = env.shoreHeight ?? Math.max(1.85 * hullScale, 5.2);
+      gl.uniform4f(u.uEnvParams, 1.0, env.speedMps ?? 1.5, opts.simTime ?? 0.0, buoyLaneY);
+      gl.uniform4f(u.uEnvStyle, buoySpacing, buoyRadius, shoreDist, shoreHeight);
+    } else {
+      gl.uniform4f(u.uEnvParams, 0, 0, 0, 3.0);
+      gl.uniform4f(u.uEnvStyle, 6.0, 0.14, 60.0, 10.0);
     }
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);

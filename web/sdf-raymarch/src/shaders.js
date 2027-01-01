@@ -131,6 +131,10 @@ uniform vec4  uWakeParams;    // (speedMps, foamStrength, hullHalfLen, plumeDept
 uniform vec4  uWakeExtra;     // (simTime, sternX, wakeHalfWidth, strutCount)
 uniform vec2  uStrutX;        // body-frame x of up to 2 surface-piercing struts
 
+// --- Optional Distant Shoreline & Floating Channel Buoys (motion reference) ---
+uniform vec4  uEnvParams;     // (enabled, speedMps, simTime, buoyLaneY)
+uniform vec4  uEnvStyle;      // (buoySpacing, buoyRadius, shoreDist, shoreHeight)
+
 const float PI = 3.14159265358979323846;
 const float TWO_PI = 6.28318530717958647692;
 
@@ -1077,6 +1081,9 @@ vec3 shadeVoxelCubeV2(vec3 hitPt, vec3 cellOrigin, float dx, vec3 faceNormal, ve
   return mix(baseCol, vec3(0.06, 0.09, 0.13), edgeCov * 0.72);
 }
 
+bool evalDistantShoreline(vec3 ro, vec3 rd, float tLimit, vec3 lSun, float sceneScale, out vec3 outCol, out float outT);
+float evalBuoyWaterFoam(vec3 wp);
+
 vec3 shadeWaterSurface(
   vec3 col, vec3 ro, vec3 rd, vec3 wp, vec3 nWaveMacro, vec3 lSun, float tWater, float tObj, bool hasHit,
   float phiHullAtW, vec3 reflCol, bool hasRefl, float reflFade, float sceneScale, float pxWorld,
@@ -1117,6 +1124,11 @@ vec3 shadeWaterSurface(
 
   vec3 reflDir = v3Norm(rd - n * (2.0 * dot(rd, n)));
   vec3 skyRefl = oceanSkyColor(reflDir, lSun);
+  vec3 shoreReflCol;
+  float shoreReflT;
+  if (evalDistantShoreline(wp, reflDir, 1e9, lSun, sceneScale, shoreReflCol, shoreReflT)) {
+    skyRefl = mix(skyRefl, shoreReflCol, 0.68);
+  }
   vec3 envWithHull = hasRefl ? mix(skyRefl, reflCol, reflFade * 0.88) : skyRefl;
 
   vec3 waterBase = mix(refractedCol, envWithHull, fres);
@@ -1140,7 +1152,8 @@ vec3 shadeWaterSurface(
     crestFoam = smoothstep01((elevNorm - 0.34) / 0.42) * smoothstep01((macroSlope - 0.035) / 0.07) * fNoise * 0.55;
   }
   float wakeFoam = evalSurfaceWakeFoam(wp, phiHullAtW, elevNorm, sceneScale, pxWorld, hasWaves);
-  float foamAmt = clamp(max(max(wlFoam, crestFoam), wakeFoam), 0.0, 0.90);
+  float buoyFoam = evalBuoyWaterFoam(wp);
+  float foamAmt = clamp(max(max(wlFoam, crestFoam), max(wakeFoam, buoyFoam)), 0.0, 0.90);
   vec3 foamLit = vec3(0.88, 0.93, 0.96) * (0.45 + 0.65 * max(dot(n, lSun), 0.0));
   vec3 withFoam = mix(waterLit * contactAo, foamLit, foamAmt);
 
@@ -1824,6 +1837,344 @@ vec3 compositeSubsurfacePlume(
   return accum + trans * colIn;
 }
 
+// ============================================================================
+// Distant Coastal Shoreline (2-layer parallax hills + headland daymarks)
+// ============================================================================
+
+float coastalHeightNear(float xEarth, float hScale) {
+  float h1 = 0.50 + 0.50 * sin(xEarth * 0.055 + 0.4);
+  float h2 = 0.50 + 0.50 * sin(xEarth * 0.118 - 1.3);
+  float h3 = 0.50 + 0.50 * sin(xEarth * 0.275 + 2.1);
+  float treeBump = 0.50 + 0.50 * sin(xEarth * 1.45) * cos(xEarth * 0.88 + 0.7);
+  // Headlands & coves dipping gently near sea level
+  float profile = (0.14 + 0.58 * h1 * (0.45 + 0.55 * h2) + 0.20 * h3 + 0.055 * treeBump);
+  return max(0.25, profile * hScale);
+}
+
+float coastalHeightFar(float xEarth, float hScale) {
+  float h1 = 0.50 + 0.50 * sin(xEarth * 0.031 - 0.9);
+  float h2 = 0.50 + 0.50 * sin(xEarth * 0.074 + 1.8);
+  float h3 = 0.50 + 0.50 * sin(xEarth * 0.165 - 0.5);
+  return max(0.8, (0.35 + 0.95 * h1 + 0.52 * h2 + 0.18 * h3) * hScale);
+}
+
+// Evaluates distant coastal shoreline along both sides of the channel (+Y starboard, -Y port).
+// Returns true if the ray hits land before tLimit; outputs blended linear HDR color and distance.
+bool evalDistantShoreline(
+  vec3 ro,
+  vec3 rd,
+  float tLimit,
+  vec3 lSun,
+  float sceneScale,
+  out vec3 outCol,
+  out float outT
+) {
+  outCol = vec3(0.0);
+  outT = 1e9;
+  if (uEnvParams.x < 0.5 || uShowWater == 0 || uMode != 0) return false;
+  if (abs(rd.y) < 0.015) return false;
+
+  float speed = uEnvParams.y;
+  float tSim = uEnvParams.z;
+  float shoreDist = max(uEnvStyle.z, 25.0);
+  float shoreH = max(uEnvStyle.w, 4.0);
+  float side = (rd.y > 0.0) ? 1.0 : -1.0;
+  // Closer starboard coast (in default camera view), slightly more distant port shore across the bay
+  float yNear = side * ((side > 0.0) ? shoreDist : shoreDist * 1.45);
+  float yFar  = side * ((side > 0.0) ? shoreDist * 1.95 : shoreDist * 2.55);
+
+  vec3 horCol = oceanSkyColor(vec3(rd.x, rd.y, 0.004), lSun);
+  float fogScale = max(36.0 * sceneScale, 65.0);
+
+  // Layer 1: Near coastal bluffs + rocky shoreline + periodic white headland daymark tower
+  float t1 = (yNear - ro.y) / rd.y;
+  if (t1 > 2.0 && t1 < tLimit) {
+    float z1 = ro.z + rd.z * t1;
+    if (z1 >= -0.05) {
+      float xW = ro.x + rd.x * t1;
+      float xEarth = xW - speed * tSim + ((side < 0.0) ? 41.0 : 0.0);
+      float hNear = coastalHeightNear(xEarth, shoreH);
+      float hDx = (coastalHeightNear(xEarth + 0.8, shoreH) - coastalHeightNear(xEarth - 0.8, shoreH)) / 1.6;
+
+      // Occasional slender white coastal lighthouse / daymark tower every ~195 m along the coast
+      float lmPeriod = 195.0;
+      float lmPhase = mod(xEarth + 42.0, lmPeriod) - 0.5 * lmPeriod;
+      float lmBaseH = coastalHeightNear(xEarth - lmPhase, shoreH);
+      float towerH = 0.36 * shoreH;
+      float towerR = max(0.32, 0.052 * shoreH);
+      bool onTower = abs(lmPhase) < towerR * (1.0 - 0.30 * clamp((z1 - lmBaseH) / max(towerH, 1.0), 0.0, 1.0))
+        && z1 >= lmBaseH - 0.3 && z1 <= lmBaseH + towerH;
+
+      if (onTower) {
+        float uH = clamp((z1 - lmBaseH) / max(towerH, 1.0), 0.0, 1.0);
+        float uX = clamp(lmPhase / max(towerR, 0.1), -1.0, 1.0);
+        vec3 tNorm = v3Norm(vec3(uX * 0.7, -side * sqrt(max(1.0 - 0.49 * uX * uX, 0.05)), 0.12));
+        float ndl = max(dot(tNorm, lSun), 0.0);
+        bool redCap = uH > 0.76 || (uH > 0.36 && uH < 0.52);
+        vec3 alb = redCap ? vec3(0.74, 0.14, 0.10) : vec3(0.92, 0.93, 0.91);
+        vec3 lit = alb * (0.36 + 0.78 * ndl);
+        float haze = 1.0 - exp(-t1 / (fogScale * 1.45));
+        outCol = mix(lit, horCol, clamp(haze * 0.72, 0.0, 0.88));
+        outT = t1;
+        return true;
+      }
+
+      if (z1 <= hNear) {
+        // Approximate bluff surface normal from longitudinal slope & facing the channel
+        float nRidge = clamp(0.45 + 0.35 * sin(xEarth * 0.42 + z1 * 0.35), 0.15, 0.85);
+        vec3 nLand = v3Norm(vec3(-hDx * 0.65, -side * 0.72, 0.45 + 0.35 * nRidge));
+        float ndl = max(dot(nLand, lSun), 0.0);
+
+        float beachMask = 1.0 - smoothstep01((z1 - 0.12 * shoreH) / (0.14 * shoreH));
+        float rockBand = smoothstep01((abs(hDx) - 0.18) / 0.28) * (1.0 - beachMask);
+        float treeTex = 0.5 + 0.5 * sin(xEarth * 1.9 + z1 * 1.2) * cos(xEarth * 0.75 - z1 * 0.8);
+
+        vec3 sandCol = vec3(0.48, 0.45, 0.37);
+        vec3 rockCol = vec3(0.28, 0.30, 0.32);
+        vec3 pineCol = mix(vec3(0.11, 0.20, 0.14), vec3(0.19, 0.28, 0.18), treeTex);
+        vec3 alb = mix(mix(pineCol, rockCol, rockBand * 0.72), sandCol, beachMask * 0.85);
+        vec3 lit = alb * (0.34 * vec3(0.68, 0.78, 0.92) + vec3(1.05, 0.98, 0.86) * (0.72 * ndl));
+
+        // Soft shoreline foam kiss right at z = 0
+        float surfKiss = 1.0 - smoothstep01(z1 / (0.045 * shoreH));
+        lit = mix(lit, vec3(0.78, 0.85, 0.90), surfKiss * 0.45);
+
+        float haze = 1.0 - exp(-t1 / (fogScale * 1.45));
+        // Subtle vertical mist near water level
+        float lowMist = (1.0 - smoothstep01(z1 / (0.35 * shoreH))) * 0.16;
+        outCol = mix(lit, horCol, clamp(haze * 0.74 + lowMist, 0.0, 0.90));
+        outT = t1;
+        return true;
+      }
+    }
+  }
+
+  // Layer 2: Higher misty coastal hills behind the near bluffs for deep parallax
+  float t2 = (yFar - ro.y) / rd.y;
+  if (t2 > 2.0 && t2 < tLimit) {
+    float z2 = ro.z + rd.z * t2;
+    if (z2 >= -0.05) {
+      float xW2 = ro.x + rd.x * t2;
+      float xEarth2 = xW2 - speed * tSim + ((side < 0.0) ? -29.0 : 17.0);
+      float hFar = coastalHeightFar(xEarth2, shoreH);
+      if (z2 <= hFar) {
+        float hDx2 = (coastalHeightFar(xEarth2 + 1.5, shoreH) - coastalHeightFar(xEarth2 - 1.5, shoreH)) / 3.0;
+        vec3 nFar = v3Norm(vec3(-hDx2 * 0.6, -side * 0.75, 0.55));
+        float ndl2 = max(dot(nFar, lSun), 0.0);
+        vec3 hillCol = vec3(0.14, 0.22, 0.26) * (0.45 + 0.65 * ndl2);
+        float haze2 = 1.0 - exp(-t2 / (fogScale * 1.25));
+        outCol = mix(hillCol, horCol, clamp(0.42 + haze2 * 0.50, 0.42, 0.94));
+        outT = t2;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// ============================================================================
+// Floating Maritime Channel Buoys (analytic 3D SDF riding the live waves)
+// ============================================================================
+
+float sdCappedCylZ(vec3 p, float r, float halfH) {
+  vec2 d = abs(vec2(length(p.xy), p.z)) - vec2(r, halfH);
+  return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+}
+
+float sdTaperedCylZ(vec3 p, float rBot, float rTop, float z0, float z1) {
+  float h = max(z1 - z0, 1e-4);
+  float u = clamp((p.z - z0) / h, 0.0, 1.0);
+  float rAt = mix(rBot, rTop, u);
+  float dr = length(p.xy) - rAt;
+  float dz = max(z0 - p.z, p.z - z1);
+  vec2 w = vec2(dr, dz);
+  return min(max(w.x, w.y), 0.0) + length(max(w, 0.0));
+}
+
+float evalBuoySdf(vec3 q, float R, bool isStarboard, out int matId) {
+  // 1) Main cylindrical float body with beveled top/bottom shoulder (z in [-0.75R, +1.05R])
+  float dFloat = sdCappedCylZ(q - vec3(0.0, 0.0, 0.15 * R), R * 0.92, 0.82 * R) - 0.08 * R;
+  // 2) Tapered upper spar / daymark mast (z in [+0.90R, +3.05R])
+  float dMast = sdTaperedCylZ(q, 0.42 * R, 0.16 * R, 0.90 * R, 3.05 * R);
+  // 3) Topmark: port = red can cylinder, starboard = green conical nun/sphere beacon
+  float dTop = isStarboard
+    ? (length(q - vec3(0.0, 0.0, 3.22 * R)) - 0.30 * R)
+    : (sdCappedCylZ(q - vec3(0.0, 0.0, 3.25 * R), 0.28 * R, 0.26 * R) - 0.03 * R);
+  // 4) Submerged ballast skirt + slender mooring line
+  float dBallast = sdTaperedCylZ(q, 0.18 * R, 0.62 * R, -2.15 * R, -0.65 * R);
+  float dChain = sdCappedCylZ(q - vec3(0.0, 0.0, -3.10 * R), 0.075 * R, 1.05 * R);
+  float dSub = min(dBallast, dChain);
+
+  float dUpper = min(dFloat, dMast);
+  float d = min(min(dUpper, dTop), dSub);
+
+  if (d == dTop) {
+    matId = (q.z > 3.36 * R) ? 3 : 0;
+  } else if (d == dSub && q.z < -0.72 * R) {
+    matId = 2;
+  } else {
+    // Crisp white retroreflective bands on main float collar and upper spar
+    bool whiteBand = (q.z > 0.22 * R && q.z < 0.56 * R) || (q.z > 1.95 * R && q.z < 2.38 * R);
+    matId = whiteBand ? 1 : 0;
+  }
+  return d;
+}
+
+vec3 evalBuoyNormal(vec3 q, float R, bool isStarboard) {
+  float e = max(0.012 * R, 1e-4);
+  int mDummy;
+  vec2 k = vec2(1.0, -1.0);
+  return v3Norm(
+    k.xyy * evalBuoySdf(q + k.xyy * e, R, isStarboard, mDummy) +
+    k.yyx * evalBuoySdf(q + k.yyx * e, R, isStarboard, mDummy) +
+    k.yxy * evalBuoySdf(q + k.yxy * e, R, isStarboard, mDummy) +
+    k.xxx * evalBuoySdf(q + k.xxx * e, R, isStarboard, mDummy)
+  );
+}
+
+// Lightweight waterline contact foam collar around the nearest channel buoy
+float evalBuoyWaterFoam(vec3 wp) {
+  if (uEnvParams.x < 0.5 || uShowWater == 0) return 0.0;
+  float yLane = max(uEnvParams.w, 1.5);
+  float R = max(uEnvStyle.y, 0.07);
+  float dy = abs(abs(wp.y) - yLane);
+  if (dy > 1.85 * R) return 0.0;
+  float spacing = max(uEnvStyle.x, 2.0);
+  float speed = uEnvParams.y;
+  float tSim = uEnvParams.z;
+  float xOff = (wp.y >= 0.0) ? (0.5 * spacing) : 0.0;
+  float k = floor((wp.x - xOff - speed * tSim) / spacing + 0.5);
+  float bx = k * spacing + xOff + speed * tSim;
+  float r = length(vec2(wp.x - bx, dy));
+  float ring = 1.0 - smoothstep(0.95 * R, 1.65 * R, r);
+  float n = waterFoamNoise(wp * 2.4 + vec3(-speed * tSim * 0.6, 0.0, 0.0), max(uSceneScale * 0.5, 0.6));
+  return ring * (0.28 + 0.72 * n) * 0.52;
+}
+
+bool traceChannelBuoys(
+  vec3 ro,
+  vec3 rd,
+  float tLimit,
+  bool hasWaveField,
+  vec3 lKey,
+  vec3 lFill,
+  vec3 lRim,
+  out float outT,
+  out vec3 outCol
+) {
+  outT = tLimit;
+  outCol = vec3(0.0);
+  if (uEnvParams.x < 0.5 || uShowWater == 0 || uMode != 0) return false;
+
+  float speed = uEnvParams.y;
+  float tSim = uEnvParams.z;
+  float yLane = max(uEnvParams.w, 1.5);
+  float spacing = max(uEnvStyle.x, 2.0);
+  float R = max(uEnvStyle.y, 0.08);
+  float radBound = 4.35 * R;
+  float maxBuoyT = min(tLimit, max(90.0, 26.0 * yLane));
+
+  bool hitAny = false;
+
+  for (int lane = 0; lane < 2; lane++) {
+    bool isStbd = (lane == 1);
+    float by = isStbd ? yLane : -yLane;
+    float xOff = isStbd ? (0.5 * spacing) : 0.0;
+
+    float xCenter;
+    if (abs(rd.y) > 0.025) {
+      float tCross = (by - ro.y) / rd.y;
+      if (tCross < -radBound || tCross > maxBuoyT + radBound) continue;
+      xCenter = ro.x + rd.x * max(tCross, 0.0);
+    } else {
+      if (abs(ro.y - by) > radBound) continue;
+      xCenter = ro.x + rd.x * 8.0;
+    }
+
+    float k0 = floor((xCenter - xOff - speed * tSim) / spacing + 0.5);
+    for (int dk = -2; dk <= 2; dk++) {
+      float k = k0 + float(dk);
+      float bx = k * spacing + xOff + speed * tSim;
+      float etaB = hasWaveField ? sampleWaveEta(bx, by) : 0.0;
+      float bob = 0.07 * R * sin(2.4 * tSim + k * 2.13 + float(lane) * 1.7);
+      vec3 bOrg = vec3(bx, by, etaB + bob);
+      vec3 bSphereCtr = bOrg + vec3(0.0, 0.0, 0.10 * R);
+
+      vec3 oc = ro - bSphereCtr;
+      float bDot = dot(oc, rd);
+      float cDot = dot(oc, oc) - radBound * radBound;
+      float disc = bDot * bDot - cDot;
+      if (disc < 0.0) continue;
+
+      float sq = sqrt(disc);
+      float t0 = max(-bDot - sq, 0.002);
+      float t1 = min(-bDot + sq, outT);
+      if (t1 <= t0) continue;
+
+      // Tilt buoy gently with local wave normal (damped for realistic metacentric righting)
+      vec3 nW = hasWaveField ? sampleWaveNormalC1(bx, by) : vec3(0.0, 0.0, 1.0);
+      vec3 upB = v3Norm(mix(vec3(0.0, 0.0, 1.0), nW, 0.55));
+      vec3 rightB = v3Norm(cross(vec3(1.0, 0.0, 0.0), upB));
+      vec3 fwdB = cross(upB, rightB);
+
+      float tb = t0;
+      int matHit = 0;
+      bool bHit = false;
+      for (int st = 0; st < 28; st++) {
+        if (tb > t1) break;
+        vec3 pw = ro + rd * tb;
+        vec3 dW = pw - bOrg;
+        vec3 q = vec3(dot(dW, fwdB), dot(dW, rightB), dot(dW, upB));
+        float d = evalBuoySdf(q, R, isStbd, matHit);
+        if (d < 0.004 * R) {
+          bHit = true;
+          break;
+        }
+        tb += d * 0.90;
+      }
+
+      if (bHit && tb < outT) {
+        vec3 pw = ro + rd * tb;
+        vec3 dW = pw - bOrg;
+        vec3 q = vec3(dot(dW, fwdB), dot(dW, rightB), dot(dW, upB));
+        vec3 nLoc = evalBuoyNormal(q, R, isStbd);
+        vec3 nWorld = v3Norm(fwdB * nLoc.x + rightB * nLoc.y + upB * nLoc.z);
+
+        vec3 alb;
+        if (matHit == 1) {
+          alb = vec3(0.92, 0.94, 0.95);
+        } else if (matHit == 2) {
+          alb = vec3(0.11, 0.16, 0.20);
+        } else if (matHit == 3) {
+          alb = vec3(0.98, 0.88, 0.45);
+        } else {
+          // IALA maritime channel colors: crisp red (port) and emerald green (starboard)
+          alb = isStbd ? vec3(0.06, 0.54, 0.25) : vec3(0.80, 0.13, 0.09);
+        }
+
+        float ndlKey = max(dot(nWorld, lKey), 0.0);
+        float ndlFill = max(dot(nWorld, lFill), 0.0);
+        float ndlRim = max(dot(nWorld, lRim), 0.0);
+        vec3 hVec = v3Norm(lKey - rd);
+        float sp = pow(max(dot(nWorld, hVec), 0.0), 32.0);
+        vec3 skyAmb = vec3(0.42, 0.54, 0.68) * (0.5 + 0.5 * nWorld.z)
+          + vec3(0.12, 0.26, 0.34) * (0.5 - 0.5 * nWorld.z);
+        vec3 lit = alb * (0.34 * skyAmb + vec3(0.82 * ndlKey + 0.22 * ndlFill))
+          + vec3(1.0, 0.97, 0.92) * (0.28 * sp + 0.12 * ndlRim);
+        if (matHit == 3) lit += vec3(0.35, 0.28, 0.10);
+
+        // Distance aerial perspective matching ocean horizon fog
+        float fog = 1.0 - exp(-tb / max(36.0 * uSceneScale, 65.0));
+        vec3 horCol = oceanSkyColor(vec3(rd.x, rd.y, 0.004), lKey);
+        outCol = mix(lit, horCol, fog * 0.78);
+        outT = tb;
+        hitAny = true;
+      }
+    }
+  }
+  return hitAny;
+}
+
 vec3 compositeVolumetrics(
   vec3 colIn,
   vec3 ro,
@@ -2119,6 +2470,15 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
     }
   }
 
+  // Intersect floating maritime channel buoys (port red / starboard green) bobbing on live waves
+  float tBuoy;
+  vec3 buoyCol;
+  if (traceChannelBuoys(ro, rd, hasOb ? tVis : 1e9, hasWaveField, lKey, lFill, lRim, tBuoy, buoyCol)) {
+    baseCol = buoyCol;
+    tVis = tBuoy;
+    hasOb = true;
+  }
+
   // Above water (or water hidden): composite volumetric wake/flow FX into baseCol BEFORE Stage 4
   // so shadeWaterSurface naturally Fresnel-blends sky reflection over submerged volumetrics.
   // Underwater: composite AFTER Stage 4 so volumetrics render in front of the water underside / TIR horizon.
@@ -2273,6 +2633,16 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
     vec3 tr = exp(vec3(-0.42, -0.15, -0.09) * uwDist);
     vec3 uwCol = underwaterBgColor(rd, lSun);
     finalLin = uwCol + (baseCol - uwCol) * tr;
+  }
+
+  // Distant coastal shoreline sitting geometrically at z = 0 (occluded by hull, buoys, and foreground waves)
+  if (!camUnderwater && uShowWater != 0 && uMode == 0) {
+    float tShoreLim = min(tObj, hasSurf ? tSurf : 1e9);
+    vec3 shoreCol;
+    float shoreT;
+    if (evalDistantShoreline(ro, rd, tShoreLim, lSun, sceneScale, shoreCol, shoreT)) {
+      finalLin = shoreCol;
+    }
   }
 
   if (camUnderwater) {

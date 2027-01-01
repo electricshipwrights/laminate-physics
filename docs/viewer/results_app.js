@@ -42,6 +42,7 @@ const state = {
   quality: 'auto',
   showWater: true,
   showFlowFx: true,
+  showEnv: true,
   showLines: false,
   showFloor: false,
   waveAmpScale: 1.0,
@@ -202,6 +203,13 @@ function currentRenderOptions(override = {}) {
       ssaa,
       propwash: state.showFlowFx ? (state.activeCase?.propwash ?? null) : null,
       wakeFx: state.showFlowFx ? (state.activeCase?.wakeFx ?? null) : null,
+      envMotion: (state.showEnv && state.activeCase?.wakeFx)
+        ? {
+            enabled: true,
+            speedMps: state.activeCase.wakeFx.speedMps ?? 1.5,
+            ...(state.activeCase.envMotion ?? {}),
+          }
+        : null,
       simTime: state.simTime,
       ...override,
     },
@@ -848,6 +856,11 @@ function bindUI() {
 
   $('fxChk').addEventListener('change', (e) => {
     state.showFlowFx = e.target.checked;
+    requestRender(false);
+  });
+
+  $('envChk').addEventListener('change', (e) => {
+    state.showEnv = e.target.checked;
     requestRender(false);
   });
 
