@@ -1,0 +1,60 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    344,
+    88,
+    136
+  ],
+  "origin": [
+    -9.915898323059082,
+    0.0,
+    -3.088555097579956
+  ],
+  "spacing": [
+    0.05,
+    0.05,
+    0.05
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    43,
+    11,
+    17
+  ],
+  "activeBlocks": 827,
+  "symAxis": 1,
+  "symValue": 0.0,
+  "band": 0.17500000000000002,
+  "coarse": {
+    "dims": [
+      172,
+      44,
+      68
+    ],
+    "origin": [
+      -9.915898323059082,
+      0.0,
+      -3.088555097579956
+    ],
+    "spacing": [
+      0.10029239766081872,
+      0.10116279069767443,
+      0.10074626865671642
+    ]
+  },
+  "reference": {
+    "name": "nootka_20t",
+    "L_m": 13.125,
+    "L_wl_m": 11.73,
+    "B_m": 4.44,
+    "T_m": 1.12,
+    "mass_kg": 20000.0,
+    "note": "Nootka Princess 13.1 m (43 ft) cruiser at 20 t displacement (watertight from Rhino .3dm, L_wl = 11.73 m, T = 1.12 m, S_wet = 49.49 m^2)"
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "nootka_20t.blocks.bin.gz",
+    "pool": "nootka_20t.pool.bin.gz",
+    "coarse": "nootka_20t.coarse.bin.gz"
+  }
+}

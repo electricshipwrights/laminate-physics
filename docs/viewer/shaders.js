@@ -852,7 +852,7 @@ float evalSurfaceWakeFoam(vec3 wp, float phiHullAtW, float elevNorm, float scene
     * bowBias * (0.28 + 0.72 * nStreak);
 
   // 2) Widening V-shaped transom / stern wake fan with frothy shear edges
-  float wakeLen = clamp(2.8 * halfL + 0.50 * speed, 2.4, 7.2);
+  float wakeLen = clamp(2.8 * halfL + 0.50 * speed, 2.4, 28.0);
   float dx = b.x - sternX;
   float fanMask = 0.0;
   if (dx > -0.30 * halfL && dx < wakeLen) {
@@ -1707,7 +1707,7 @@ vec3 compositeScalarVolume(
     if (trans < 0.04) break;
     float t = t0 + (float(i) + jit) * dt;
     vec3 p = ro + rd * t;
-    if (uShowWater != 0 && p.z > 0.12) continue;
+    if (uShowWater != 0 && p.z > max(0.14, 0.05 * uSceneScale)) continue;
 
     float val = sampleVolume3D(p);
     if (val <= thresh) continue;
@@ -1893,13 +1893,15 @@ bool evalDistantShoreline(
     if (z1 >= -0.05) {
       float xW = ro.x + rd.x * t1;
       float xEarth = xW - speed * tSim + ((side < 0.0) ? 41.0 : 0.0);
-      float hNear = coastalHeightNear(xEarth, shoreH);
-      float hDx = (coastalHeightNear(xEarth + 0.8, shoreH) - coastalHeightNear(xEarth - 0.8, shoreH)) / 1.6;
+      float freqScale = 75.0 / max(shoreDist, 25.0);
+      float xShape = xEarth * freqScale;
+      float hNear = coastalHeightNear(xShape, shoreH);
+      float hDx = (coastalHeightNear(xShape + 0.8, shoreH) - coastalHeightNear(xShape - 0.8, shoreH)) / 1.6;
 
-      // Occasional slender white coastal lighthouse / daymark tower every ~195 m along the coast
-      float lmPeriod = 195.0;
-      float lmPhase = mod(xEarth + 42.0, lmPeriod) - 0.5 * lmPeriod;
-      float lmBaseH = coastalHeightNear(xEarth - lmPhase, shoreH);
+      // Occasional slender white coastal lighthouse / daymark tower along the coast
+      float lmPeriod = max(195.0, 2.8 * shoreDist);
+      float lmPhase = mod(xEarth + 0.22 * lmPeriod, lmPeriod) - 0.5 * lmPeriod;
+      float lmBaseH = coastalHeightNear((xEarth - lmPhase) * freqScale, shoreH);
       float towerH = 0.36 * shoreH;
       float towerR = max(0.32, 0.052 * shoreH);
       bool onTower = abs(lmPhase) < towerR * (1.0 - 0.30 * clamp((z1 - lmBaseH) / max(towerH, 1.0), 0.0, 1.0))
@@ -1956,9 +1958,11 @@ bool evalDistantShoreline(
     if (z2 >= -0.05) {
       float xW2 = ro.x + rd.x * t2;
       float xEarth2 = xW2 - speed * tSim + ((side < 0.0) ? -29.0 : 17.0);
-      float hFar = coastalHeightFar(xEarth2, shoreH);
+      float freqScale2 = 75.0 / max(shoreDist, 25.0);
+      float xShape2 = xEarth2 * freqScale2;
+      float hFar = coastalHeightFar(xShape2, shoreH);
       if (z2 <= hFar) {
-        float hDx2 = (coastalHeightFar(xEarth2 + 1.5, shoreH) - coastalHeightFar(xEarth2 - 1.5, shoreH)) / 3.0;
+        float hDx2 = (coastalHeightFar(xShape2 + 1.5, shoreH) - coastalHeightFar(xShape2 - 1.5, shoreH)) / 3.0;
         vec3 nFar = v3Norm(vec3(-hDx2 * 0.6, -side * 0.75, 0.55));
         float ndl2 = max(dot(nFar, lSun), 0.0);
         vec3 hillCol = vec3(0.14, 0.22, 0.26) * (0.45 + 0.65 * ndl2);

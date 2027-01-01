@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 8,
   "generatedBy": "scripts/build_docs_results_gallery.py",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
@@ -62,6 +62,18 @@
       ],
       "spacing_mm": 7.5,
       "active_blocks": 371
+    },
+    "nootka_20t": {
+      "name": "nootka_20t",
+      "url": "results-data/bricks/nootka_20t.json",
+      "bytes_gz": 4302468,
+      "dims": [
+        344,
+        88,
+        136
+      ],
+      "spacing_mm": 50.0,
+      "active_blocks": 827
     }
   },
   "cases": [
@@ -684,6 +696,83 @@
         "sternX": 1.5,
         "wakeHalfWidth": 0.28,
         "plumeDepth": 0.22
+      }
+    },
+    {
+      "id": "nootka-20t-vof",
+      "title": "Nootka Princess 13.1 m Cruiser at 20 t & 7.0 m/s \u2014 Two-Phase VOF CFD",
+      "shortTitle": "Nootka 20t \u00b7 7 m/s CFD",
+      "category": "cfd",
+      "categoryLabel": "Two-Phase CFD \u00b7 Full Scale",
+      "solver": "lamx seakeeping tank",
+      "kind": "transient",
+      "brickId": "nootka_20t",
+      "brickUrl": "results-data/bricks/nootka_20t.json",
+      "traceUrl": "results-data/traces/nootka_20t_vof.6dof.json",
+      "bytesGz": 3673985,
+      "solveWallS": 22.45,
+      "simDurationS": 8.0,
+      "tankWidthM": 114.5,
+      "defaultCamera": {
+        "azimuthDeg": -128,
+        "elevationDeg": 18,
+        "distanceScale": 1.45,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "attitude",
+      "summary": "Full-scale 13.1 m (43 ft) Nootka Princess cruiser imported directly from Rhino NURBS (.3dm, 70 faces), closed and trimmed to 20.0 t displacement (L_wl = 11.73 m, B_wl = 3.72 m, T = 1.12 m, S_wet = 49.49 m\u00b2), advancing at U = 7.0 m/s (13.6 kt, Fn = 0.653) through a directional coastal JONSWAP sea (Hs = 0.60 m, Tp = 4.5 s, 18\u00b0 spread) in a 114.5 m wide stretched 3D k-\u03c9 SST + MYC-PLIC VOF basin (8.0 s simulated in 22.5 s on Apple Metal). Calm-water HullWave 2-DOF at the same 20 t / 7.0 m/s point predicts R_T = 16.5 kN (P_E = 115.7 kW, +1.78\u00b0 bow-up, 94% dry transom); in 0.60 m coastal seas, VOF CFD captures dynamic pitch (+1.4\u00b0..+8.3\u00b0), mean resistance of 30.2 kN, and the live 3D turbulent stern wake volume.",
+      "reproCommand": "lamx seakeeping tank --brick nootka_20t.json --stretched --free-heave-pitch --mass-kg 20000 --iyy-kg-m2 215000 --speed 7.0 --hs 0.60 --tp 4.5 --spread-deg 18 --nx 64 --ny 40 --nz 24 --steps 1600 --frame-every 20 --snapshots-dir vof_snaps",
+      "metrics": [
+        {
+          "label": "Vessel / displacement",
+          "value": "13.13\u00d74.44 m (L_wl 11.73 m, T 1.12 m) \u00b7 20.0 t"
+        },
+        {
+          "label": "Speed / Froude",
+          "value": "7.0 m/s (13.6 kt, Fn = 0.653) \u00b7 Hs 0.60 m, Tp 4.5 s"
+        },
+        {
+          "label": "Heave / Pitch (2-DOF)",
+          "value": "Heave -422..+187 mm \u00b7 Pitch +1.4\u00b0..+8.3\u00b0 bow-up"
+        },
+        {
+          "label": "Drag (VOF sea / HW calm)",
+          "value": "30.2 kN mean in seas (16.5 kN / 115.7 kW calm HW)"
+        },
+        {
+          "label": "3D wake volume",
+          "value": "k-\u03c9 SST \u03bd_t + |\u03c9| \u00b7 60\u00d728\u00d716\u00d780f R8 (551 KB gz)"
+        },
+        {
+          "label": "Tank / mass err",
+          "value": "114.5 m wide \u00b7 80f \u00b7 8.00 s \u00b7 mass err 0.095%, Co 0.057"
+        }
+      ],
+      "tableRow": {
+        "geometry": "Nootka Princess 13.1 m cruiser (20 t)",
+        "regime": "U = 7.0 m/s (13.6 kt), Hs = 0.60 m, 2-DOF VOF CFD",
+        "keyResult": "Fx 30.2 kN (16.5 kN calm), pitch +1.4..+8.3\u00b0",
+        "grid": "64\u00d740\u00d724, 114.5 m wide (80f)"
+      },
+      "volParams": {
+        "densityScale": 0.48,
+        "threshold": 0.07
+      },
+      "wakeFx": {
+        "speedMps": 7.0,
+        "foamStrength": 0.86,
+        "hullHalfLen": 6.56,
+        "sternX": 5.18,
+        "wakeHalfWidth": 1.95,
+        "plumeDepth": 0.0
+      },
+      "envMotion": {
+        "buoyLaneY": 13.5,
+        "buoySpacing": 24.0,
+        "buoyRadius": 0.42,
+        "shoreDist": 240.0,
+        "shoreHeight": 28.0
       }
     }
   ]
