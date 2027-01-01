@@ -1,6 +1,6 @@
 {
   "version": 10,
-  "generatedBy": "scripts/build_docs_results_gallery.py",
+  "generatedBy": "lamx",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
     "nootka_20t": {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 64-bit Reference Oracle for SDF-Brick & Bouzidi (2001) Curved-Wall D3Q19 LBM
-shared by `scripts/gen_lam_les.py` and `scripts/interfoam_helpers.py`.
+used by `scripts/gen_lam_les.py` and `scripts/gen_lam_interfoam.py`.
 
 Matches `stdlib/lbm.lam` and `stdlib/lbm.lay` bit-for-bit across VM, C99, and Metal.
 """
