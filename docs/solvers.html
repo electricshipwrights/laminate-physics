@@ -506,12 +506,12 @@
       <div class="card">
         <div class="eyebrow">Potential Flow &middot; Forward &amp; @grad</div>
         <h3><code>lamx hullwave</code> &amp; <code>lamx foil</code></h3>
-        <p>Meets the 15% EFD target across NPL 4b mono (9/9) &amp; cat (20/20, 5.8% MAPE), Athena (10/10), Series 60, DTMB 5415, and Hummingbird HB-3b; bluff low-<code>Fn</code> hulls and inviscid resonance flanks keep <code>Drag</code>/<code>RAOs</code> at &#9680;/&approx;.</p>
+        <p>Meets the 15% EFD target across NPL 4b mono (9/9) &amp; cat (20/20, 5.8% MAPE), Athena (10/10), Series 60, DTMB 5415, and Hummingbird HB-3b; bluff low-<code>Fn</code> hulls and inviscid resonance flanks keep <code>Drag</code>/<code>RAOs</code> at &#9680;/&approx;. <a href="results.html?case=larry-storm-hullborne&amp;split=1">See Larry T-foil A/B</a> &middot; <a href="results.html?case=nootka-hullwave">Nootka 3&ndash;8 m/s sweep</a>.</p>
       </div>
       <div class="card">
         <div class="eyebrow">Propeller &amp; Strip Theory</div>
         <h3><code>lamx prop</code>, <code>self-prop</code> &amp; <code>seakeeping rao</code></h3>
-        <p>PPTC VP1304 (<code>K_T -0.3%</code>) and JBC self-propulsion (<code>n_SP +0.47%</code>) assume steady uniform inflow with empirical profile drag; linear STF strip theory omits 3D end effects and high wave steepness.</p>
+        <p>PPTC VP1304 (<code>K_T -0.3%</code>) and JBC self-propulsion (<code>n_SP +0.47%</code>) assume steady uniform inflow with empirical profile drag; linear STF strip theory omits 3D end effects and high wave steepness. <a href="results.html?case=vp1304-prop-opt&amp;split=1">See VP1304 prop + rudder A/B</a>.</p>
       </div>
       <div class="card">
         <div class="eyebrow">Single-Phase LES</div>
@@ -521,12 +521,12 @@
       <div class="card">
         <div class="eyebrow">Two-Phase VOF &middot; Fixed-Body &amp; Foils</div>
         <h3><code>lamx interfoam</code></h3>
-        <p>Sharp GCIBM + stretched <code>k-&omega; SST</code> &amp; MYC-PLIC hit &le;15% EFD on SUBOFF (9/9), SWATH (16/16), 12 transoms (42/48), and 3D AMC NACA 0009 (8/9 on <code>s128</code>), while slow bluff hulls (<code>DTC</code>, <code>KVLCC2</code>) remain high at 246k cells and thin-TE 2D sections over-predict drag.</p>
+        <p>Sharp GCIBM + stretched <code>k-&omega; SST</code> &amp; MYC-PLIC hit &le;15% EFD on SUBOFF (9/9), SWATH (16/16), 12 transoms (42/48), and 3D AMC NACA 0009 (8/9 on <code>s128</code>), while slow bluff hulls (<code>DTC</code>, <code>KVLCC2</code>) remain high at 246k cells and thin-TE 2D sections over-predict drag. <a href="results.html?case=vp1304-rudder-cfd">See 3D prop + rudder CFD</a>.</p>
       </div>
       <div class="card">
         <div class="eyebrow">Two-Phase VOF &middot; 6-DOF Wave Basin</div>
         <h3><code>lamx seakeeping tank|multifidelity</code></h3>
-        <p>Matches 10/11 Journ&eacute;e Wigley IV targets, 99.6% irregular <code>H_s</code> over 60 s, and warm-starts 2.45&times; faster from HullWave; broader oblique-heading EFD coverage (ONRT 5613) and calm drag remain in progress.</p>
+        <p>Matches 10/11 Journ&eacute;e Wigley IV targets, 99.6% irregular <code>H_s</code> over 60 s, and warm-starts 2.45&times; faster from HullWave; broader oblique-heading EFD coverage (ONRT 5613) and calm drag remain in progress. <a href="results.html?case=nootka-seakeeping-regular&amp;split=1">See Nootka VOF vs. HW</a> &middot; <a href="results.html?case=larry-vof-storm">Larry storm slamming</a>.</p>
       </div>
     </div>
   </div>

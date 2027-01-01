@@ -5,14 +5,14 @@
 import {
   computeLocalBrickBounds,
   loadBrickFromUrl,
-} from './sdf_brick.js?v=15';
-import { WebGLSdfRaymarcher } from './raymarch_gl.js?v=15';
+} from './sdf_brick.js?v=16';
+import { WebGLSdfRaymarcher } from './raymarch_gl.js?v=16';
 import {
   buildFoilRibbonTexData,
   loadTraceFromUrl,
   sampleTraceAtTime,
   traceDuration,
-} from './trace_6dof.js?v=15';
+} from './trace_6dof.js?v=16';
 
 const $ = (id) => document.getElementById(id);
 
@@ -48,6 +48,8 @@ const state = {
   waveAmpScale: 1.0,
   helmDeg: 18.0,
   wakeSpeedMps: 7.0,
+  steadyMotion: true,
+  envTravelDist: 0.0,
   demihullOffset: 0.0,
   // Side-by-side A/B split view
   splitMode: false,
@@ -99,13 +101,17 @@ function setLoading(loading, text = 'Loading SDF brick & wave field…') {
   if (label && text) label.textContent = text;
 }
 
+function isActivelyAnimating() {
+  if (isSpeedSweepCase()) return state.steadyMotion && state.showEnv;
+  return Boolean(state.playing && state.trace && state.trace.frames.length > 1);
+}
+
 function requestRender(markSettled = false) {
   state.needsRender = true;
   if (!markSettled) {
     state.settled = false;
     if (state.settleTimer) clearTimeout(state.settleTimer);
-    const isSteady = !state.trace || state.trace.frames.length <= 1;
-    if ((!state.playing || isSteady) && state.quality === 'auto') {
+    if (!isActivelyAnimating() && state.quality === 'auto') {
       state.settleTimer = setTimeout(() => {
         state.settled = true;
         state.needsRender = true;
@@ -198,9 +204,14 @@ function updateSpeedPanelUI() {
   }
   const val = $('wakeSpeedVal');
   if (val) val.textContent = `${state.wakeSpeedMps.toFixed(1)} m/s`;
+  const mBtn = $('steadyMotionBtn');
+  if (mBtn) {
+    mBtn.textContent = state.steadyMotion ? 'Pause' : 'Move';
+    mBtn.classList.toggle('primary', state.steadyMotion);
+  }
 }
 
-function computeRenderResolutionFor(el, isTransient) {
+function computeRenderResolutionFor(el, isMoving) {
   const rect = el.getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   let scale = dpr;
@@ -216,7 +227,7 @@ function computeRenderResolutionFor(el, isTransient) {
   } else {
     if (state.dragging) {
       scale = 0.65 * dpr;
-    } else if (state.playing && isTransient) {
+    } else if (isMoving) {
       scale = Math.min(dpr, state.splitMode ? 1.0 : 1.25);
     } else if (state.settled) {
       scale = dpr;
@@ -231,8 +242,7 @@ function computeRenderResolutionFor(el, isTransient) {
 }
 
 function computeRenderResolution() {
-  const isSteady = !state.trace || state.trace.frames.length <= 1 || isSpeedSweepCase();
-  return computeRenderResolutionFor($('stagePaneA') ?? $('canvasStage'), !isSteady);
+  return computeRenderResolutionFor($('stagePaneA') ?? $('canvasStage'), isActivelyAnimating());
 }
 
 function evalRudderPolar(polar, helmDeg) {
@@ -297,7 +307,8 @@ function buildPaneRenderOptions(c, trace, paneEl, simT, override = {}) {
     state.sliceAxis === 'x' ? [1, 0, 0] :
     state.sliceAxis === 'z' ? [0, 0, 1] : [0, 1, 0];
   const isTransient = Boolean(trace && trace.frames.length > 1 && !isSweep);
-  const { width, height, ssaa } = computeRenderResolutionFor(paneEl, isTransient);
+  const isMoving = isSweep ? (state.steadyMotion && state.showEnv) : (state.playing && isTransient);
+  const { width, height, ssaa } = computeRenderResolutionFor(paneEl, isMoving);
   const basePw = c?.propwash ?? null;
   const activePw = (state.showFlowFx && basePw)
     ? (basePw.rudder
@@ -342,7 +353,7 @@ function buildPaneRenderOptions(c, trace, paneEl, simT, override = {}) {
             ...(c?.envMotion ?? {}),
           }
         : null,
-      simTime: isSweep ? 0.0 : simT,
+      simTime: isSweep ? (state.envTravelDist / Math.max(envSpeed, 0.1)) : simT,
       ...override,
     },
   };
@@ -916,6 +927,9 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
     updateRudderPanelUI();
 
     state.wakeSpeedMps = c.speedSweep?.defaultSpeedMps ?? 7.0;
+    const urlParamsInit = new URLSearchParams(window.location.search);
+    state.steadyMotion = urlParamsInit.get('paused') !== '1';
+    state.envTravelDist = 0.0;
     updateSpeedPanelUI();
 
     if (!savedCam) {
@@ -1216,6 +1230,12 @@ function bindUI() {
     requestRender(false);
   });
 
+  $('steadyMotionBtn')?.addEventListener('click', () => {
+    state.steadyMotion = !state.steadyMotion;
+    updateSpeedPanelUI();
+    requestRender(false);
+  });
+
   $('wakeSpeedSlider')?.addEventListener('input', (e) => {
     state.wakeSpeedMps = Number(e.target.value);
     updateSpeedPanelUI();
@@ -1368,7 +1388,12 @@ function bindUI() {
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.target.closest('input, select, textarea, button')) return;
-    if (e.code === 'Space' && state.trace && state.trace.frames.length > 1) {
+    if (e.code === 'Space' && isSpeedSweepCase()) {
+      e.preventDefault();
+      state.steadyMotion = !state.steadyMotion;
+      updateSpeedPanelUI();
+      requestRender(false);
+    } else if (e.code === 'Space' && state.trace && state.trace.frames.length > 1) {
       e.preventDefault();
       state.playing = !state.playing;
       $('playBtn').textContent = state.playing ? 'Pause' : 'Play';
@@ -1388,7 +1413,12 @@ function tick(nowMs) {
   const dt = state.lastFrameMs > 0 ? Math.min(0.1, (nowMs - state.lastFrameMs) / 1000) : 0;
   state.lastFrameMs = nowMs;
 
-  if (state.playing && state.trace && state.trace.frames.length > 1 && !isSpeedSweepCase()) {
+  if (isSpeedSweepCase()) {
+    if (state.steadyMotion && state.showEnv && !state.dragging && dt > 0) {
+      state.envTravelDist += dt * state.wakeSpeedMps;
+      state.needsRender = true;
+    }
+  } else if (state.playing && state.trace && state.trace.frames.length > 1) {
     const dur = traceDuration(state.trace);
     if (dur > 1e-6) {
       const t0 = state.trace.frames[0].t_s;
@@ -1423,7 +1453,7 @@ async function init() {
   requestAnimationFrame(tick);
 
   try {
-    const res = await fetch('results-data/manifest.json?v=15', { cache: 'no-cache' });
+    const res = await fetch('results-data/manifest.json?v=16', { cache: 'no-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     state.manifest = await res.json();
     buildCasePickerAndTable(state.manifest);

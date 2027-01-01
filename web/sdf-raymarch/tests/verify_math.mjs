@@ -187,4 +187,17 @@ for (const [len, maxTex] of [[5000, 3000], [10000, 3000], [500, 100], [64, 64]])
   }
 }
 console.log('PASS packLinearToAtlas2D non-POT maxTexSize boundary checks');
+
+// 8. Verify docs/viewer/ stays byte-for-byte in sync with web/sdf-raymarch/src/
+const docsViewerDir = path.join(repoRoot, 'docs/viewer');
+if (fs.existsSync(docsViewerDir)) {
+  const srcDir = path.join(repoRoot, 'web/sdf-raymarch/src');
+  for (const fname of ['raymarch_gl.js', 'sdf_brick.js', 'shaders.js', 'trace_6dof.js']) {
+    const a = fs.readFileSync(path.join(srcDir, fname), 'utf8');
+    const b = fs.readFileSync(path.join(docsViewerDir, fname), 'utf8');
+    assert.equal(a, b, `docs/viewer/${fname} drifted from web/sdf-raymarch/src/${fname}; run scripts/sync_docs_viewer.sh`);
+  }
+  console.log('PASS docs/viewer/ matches web/sdf-raymarch/src/ (4 shared modules)');
+}
+
 console.log('ALL TESTS PASSED');

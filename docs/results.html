@@ -522,6 +522,7 @@
 
         <div class="timeline-panel">
           <div class="timeline-row" id="speedControls" hidden>
+            <button id="steadyMotionBtn" class="sm-btn primary" type="button" title="Pause or resume buoy/shoreline motion (Space)">Pause</button>
             <strong style="font-size: 13px; white-space: nowrap;">Speed</strong>
             <input id="wakeSpeedSlider" class="scrub" type="range" min="3.0" max="8.0" step="0.1" value="7.0" aria-label="Vessel speed (m/s)">
             <span id="wakeSpeedVal" class="ctrl-val" style="min-width: 62px; font-weight: 700; color: var(--ink);">7.0 m/s</span>
@@ -735,6 +736,6 @@ python3 -m http.server 8787 --directory docs</code></pre>
   </div>
 </footer>
 
-<script type="module" src="viewer/results_app.js?v=15"></script>
+<script type="module" src="viewer/results_app.js?v=16"></script>
 </body>
 </html>
