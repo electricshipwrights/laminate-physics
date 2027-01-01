@@ -105,6 +105,11 @@ uniform float uFloorZ;
 uniform float uAdjScale;
 uniform int   uSsaa;          // 1 or 2
 
+// --- Optional 3D Volumetric Propwash (helical tip vortices + hub vortex + slipstream jet) ---
+uniform vec3  uPropOrigin;    // hub center in world coords [x, y, z]
+uniform vec4  uPropParams;    // (radius, pitch, C_T, wakeLen); radius <= 0 disables
+uniform vec4  uPropSpin;      // (blades, spinAngleRad, tipPhaseRad, simTime)
+
 const float PI = 3.14159265358979323846;
 const float TWO_PI = 6.28318530717958647692;
 
@@ -1582,6 +1587,92 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
           hasOb = true;
         }
       }
+    }
+  }
+
+  // Optional 3D volumetric propwash (5-blade helical tip vortices + hub core + swirling jet)
+  // Composited into baseCol before Stage 4 so the water surface naturally Fresnel-blends it from above.
+  if (uPropParams.x > 0.0 && uMode == 0) {
+    float R = uPropParams.x;
+    float pitch = max(uPropParams.y, 0.05);
+    float ct = max(uPropParams.z, 0.0);
+    float wakeLen = max(uPropParams.w, 0.2);
+    float blades = max(uPropSpin.x, 1.0);
+    float spinAng = uPropSpin.y;
+    float tipPhase = uPropSpin.z;
+
+    float rBound = R * 1.85;
+    vec3 bLo = uPropOrigin + vec3(-0.02 * R, -rBound, -rBound);
+    vec3 bHi = uPropOrigin + vec3(wakeLen, rBound, rBound);
+    vec2 pSpan = rayBoxHit(ro, rd, bLo, bHi);
+    float pt0 = max(pSpan.x, 0.0);
+    float pt1 = min(pSpan.y, hasOb ? tVis : 1e9);
+    if (pt1 > pt0) {
+      float aInd = 0.5 * (sqrt(1.0 + ct) - 1.0);
+      float kHelix = TWO_PI / pitch;
+      const int PW_STEPS = 44;
+      float dtP = (pt1 - pt0) / float(PW_STEPS);
+      float pwJitter = fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
+      vec3 pwAccum = vec3(0.0);
+      float pwTrans = 1.0;
+
+      for (int i = 0; i < PW_STEPS; i++) {
+        if (pwTrans < 0.03) break;
+        float tp = pt0 + (float(i) + pwJitter) * dtP;
+        vec3 pp = ro + rd * tp;
+        if (uShowWater != 0 && pp.z > 0.006) continue;
+        float xr = pp.x - uPropOrigin.x;
+        if (xr < 0.0 || xr > wakeLen) continue;
+
+        vec2 yz = pp.yz - uPropOrigin.yz;
+        float r = length(yz);
+        float sWake = xr / wakeLen;
+        float contract = sqrt((1.0 + aInd) / (1.0 + aInd * (1.0 + tanh(1.6 * xr / R))));
+        float rTube = R * contract + 0.055 * xr;
+        if (r > rTube * 1.55) continue;
+
+        float fadeX = smoothstep(0.0, 0.030, xr) * (1.0 - smoothstep(0.58, 1.0, sWake));
+        float thetaP = atan(yz.y, yz.x);
+
+        // Z helical tip-vortex cavitation / aerated bubble filaments locked to spinning blade tips
+        float phTip = blades * (thetaP + spinAng - kHelix * xr - tipPhase);
+        float dAng = abs(atan(sin(phTip), cos(phTip))) / blades;
+        float dRad = r - rTube * 0.96;
+        float dArc = rTube * 0.96 * dAng;
+        float dTip = length(vec2(dRad, dArc));
+        float rCore = R * (0.044 + 0.13 * sWake);
+        float tipVortex = exp(-0.5 * (dTip * dTip) / (rCore * rCore)) * (1.0 - 0.50 * sWake);
+
+        // Central hub-vortex filament trailing off the spinner cap
+        float hubWY = 0.045 * R * sWake * cos(kHelix * xr - spinAng);
+        float hubWZ = 0.045 * R * sWake * sin(kHelix * xr - spinAng);
+        float dHub = length(yz - vec2(hubWY, hubWZ));
+        float rHub = R * (0.052 + 0.08 * sWake);
+        float hubVortex = smoothstep(0.030, 0.070, xr) * exp(-0.5 * (dHub * dHub) / (rHub * rHub)) * (1.0 - 0.45 * sWake);
+
+        // Swirling aerated turbulent slipstream jet
+        float jetMask = 1.0 - smoothstep(rTube * 0.55, rTube * 1.18, r);
+        float swirl1 = 0.5 + 0.5 * sin(blades * (thetaP + spinAng - kHelix * xr) + 8.5 * r / R);
+        float swirl2 = 0.5 + 0.5 * cos(3.0 * (thetaP - 0.7 * spinAng - 1.35 * kHelix * xr) - 11.0 * r / R);
+        float eddy = 0.42 + 0.58 * (0.6 * swirl1 + 0.4 * swirl2);
+        float jetDens = jetMask * eddy * (0.45 + 0.55 * (1.0 - sWake)) * (0.35 + 0.65 * smoothstep(0.0, 0.10, xr));
+
+        float dens = fadeX * (3.8 * tipVortex + 2.5 * hubVortex + 1.05 * jetDens);
+        if (dens < 0.01) continue;
+
+        float coreMix = clamp(tipVortex * 1.15 + hubVortex * 0.95, 0.0, 1.0);
+        vec3 approxN = v3Norm(vec3(0.18, yz.x, yz.y) + vec3(0.0, 0.0, 0.04));
+        float sunLit = 0.70 + 0.30 * clamp(dot(approxN, lKey), 0.0, 1.0);
+        vec3 jetCol = vec3(0.16, 0.62, 0.76) * sunLit;
+        vec3 coreCol = vec3(0.88, 0.97, 1.00) * (0.84 + 0.16 * sunLit);
+        vec3 sCol = mix(jetCol, coreCol, coreMix);
+
+        float sigma = dens * (1.75 / max(R, 0.05));
+        float alpha = 1.0 - exp(-sigma * dtP);
+        pwAccum += pwTrans * alpha * sCol;
+        pwTrans *= (1.0 - alpha);
+      }
+      baseCol = pwAccum + pwTrans * baseCol;
     }
   }
 

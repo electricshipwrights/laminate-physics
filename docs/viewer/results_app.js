@@ -197,6 +197,8 @@ function currentRenderOptions(override = {}) {
       sliceOffset: state.sliceOffset,
       dxCutcell: state.dxCutcell,
       ssaa,
+      propwash: state.activeCase?.propwash ?? null,
+      simTime: state.simTime,
       ...override,
     },
   };
@@ -535,7 +537,7 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
       state.elevationDeg = cam.elevationDeg ?? 24;
       state.distanceScale = cam.distanceScale ?? 1.65;
       state.cameraMode = cam.cameraMode ?? 'rest';
-      state.panOffset = [0, 0, 0];
+      state.panOffset = Array.isArray(cam.panOffset) ? [...cam.panOffset] : [0, 0, 0];
     }
     state.waveAmpScale = c.defaultWaveScale ?? 1.0;
     $('waveAmpSlider').value = String(state.waveAmpScale);

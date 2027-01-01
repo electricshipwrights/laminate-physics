@@ -145,6 +145,7 @@ export class WebGLSdfRaymarcher {
       'uTanHalfFov', 'uBoxMin', 'uBoxMax', 'uDx', 'uEpsSdf',
       'uSliceNormal', 'uSliceOffset', 'uSceneScale',
       'uShowWater', 'uShowLines', 'uLineSpacing', 'uShowFloor', 'uFloorZ', 'uAdjScale', 'uSsaa',
+      'uPropOrigin', 'uPropParams', 'uPropSpin',
     ];
     this.u = {};
     for (const name of uniformNames) {
@@ -521,6 +522,20 @@ export class WebGLSdfRaymarcher {
     gl.uniform1f(u.uFloorZ, camMin[2]);
     gl.uniform1f(u.uAdjScale, adjScale);
     gl.uniform1i(u.uSsaa, ssaa);
+
+    const pw = opts.propwash;
+    if (pw && pw.radius > 0) {
+      const po = pw.origin ?? [0, 0, 0];
+      gl.uniform3f(u.uPropOrigin, po[0], po[1], po[2]);
+      gl.uniform4f(u.uPropParams, pw.radius, pw.pitch ?? 0.25, pw.ct ?? 0.7, pw.wakeLen ?? 1.0);
+      // Extract shaft spin angle around +x from quaternion (positive spinAng = negative rotation around +x)
+      const spinAng = -2.0 * Math.atan2(q[1], q[0]);
+      gl.uniform4f(u.uPropSpin, pw.blades ?? 5, spinAng, pw.tipPhaseRad ?? 1.76, opts.simTime ?? 0);
+    } else {
+      gl.uniform3f(u.uPropOrigin, 0, 0, 0);
+      gl.uniform4f(u.uPropParams, 0, 1, 0, 1);
+      gl.uniform4f(u.uPropSpin, 5, 0, 0, 0);
+    }
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return { width, height, hullScale, center: restCenter, localMin, localMax, bmin, bmax };

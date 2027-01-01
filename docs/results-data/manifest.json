@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "generatedBy": "scripts/build_docs_results_gallery.py",
   "backend": "Apple M4 Max Metal",
   "bricks": {
@@ -196,22 +196,27 @@
       "brickId": "vp1304_prop_opt",
       "brickUrl": "results-data/bricks/vp1304_prop_opt.json",
       "traceUrl": "results-data/traces/vp1304_prop_opt.6dof.json",
-      "bytesGz": 22813,
+      "bytesGz": 719038,
       "solveWallS": 0.371,
       "simDurationS": 0.0,
       "tankWidthM": 0.0,
       "runtimeNote": "@grad L-BFGS-B opt + 10-pt open-water polar",
       "readoutKind": "prop",
-      "defaultShowWater": false,
+      "defaultShowWater": true,
       "defaultCamera": {
-        "azimuthDeg": -130,
-        "elevationDeg": 20,
-        "distanceScale": 1.45,
+        "azimuthDeg": -142,
+        "elevationDeg": -7,
+        "distanceScale": 3.0,
+        "panOffset": [
+          0.34,
+          0.0,
+          -0.02
+        ],
         "cameraMode": "rest"
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Reverse-mode @grad L-BFGS-B blade pitch + camber optimization on the 5-blade VP1304 marine propeller (D = 0.25 m, n = 15 rps, J = 1.0, Va = 3.75 m/s) followed by a 10-point open-water VLM polar sweep (J = 0.4..1.3). Optimization hits target KT = 0.28 while raising open-water efficiency from 63.8% to 67.7% (peak \u03b7_O = 71.5% at J = 1.2) in 371 ms. Inspect the spinning 5-blade Format-v2 SDF brick (h = 1.8 mm) in Shaded, Zebra Fairness, or Cutaway SDF modes.",
+      "summary": "Reverse-mode @grad L-BFGS-B blade pitch + camber optimization on the 5-blade VP1304 marine propeller (D = 0.25 m, n = 15 rps, J = 1.0, Va = 3.75 m/s) followed by a 10-point open-water VLM polar sweep (J = 0.4..1.3). Optimization hits target KT = 0.28 while raising open-water efficiency from 63.8% to 67.7% (peak \u03b7_O = 71.5% at J = 1.2) in 371 ms. Volumetric propwash renders the 5 contracting helical tip-vortex cores (C_T = 0.72, pitch = J\u00b7D), central hub vortex, swirling slipstream jet, and surface boil beneath Snell's window.",
       "reproCommand": "lamx prop opt --preset vp1304 --diam 0.25 --blades 5 --rps 15 --j-adv 1.0 --kt-target 0.28 --vary-camber -o vp1304_opt.prop.json && lamx prop polar --spec vp1304_opt.prop.json",
       "metrics": [
         {
@@ -244,6 +249,19 @@
         "regime": "n = 15 rps, J = 0.4..1.3, @grad pitch+camber",
         "keyResult": "\u03b7_O 63.8% \u2192 67.7% (peak 71.5%)",
         "grid": "VLM + 1.8 mm SDF brick"
+      },
+      "propwash": {
+        "origin": [
+          0.012,
+          0.0,
+          -0.18
+        ],
+        "radius": 0.1245,
+        "pitch": 0.25,
+        "ct": 0.717,
+        "wakeLen": 1.05,
+        "blades": 5,
+        "tipPhaseRad": 1.76
       }
     },
     {
@@ -472,64 +490,6 @@
         "regime": "U = 1.80 m/s, Fn = 0.43, 2-DOF",
         "keyResult": "Rw = 4.92 N, \u03b7 up to +51.4 mm",
         "grid": "43\u00d736\u00d78 \u03c3-grid"
-      }
-    },
-    {
-      "id": "wigley-vof-towing",
-      "title": "Wigley Monohull Viscous Towing Tank (Wide Two-Phase VOF)",
-      "shortTitle": "Wigley VOF Towing",
-      "category": "cfd",
-      "categoryLabel": "Two-Phase CFD",
-      "solver": "lamx seakeeping tank",
-      "kind": "transient",
-      "brickId": "wigley_kajitani",
-      "brickUrl": "results-data/bricks/wigley_kajitani.json",
-      "traceUrl": "results-data/traces/wigley_vof_towing.6dof.json",
-      "bytesGz": 4196411,
-      "solveWallS": 12.236,
-      "simDurationS": 3.95,
-      "tankWidthM": 6.96,
-      "defaultCamera": {
-        "azimuthDeg": -132,
-        "elevationDeg": 24,
-        "distanceScale": 1.65,
-        "cameraMode": "rest"
-      },
-      "defaultWaveScale": 1.0,
-      "defaultPlotSeries": "forces",
-      "summary": "Time-stepped 3D stretched two-phase k-\u03c9 SST + MYC-PLIC viscous towing tank (7.0 m wide) on the Wigley monohull at U = 1.73 m/s (Fn = 0.36) with free 2-DOF sinkage and trim \u2014 the direct viscous CFD counterpart to the HullWave steady case.",
-      "reproCommand": "lamx seakeeping tank --brick validation/bricks/wigley_kajitani.json --stretched --free-heave-pitch --speed 1.73 --wave-amp 0.0 --nx 72 --ny 44 --nz 24 --steps 800 --frame-every 10 --snapshots-dir snaps",
-      "metrics": [
-        {
-          "label": "Speed / grid",
-          "value": "1.73 m/s (Fn 0.36) \u00b7 72\u00d744\u00d724 stretched"
-        },
-        {
-          "label": "Mean drag Fx",
-          "value": "8.50 N"
-        },
-        {
-          "label": "2-DOF squat / pitch",
-          "value": "-11.3 mm / +1.03\u00b0"
-        },
-        {
-          "label": "Mass err / max Co",
-          "value": "0.0096% \u00b7 Co 0.18"
-        },
-        {
-          "label": "Tank / duration",
-          "value": "7.0 m wide \u00b7 80f \u00b7 3.95 s"
-        },
-        {
-          "label": "Free surface \u03b7",
-          "value": "-24.8 to +39.3 mm"
-        }
-      ],
-      "tableRow": {
-        "geometry": "Wigley monohull (L = 2.50 m)",
-        "regime": "U = 1.73 m/s, calm water, 2-DOF VOF",
-        "keyResult": "Mean Fx = 8.50 N, squat -11.3 mm",
-        "grid": "72\u00d744\u00d724, 7.0 m wide (80f)"
       }
     },
     {
