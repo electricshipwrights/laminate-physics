@@ -154,24 +154,40 @@ fn build_wigley_hull_and_brick(
     Ok((mesh, brick))
 }
 
+/// Mirrors a port-starboard symmetric demihull mesh into a catamaran at `y = +-y_demi`,
+/// reflecting the starboard copy (`y -> -(y + y_demi)`) and swapping `(v1, v2)` to preserve
+/// outward-CCW winding and exact diagonal symmetry matching `make_catamaran_surf_tris`.
 fn duplicate_mesh_catamaran(demi: &MeshArtifact, y_demi: f64) -> MeshArtifact {
     let mut tris = Vec::with_capacity(demi.tris.len() * 2);
     let dy = y_demi as f32;
     for &t in &demi.tris {
+        // Port demihull (+y_demi)
         tris.push([
             t[0], t[1] + dy, t[2],
             t[3], t[4] + dy, t[5],
             t[6], t[7] + dy, t[8],
         ]);
+        // Starboard demihull: mirror port copy across y = 0 and swap (v1, v2) for outward CCW
         tris.push([
-            t[0], t[1] - dy, t[2],
-            t[3], t[4] - dy, t[5],
-            t[6], t[7] - dy, t[8],
+            t[0], -(t[1] + dy), t[2],
+            t[6], -(t[7] + dy), t[8],
+            t[3], -(t[4] + dy), t[5],
         ]);
     }
     MeshArtifact {
         name: format!("{}_cat", demi.name),
         tris,
+    }
+}
+
+#[inline]
+fn min_or_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a <= b {
+        a
+    } else {
+        b
     }
 }
 
@@ -298,7 +314,11 @@ fn lin_interp_clamped(x: f64, xs: &[f64], ys: &[f64]) -> f64 {
     }
     let i1 = xs.partition_point(|&v| v < x).clamp(1, n - 1);
     let i0 = i1 - 1;
-    let s = (x - xs[i0]) / (xs[i1] - xs[i0]);
+    let dx = xs[i1] - xs[i0];
+    if dx.abs() <= 1.0e-15 {
+        return ys[i0];
+    }
+    let s = (x - xs[i0]) / dx;
     ys[i0] + s * (ys[i1] - ys[i0])
 }
 
@@ -733,6 +753,7 @@ fn test_8_2_roll_decay(solver: &HullwaveCoupledSolver) -> Result<(CheckLine, Val
     };
     let cfg = CoupledSeakeepingConfig {
         speed: 0.0,
+        upwind: 1.0,
         dt,
         steps: n_steps,
         use_surface_wls: true,
@@ -769,9 +790,11 @@ fn test_8_2_roll_decay(solver: &HullwaveCoupledSolver) -> Result<(CheckLine, Val
 
     let mut crossings = Vec::new();
     for k in 0..phis.len().saturating_sub(1) {
-        if phis[k] * phis[k + 1] <= 0.0 && phis[k] != phis[k + 1] {
+        if phis[k] * phis[k + 1] < 0.0 {
             let frac = phis[k].abs() / (phis[k].abs() + phis[k + 1].abs());
             crossings.push(ts[k] + frac * dt);
+        } else if phis[k] == 0.0 && k > 0 && phis[k - 1] * phis[k + 1] < 0.0 {
+            crossings.push(ts[k]);
         }
     }
     let t_phi_meas = if crossings.len() >= 4 {
@@ -864,6 +887,7 @@ fn test_8_3_oblique_seakeeping(solver: &HullwaveCoupledSolver) -> Result<(CheckL
         };
         let cfg = CoupledSeakeepingConfig {
             speed: u,
+            upwind: 1.0,
             dt,
             steps: n_steps,
             t_fade: 1.0 * t_e,
@@ -944,7 +968,10 @@ fn test_8_3_oblique_seakeeping(solver: &HullwaveCoupledSolver) -> Result<(CheckL
 // Test 8.4 — Journée (1992) Table 8-IV Wigley Model IV Deep-Water EFD (Fn = 0.20)
 // ============================================================================
 
-fn build_wigley_model4(solver: &HullwaveCoupledSolver) -> Result<(MeshArtifact, SdfBrickArtifact, f64, [f64; 3], f64), String> {
+fn build_wigley_model4(
+    solver: &HullwaveCoupledSolver,
+    k_xx_over_b: f64,
+) -> Result<(MeshArtifact, SdfBrickArtifact, f64, [f64; 3], f64), String> {
     let (l, b, t, f, a2) = (3.0_f64, 0.6_f64, 0.1875_f64, 0.25_f64, 0.2_f64);
     let z_g = 0.170 - t;
     let (mesh, brick) = build_wigley_hull_and_brick("wigley_m4", l, b, t, f, a2, 49, 17, 9, 0.008)?;
@@ -966,13 +993,13 @@ fn build_wigley_model4(solver: &HullwaveCoupledSolver) -> Result<(MeshArtifact, 
     }
     let mass = hyd.force[2] / GRAV;
     let k_yy = 0.25 * l;
-    let ib = [mass * (0.30 * b).powi(2), mass * k_yy * k_yy, mass * k_yy * k_yy];
+    let ib = [mass * (k_xx_over_b * b).powi(2), mass * k_yy * k_yy, mass * k_yy * k_yy];
     Ok((mesh, brick, mass, ib, z_g))
 }
 
 fn test_8_4_journee_wigley_raos(solver: &HullwaveCoupledSolver) -> Result<(CheckLine, Value), String> {
     let (l, b, h) = (3.0_f64, 0.6_f64, 2.5_f64);
-    let (mesh, brick, mass, ib, z_g) = build_wigley_model4(solver)?;
+    let (mesh, brick, mass, ib, z_g) = build_wigley_model4(solver, 0.30)?;
     let u = 0.20 * (GRAV * l).sqrt();
     let tank = make_tank(
         stretched_nodes(-7.5, 7.0, 0.065, (-2.0, 2.0), 1.10),
@@ -1010,6 +1037,7 @@ fn test_8_4_journee_wigley_raos(solver: &HullwaveCoupledSolver) -> Result<(Check
         };
         let cfg = CoupledSeakeepingConfig {
             speed: u,
+            upwind: 1.0,
             dt,
             steps: n_steps,
             t_fade: 1.0 * t_e,
@@ -1086,6 +1114,7 @@ fn test_8_4_journee_wigley_raos(solver: &HullwaveCoupledSolver) -> Result<(Check
         &[],
         &CoupledSeakeepingConfig {
             speed: u,
+            upwind: 1.0,
             dt: dt_res,
             steps: n_calm,
             use_surface_wls: true,
@@ -1206,6 +1235,7 @@ fn test_8_5_npl4b_transom_seakeeping(
     for (label, bc_ov) in [("wetted", [0.0, 0.0]), ("sep-dry", [0.5, 1.0])] {
         let cfg = CoupledSeakeepingConfig {
             speed: u_n,
+            upwind: 1.0,
             dt: dt_n,
             steps: n_steps_n,
             t_fade: 1.0 * t_e_n,
@@ -1260,6 +1290,7 @@ fn test_8_5_npl4b_transom_seakeeping(
         &wave,
         &CoupledSeakeepingConfig {
             speed: u_n,
+            upwind: 1.0,
             dt: dt_n,
             steps: 20,
             t_fade: 1.0 * t_e_n,
@@ -1346,6 +1377,7 @@ fn test_8_6_gpu_vlm_foiling_craft(solver: &HullwaveCoupledSolver) -> Result<(Che
         &[],
         &CoupledSeakeepingConfig {
             speed: u_a,
+            upwind: 1.0,
             dt: dt_a,
             steps: 50,
             speed_ramp_t: 8.0 * dt_a,
@@ -1371,15 +1403,22 @@ fn test_8_6_gpu_vlm_foiling_craft(solver: &HullwaveCoupledSolver) -> Result<(Che
     for (ix, &xv) in x_a.iter().enumerate() {
         if (-2.5..=-0.3).contains(&xv) {
             let e = eta_last_a[ix * ny_a + iy_mid] as f64;
-            e_min = e_min.min(e);
-            e_max = e_max.max(e);
+            e_min = min_or_nan(e_min, e);
+            e_max = max_or_nan(e_max, e);
         }
     }
     let eta_amp = 0.5 * (e_max - e_min);
     let q_dyn = 0.5 * RHO * u_a * u_a;
     let cl_a = ff_a[2] / (q_dyn * s_ref_a);
     let cd_a = -ff_a[0] / (q_dyn * s_ref_a);
-    let ok_a = fa_a33 > 50.0 && cl_a > 0.25 && cd_a > 0.0 && eta_amp > 0.005;
+    let ok_a = fa_a33.is_finite()
+        && cl_a.is_finite()
+        && cd_a.is_finite()
+        && eta_amp.is_finite()
+        && fa_a33 > 50.0
+        && cl_a > 0.25
+        && cd_a > 0.0
+        && eta_amp > 0.005;
 
     // Part B: Hybrid 6-DOF Foiling Craft (Wigley Hull + Submerged VLM Foil at Fn = 0.45)
     let tank_b = make_tank(
@@ -1416,6 +1455,7 @@ fn test_8_6_gpu_vlm_foiling_craft(solver: &HullwaveCoupledSolver) -> Result<(Che
             &[],
             &CoupledSeakeepingConfig {
                 speed: 2.0,
+                upwind: 1.0,
                 dt: dt_b,
                 steps: 45,
                 speed_ramp_t: 10.0 * dt_b,
@@ -1463,6 +1503,7 @@ fn test_8_6_gpu_vlm_foiling_craft(solver: &HullwaveCoupledSolver) -> Result<(Che
         }],
         &CoupledSeakeepingConfig {
             speed: u_a,
+            upwind: 1.0,
             dt: dt_a,
             steps: 12,
             t_fade: 0.2,
@@ -1474,7 +1515,7 @@ fn test_8_6_gpu_vlm_foiling_craft(solver: &HullwaveCoupledSolver) -> Result<(Che
         |_| {},
     )?;
     tot_wall += t0_c.elapsed().as_secs_f64();
-    let fz_w_min = fz_w.iter().copied().fold(f64::INFINITY, f64::min);
+    let fz_w_min = fz_w.iter().copied().fold(f64::INFINITY, min_or_nan);
     let fz_w_max = fz_w.iter().copied().fold(f64::NEG_INFINITY, max_or_nan);
     let ok_c = fz_w.iter().all(|v| v.is_finite()) && fz_w_max > 100.0 && (fz_w_max - fz_w_min) > 5.0;
 
@@ -1556,6 +1597,7 @@ fn test_8_7_irregular_jonswap_seakeeping(
         &sea_a.waves,
         &CoupledSeakeepingConfig {
             speed: 0.0,
+            upwind: 1.0,
             dt: dt_a,
             steps: n_a,
             t_fade: 0.0,
@@ -1585,9 +1627,9 @@ fn test_8_7_irregular_jonswap_seakeeping(
         && corr_a > 0.95
         && mean_a.abs() < 0.05 * hs_ref_a;
 
-    // Part B: Wigley Model IV in 24-comp Head-Sea JONSWAP (Fn = 0.20)
+    // Part B: Wigley Model IV in 24-comp Head-Sea JONSWAP (Fn = 0.20, k_xx = 0.32 * B)
     let (l, h) = (3.0_f64, 2.5_f64);
-    let (wig_mesh, wig_brick, mass, ib, z_g) = build_wigley_model4(solver)?;
+    let (wig_mesh, wig_brick, mass, ib, z_g) = build_wigley_model4(solver, 0.32)?;
     let u = 0.20 * (GRAV * l).sqrt();
     let (hs_b, tp_b) = (0.040_f64, 1.60_f64);
     let sea_b = synthesize_jonswap_td_waves(&JonswapSeaSpec {
@@ -1639,6 +1681,7 @@ fn test_8_7_irregular_jonswap_seakeeping(
         &sea_b.waves,
         &CoupledSeakeepingConfig {
             speed: u,
+            upwind: 1.0,
             dt: dt_b,
             steps: n_b,
             t_fade: 1.0 * te_p,
@@ -1674,19 +1717,25 @@ fn test_8_7_irregular_jonswap_seakeeping(
     j_hz.push(1.00);
     j_ht.push(1.00);
 
-    let peak_see = s_ee.iter().map(|c| c.0.max(1.0e-30)).fold(0.0_f64, f64::max);
+    let peak_see = s_ee
+        .iter()
+        .map(|c| max_or_nan(c.0, 1.0e-30))
+        .fold(0.0_f64, max_or_nan);
+    if !peak_see.is_finite() {
+        return Err("non-finite wave PSD in Test 8.7 Part B".to_string());
+    }
     let (mut w_sum, mut rz_acc, mut rt_acc, mut ez_acc, mut et_acc, mut cz_acc, mut ct_acc) =
         (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     for (i_f, &f_hz) in freqs.iter().enumerate() {
-        let see = s_ee[i_f].0.max(1.0e-30);
+        let see = max_or_nan(s_ee[i_f].0, 1.0e-30);
         if f_hz <= 0.1 || see < 0.15 * peak_see {
             continue;
         }
         let k_f = solve_head_sea_k(2.0 * PI * f_hz, u, h);
         let lam_l = (2.0 * PI / k_f) / l;
         if (1.15..=1.65).contains(&lam_l) {
-            let szz = s_zz[i_f].0.max(1.0e-30);
-            let stt = s_tt[i_f].0.max(1.0e-30);
+            let szz = max_or_nan(s_zz[i_f].0, 1.0e-30);
+            let stt = max_or_nan(s_tt[i_f].0, 1.0e-30);
             let hz_f = (szz / see).sqrt();
             let ht_f = (stt / see).sqrt() / k_f;
             let cz_f = (s_ez[i_f].0.powi(2) + s_ez[i_f].1.powi(2)) / (see * szz);
@@ -1800,6 +1849,7 @@ fn test_8_7_irregular_jonswap_seakeeping(
         &sea_c.waves,
         &CoupledSeakeepingConfig {
             speed: u,
+            upwind: 1.0,
             dt: dt_c,
             steps: n_c,
             t_fade: 1.0 * te_p_c,
@@ -1855,7 +1905,7 @@ fn test_8_8_journee_added_resistance_sweep(
     repo_root: &Path,
 ) -> Result<(CheckLine, Value), String> {
     let (l, b, h) = (3.0_f64, 0.6_f64, 2.5_f64);
-    let (mesh, brick, mass, ib, z_g) = build_wigley_model4(solver)?;
+    let (mesh, brick, mass, ib, z_g) = build_wigley_model4(solver, 0.30)?;
     let u = 0.20 * (GRAV * l).sqrt();
     let (j_lams, j_hz, j_ht, j_saw) = load_journee_model4_fn020(repo_root)?;
     let mut efd_map = BTreeMap::new();
@@ -1898,6 +1948,7 @@ fn test_8_8_journee_added_resistance_sweep(
         &[],
         &CoupledSeakeepingConfig {
             speed: u,
+            upwind: 1.0,
             dt: dt_c,
             steps: n_c,
             use_surface_wls: true,
@@ -1954,6 +2005,7 @@ fn test_8_8_journee_added_resistance_sweep(
             }],
             &CoupledSeakeepingConfig {
                 speed: u,
+                upwind: 1.0,
                 dt,
                 steps: n_steps,
                 t_fade: 1.0 * t_e,
@@ -2034,7 +2086,7 @@ fn test_8_8_journee_added_resistance_sweep(
         .iter()
         .all(|k| res[k].2.abs() < 12.0 && res[k].3.abs() < 12.0);
     let ok_short = res[&75].0 < 0.40 && res[&75].1 < 0.40;
-    let sig_peak = res[&100].4.max(res[&125].4);
+    let sig_peak = max_or_nan(res[&100].4, res[&125].4);
     let ok_shape = sig_peak > 5.0
         && res[&125].4 > 3.5
         && res[&75].4 < sig_peak
@@ -2115,6 +2167,7 @@ fn test_8_9_foiling_irregular_seas(solver: &HullwaveCoupledSolver) -> Result<(Ch
             waves,
             &CoupledSeakeepingConfig {
                 speed: u2,
+                upwind: 1.0,
                 dt,
                 steps: n_steps,
                 t_fade: fade,
@@ -2279,8 +2332,10 @@ fn test_8_10_catamaran_6dof_waves(
     let gm_cat = -hyd_c_r.moment[0] / (fz_cat * phi_test.sin());
     let ok_a = (v_cat - 2.0 * hyd_d.volume_m3).abs() / v_cat < 1.0e-4
         && hyd_c.moment[0].abs() < 1.0e-4
+        && gm_cat.is_finite()
+        && gm_demi.is_finite()
         && gm_cat > 0.80
-        && gm_cat > 10.0 * gm_demi.max(0.01);
+        && gm_cat > 10.0 * max_or_nan(gm_demi, 0.01);
 
     let h_c = 0.64_f64;
     let tank_c = make_tank(
@@ -2341,6 +2396,7 @@ fn test_8_10_catamaran_6dof_waves(
         }],
         &CoupledSeakeepingConfig {
             speed: u_head,
+            upwind: 1.0,
             dt: dt_h,
             steps: n_h,
             t_fade: 0.8 * t_e_h,
@@ -2399,6 +2455,7 @@ fn test_8_10_catamaran_6dof_waves(
         }],
         &CoupledSeakeepingConfig {
             speed: u_ob,
+            upwind: 1.0,
             dt: dt_ob,
             steps: n_ob,
             t_fade: 0.8 * t_e_ob,
@@ -2497,6 +2554,7 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
         &sea.waves,
         &CoupledSeakeepingConfig {
             speed: 1.5,
+            upwind: 1.0,
             dt: 0.02,
             steps: 2,
             max_pcg_it: 40,
@@ -2625,5 +2683,63 @@ mod tests {
         for i in 0..n {
             assert!((ys[i] + ys[n - 1 - i]).abs() < 1.0e-10);
         }
+    }
+
+    #[test]
+    fn helper_math_mirror_catamaran_and_error_paths() {
+        // quat_from_roll / quat_to_rpy roundtrip
+        let [r, p, y] = quat_to_rpy(quat_from_roll(0.25));
+        assert!((r - 0.25).abs() < 1.0e-12 && p.abs() < 1.0e-12 && y.abs() < 1.0e-12);
+
+        // lin_interp_clamped: endpoints, interior, duplicate xs, NaN
+        assert!((lin_interp_clamped(0.5, &[1.0, 2.0], &[10.0, 20.0]) - 10.0).abs() < 1.0e-12);
+        assert!((lin_interp_clamped(2.5, &[1.0, 2.0], &[10.0, 20.0]) - 20.0).abs() < 1.0e-12);
+        assert!((lin_interp_clamped(1.5, &[1.0, 2.0], &[10.0, 20.0]) - 15.0).abs() < 1.0e-12);
+        assert!((lin_interp_clamped(1.0, &[1.0, 1.0, 2.0], &[10.0, 12.0, 20.0]) - 10.0).abs() < 1.0e-12);
+        assert!(lin_interp_clamped(f64::NAN, &[1.0, 2.0], &[10.0, 20.0]).is_nan());
+
+        // mean_std, pearson_corr, min_or_nan
+        let (m, s) = mean_std(&[1.0, 2.0, 3.0]);
+        assert!((m - 2.0).abs() < 1.0e-12 && (s - (2.0_f64 / 3.0).sqrt()).abs() < 1.0e-12);
+        assert!(mean_std(&[1.0, f64::NAN]).0.is_nan());
+        assert!((pearson_corr(&[1.0, 2.0, 3.0], &[2.0, 4.0, 6.0]) - 1.0).abs() < 1.0e-12);
+        assert!(pearson_corr(&[1.0, 1.0], &[1.0, 2.0]).is_nan());
+        assert!(min_or_nan(1.0, f64::NAN).is_nan() && min_or_nan(f64::NAN, 1.0).is_nan());
+
+        // eval_irreg_probe matches analytic single-wave cosine
+        let wave = [TdWaveSpec {
+            amp_m: 0.05,
+            wavelength_m: 2.0 * PI,
+            heading_deg: 180.0,
+            phase_rad: 0.0,
+        }];
+        let pr = eval_irreg_probe(&wave, 10.0, 0.0, 0.0, &[0.0], 0.0);
+        assert!((pr[0] - 0.05).abs() < 1.0e-12);
+
+        // duplicate_mesh_catamaran mirrors starboard across y = 0 with outward normal
+        let demi = MeshArtifact {
+            name: "tri".to_string(),
+            tris: vec![[0.0, 0.1, 0.0, 1.0, 0.1, 0.0, 0.0, 0.1, 1.0]], // normal = (0, -1, 0)
+        };
+        let cat = duplicate_mesh_catamaran(&demi, 0.5);
+        assert_eq!(cat.tris.len(), 2);
+        let tp = cat.tris[0];
+        let ts_tri = cat.tris[1];
+        assert!((tp[1] - 0.6).abs() < 1e-6 && (ts_tri[1] + 0.6).abs() < 1e-6);
+        let cross = |t: [f32; 9]| -> [f32; 3] {
+            let (ax, ay, az) = (t[3] - t[0], t[4] - t[1], t[5] - t[2]);
+            let (bx, by, bz) = (t[6] - t[0], t[7] - t[1], t[8] - t[2]);
+            [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+        };
+        let np = cross(tp);
+        let ns = cross(ts_tri);
+        // Mirrored across y = 0 flips n_y sign while keeping n_x, n_z identical!
+        assert!((np[0] - ns[0]).abs() < 1e-6 && (np[1] + ns[1]).abs() < 1e-6 && (np[2] - ns[2]).abs() < 1e-6);
+
+        // Error paths of harmonic_fit and welch_csd
+        assert!(harmonic_fit(&[0.0, 1.0], &[0.0, 1.0], 1.0).is_err());
+        assert!(harmonic_fit(&[0.0, 1.0, 2.0, 3.0], &[0.0, f64::NAN, 0.0, 0.0], 1.0).is_err());
+        assert!(welch_csd(&[1.0, 2.0], &[1.0, 2.0], 10.0, 4).is_err());
+        assert!(welch_csd(&[1.0, f64::NAN, 2.0, 3.0], &[1.0, 2.0, 3.0, 4.0], 10.0, 4).is_err());
     }
 }

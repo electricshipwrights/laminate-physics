@@ -169,37 +169,65 @@ impl CoupledVlmFoilSpec {
         let mut out_te = Vec::new();
         let mut nb_off = 0usize;
         let mut ns_off = 0usize;
+        let mut foil_id_off = 0i32;
         let mut max_wake_rows = 0usize;
         let mut max_vlm_iters = 0usize;
-        let wake_eps = foils[0].wake_eps;
-        for (fi, f) in foils.iter().enumerate() {
+        let mut max_wake_eps = 0.0_f64;
+        for f in foils {
             f.validate()?;
-            let fi_i32 = i32::try_from(fi).map_err(|_| "foilId overflow")?;
             let nb_off_i32 = i32::try_from(nb_off).map_err(|_| "panel offset overflow")?;
             let ns_off_i32 = i32::try_from(ns_off).map_err(|_| "span offset overflow")?;
+            let mut local_max_fid = 0i32;
             for p in &f.panels {
-                let mut q = *p;
-                q.foilId = fi_i32;
-                if q.upIdx >= 0 {
-                    q.upIdx += nb_off_i32;
+                if p.foilId < 0 {
+                    return Err(format!(
+                        "CoupledVlmFoilSpec::concat requires non-negative foilId (got {})",
+                        p.foilId
+                    ));
                 }
-                q.spanIdx += ns_off_i32;
+                local_max_fid = local_max_fid.max(p.foilId);
+                let mut q = *p;
+                q.foilId = foil_id_off
+                    .checked_add(p.foilId)
+                    .ok_or_else(|| "foilId overflow".to_string())?;
+                if q.upIdx >= 0 {
+                    q.upIdx = q
+                        .upIdx
+                        .checked_add(nb_off_i32)
+                        .ok_or_else(|| "upIdx overflow".to_string())?;
+                }
+                q.spanIdx = q
+                    .spanIdx
+                    .checked_add(ns_off_i32)
+                    .ok_or_else(|| "spanIdx overflow".to_string())?;
                 out_panels.push(q);
             }
             for &ti in &f.te_idx_map {
-                out_te.push(ti + nb_off_i32);
+                out_te.push(
+                    ti.checked_add(nb_off_i32)
+                        .ok_or_else(|| "te_idx_map overflow".to_string())?,
+                );
             }
-            nb_off += f.panels.len();
-            ns_off += f.n_span;
+            nb_off = nb_off
+                .checked_add(f.panels.len())
+                .ok_or_else(|| "total panel count overflow".to_string())?;
+            ns_off = ns_off
+                .checked_add(f.n_span)
+                .ok_or_else(|| "total span count overflow".to_string())?;
+            foil_id_off = foil_id_off
+                .checked_add(local_max_fid)
+                .and_then(|v| v.checked_add(1))
+                .ok_or_else(|| "foilId offset overflow".to_string())?;
             max_wake_rows = max_wake_rows.max(f.n_wake_rows);
             max_vlm_iters = max_vlm_iters.max(f.vlm_iters);
+            max_wake_eps = max_wake_eps.max(f.wake_eps);
         }
         let out = Self {
             panels: out_panels,
             te_idx_map: out_te,
             n_span: ns_off,
             n_wake_rows: max_wake_rows,
-            wake_eps,
+            wake_eps: max_wake_eps,
             vlm_iters: max_vlm_iters,
         };
         out.validate()?;
@@ -269,6 +297,12 @@ impl CoupledVlmFoilSpec {
                 return Err(format!(
                     "CoupledVlmFoilSpec.panels[{i}].upIdx={} out of bounds [-1, {nb})",
                     p.upIdx
+                ));
+            }
+            if p.spanIdx < 0 || (p.spanIdx as usize) >= self.n_span {
+                return Err(format!(
+                    "CoupledVlmFoilSpec.panels[{i}].spanIdx={} out of bounds [0, {})",
+                    p.spanIdx, self.n_span
                 ));
             }
         }
