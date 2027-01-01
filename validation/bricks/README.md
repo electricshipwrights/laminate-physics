@@ -8,19 +8,17 @@ of the reference vessels that have validation data in [`../literature`](../liter
 The format is explained interactively at
 [laminate-physics/sdf-brick.html](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html).
 
-Baked by [`scripts/bake_reference_bricks.py`](../../scripts/bake_reference_bricks.py) (exact
-triangle distance in [`scripts/hull_sdf_baker.py`](../../scripts/hull_sdf_baker.py)) — or for
-closed triangle meshes via the native Rust GPU/CPU baker in [`crates/lam-sdf`](../../crates/lam-sdf)
-(`lamx sdf bake`, backed by `lam_sdf_brick/sdf_mesh_bake.lay`) — and fully reproducible from the
+Baked in pure Rust by [`crates/lam-sdf/src/bin/bake_reference_bricks.rs`](../../crates/lam-sdf/src/bin/bake_reference_bricks.rs)
+(exact offset-table triangle distance in [`crates/lam-sdf/src/reference_bricks.rs`](../../crates/lam-sdf/src/reference_bricks.rs)) — or for
+closed triangle meshes via `lamx sdf bake` (backed by `lam_sdf_brick/sdf_mesh_bake.lay`) — and fully reproducible from the
 files in `../literature`. The brick files themselves (~37 MB) are not
-committed (see `.gitignore` here); generate them locally (under a minute on a 10-core machine,
-numpy only; distance queries use every core, or `$LAMINATE_BAKE_WORKERS` processes):
+committed (see `.gitignore` here); generate them locally:
 
 ```bash
-python3 scripts/bake_reference_bricks.py                  # bake + check all
-python3 scripts/bake_reference_bricks.py --only npl4b     # one hull
-python3 scripts/bake_reference_bricks.py --check-only     # re-check existing files
-lamx sdf bake --help                                      # native Rust mesh-to-SDFBrick baker (crates/lam-sdf)
+bazel run -c opt //crates/lam-sdf:bake_reference_bricks                       # bake + check all 13
+bazel run -c opt //crates/lam-sdf:bake_reference_bricks -- --only npl4b       # one hull
+bazel run -c opt //crates/lam-sdf:bake_reference_bricks -- --check-only       # re-check existing files
+lamx sdf bake --help                                                          # native Rust mesh-to-SDFBrick baker (crates/lam-sdf)
 ```
 
 | Brick | Source | Origin (x = 0) |

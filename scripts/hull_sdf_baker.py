@@ -31,7 +31,7 @@ import time
 
 import numpy as np
 
-from sdf_brick_py import pad_3d_quadratic_linear
+from sdf_brick_py import pad_3d_quadratic_linear, read_two_level_brick_laminate
 
 # Chine's frame for bricks: -X bow, +Y starboard, +Z up, metres.
 CHINE_FRAME = {"forward": "-x", "starboard": "+y", "up": "+z", "units": "m"}
@@ -769,3 +769,147 @@ def sample_two_level_phi_vec(brick, P, use_f32=True):
 
         out[cm] = _sample_level(coarse, brick["coarse_dims"], brick["coarse_origin"], brick["coarse_spacing"], P[cm], coarse_base)
     return out
+
+
+# =============================================================================
+# Brick accuracy verification gates (shared with `scripts/bake_cad_bricks.py`)
+# =============================================================================
+
+COARSE_FACTOR = 2
+GATE_IN_BAND_P50_OVER_H = 0.02
+GATE_IN_BAND_P99_OVER_H = 0.30
+GATE_IN_BAND_MAX_OVER_H = 0.50
+GATE_OUTSIDE_FAR_REL_MAX = 0.10
+GATE_VOLUME_REL_MAX = 0.02
+
+
+def _near_surface_points(hull, n, spread, rng):
+    """Random points within `spread` of random boundary triangles (area-weighted)."""
+    T = hull.tris
+    area = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+    k = rng.choice(T.shape[0], size=n, p=area / area.sum())
+    r1, r2 = rng.random(n), rng.random(n)
+    s = np.sqrt(r1)
+    bary = np.stack([1 - s, s * (1 - r2), s * r2], axis=1)
+    pts = np.einsum("ki,kij->kj", bary, T[k])
+    return pts + rng.uniform(-spread, spread, size=(n, 3))
+
+
+def check_brick(
+    name,
+    hull,
+    info,
+    base,
+    n_pts=20000,
+    seed=0,
+    max_band_p50_over_h=GATE_IN_BAND_P50_OVER_H,
+    max_band_p99_over_h=GATE_IN_BAND_P99_OVER_H,
+    max_band_max_over_h=GATE_IN_BAND_MAX_OVER_H,
+    max_outside_far_rel=GATE_OUTSIDE_FAR_REL_MAX,
+    max_vol_rel=GATE_VOLUME_REL_MAX,
+):
+    rng = np.random.default_rng(seed)
+    br = read_two_level_brick_laminate(base)
+    h = br["fine_spacing"][0]
+    band = br["band"]
+    lo = np.array(br["fine_origin"])
+    hi = lo + (np.array(br["fine_dims"]) - 1) * h
+    c_lo = np.array(br["coarse_origin"])
+    c_hi = c_lo + (np.array(br["coarse_dims"]) - 1) * np.array(br["coarse_spacing"])
+    results = {}
+    failures = []
+
+    P = np.concatenate([
+        _near_surface_points(hull, n_pts, 2.0 * band, rng),
+        rng.uniform(lo, hi, size=(n_pts, 3)),
+        rng.uniform(c_lo, c_hi, size=(n_pts, 3)),
+    ])
+    P[:, 1] = np.abs(P[:, 1])
+    phi_x = hull.signed_distance(P)
+    phi_b = sample_two_level_phi_vec(br, P, use_f32=True)
+    slot = fine_slot_vec(br, P)
+    a = np.abs(phi_x)
+
+    in_band = a < band
+    miss = int((in_band & (slot < 0)).sum())
+    results["in_band_points"] = int(in_band.sum())
+    results["in_band_not_in_stored_block"] = miss
+    if results["in_band_points"] == 0:
+        failures.append("in_band_points == 0")
+    if miss != 0:
+        failures.append(f"in_band_not_in_stored_block={miss} > 0")
+    err_band = np.abs(phi_b - phi_x)[in_band]
+    if err_band.size > 0:
+        results["in_band_abs_err_p50_over_h"] = float(np.percentile(err_band, 50) / h)
+        results["in_band_abs_err_p99_over_h"] = float(np.percentile(err_band, 99) / h)
+        results["in_band_abs_err_max_over_h"] = float(err_band.max() / h)
+    else:
+        results["in_band_abs_err_p50_over_h"] = float("inf")
+        results["in_band_abs_err_p99_over_h"] = float("inf")
+        results["in_band_abs_err_max_over_h"] = float("inf")
+    if results["in_band_abs_err_p50_over_h"] > max_band_p50_over_h:
+        failures.append(
+            f"in_band_abs_err_p50_over_h={results['in_band_abs_err_p50_over_h']:.4f} > {max_band_p50_over_h}"
+        )
+    if results["in_band_abs_err_p99_over_h"] > max_band_p99_over_h:
+        failures.append(
+            f"in_band_abs_err_p99_over_h={results['in_band_abs_err_p99_over_h']:.4f} > {max_band_p99_over_h}"
+        )
+    if results["in_band_abs_err_max_over_h"] > max_band_max_over_h:
+        failures.append(
+            f"in_band_abs_err_max_over_h={results['in_band_abs_err_max_over_h']:.4f} > {max_band_max_over_h}"
+        )
+
+    far = a > h
+    wrong_sign = int((far & (np.sign(phi_b) != np.sign(phi_x))).sum())
+    results["sign_wrong_beyond_h"] = wrong_sign
+    if wrong_sign != 0:
+        failures.append(f"sign_wrong_beyond_h={wrong_sign} > 0")
+
+    out_far = (phi_x > band)
+    rel = np.abs(phi_b - phi_x)[out_far] / phi_x[out_far]
+    results["outside_beyond_band_rel_err_max"] = float(rel.max()) if rel.size else 0.0
+    if results["outside_beyond_band_rel_err_max"] > max_outside_far_rel:
+        failures.append(
+            f"outside_beyond_band_rel_err_max={results['outside_beyond_band_rel_err_max']:.4f} > {max_outside_far_rel}"
+        )
+    in_far = (phi_x < -band)
+    rel_in = np.abs(phi_b - phi_x)[in_far] / -phi_x[in_far]
+    results["inside_beyond_band_rel_err_max"] = float(rel_in.max()) if rel_in.size else 0.0
+
+    (x0, _, z0), (x1, y1, _) = hull.box
+    edges = [(x0, x1), (0.0, y1 + h), (z0, 0.0)]
+    mids, cell = [], 1.0
+    for a_e, b_e in edges:
+        nc = max(1, int(round((b_e - a_e) / (0.5 * h))))
+        gc = (b_e - a_e) / nc
+        mids.append(a_e + (np.arange(nc) + 0.5) * gc)
+        cell *= gc
+    xm, ym, zm = mids
+    vol = 0.0
+    for xi in range(0, xm.size, 64):
+        X, Y, Z = np.meshgrid(xm[xi : xi + 64], ym, zm, indexing="ij")
+        Q = np.stack([X, Y, Z], -1).reshape(-1, 3)
+        vol += float((sample_two_level_phi_vec(br, Q) < 0).sum()) * cell
+    vol *= 2.0
+    v_pl = hull.volume_below(0.0)
+    results["volume_brick_m3"] = vol
+    results["volume_table_m3"] = v_pl
+    results["volume_brick_vs_table_rel"] = vol / v_pl - 1.0
+    if "volume_ref_m3" in info:
+        results["volume_table_vs_ref_rel"] = v_pl / info["volume_ref_m3"] - 1.0
+    if abs(results["volume_brick_vs_table_rel"]) > max_vol_rel:
+        failures.append(
+            f"|volume_brick_vs_table_rel|={abs(results['volume_brick_vs_table_rel']):.4f} > {max_vol_rel}"
+        )
+
+    results["gates"] = {
+        "in_band_abs_err_p50_over_h_max": max_band_p50_over_h,
+        "in_band_abs_err_p99_over_h_max": max_band_p99_over_h,
+        "in_band_abs_err_max_over_h_max": max_band_max_over_h,
+        "outside_beyond_band_rel_err_max": max_outside_far_rel,
+        "volume_brick_vs_table_rel_max": max_vol_rel,
+    }
+    results["failures"] = failures
+    results["ok"] = len(failures) == 0
+    return results

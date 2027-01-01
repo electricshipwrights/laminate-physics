@@ -809,20 +809,6 @@ def build_tgv_initial_fields(N: int, u0: float = 0.08, re_num: float = 1600.0):
 LES_CORPUS = os.path.join(os.path.dirname(SCRIPT_DIR), "lam_les", "les.lay")
 
 
-def ensure_wigley_brick(repo_root: str | None = None) -> str:
-    """Ensures `validation/bricks/wigley_kajitani` exists, baking it if missing."""
-    import subprocess
-
-    root = repo_root or os.path.dirname(SCRIPT_DIR)
-    base = os.path.join(root, "validation", "bricks", "wigley_kajitani")
-    needed = (f"{base}.json", f"{base}.pool.bin", f"{base}.blocks.bin", f"{base}.coarse.bin")
-    if not all(os.path.isfile(p) for p in needed):
-        bake_script = os.path.join(root, "scripts", "bake_reference_bricks.py")
-        print(f"Baking missing reference brick via `{bake_script} --only wigley_kajitani`...")
-        subprocess.run([sys.executable, bake_script, "--only", "wigley_kajitani"], check=True)
-    return base
-
-
 def eq19_grid(rho, ux, uy, uz):
     """Vectorized D3Q19 equilibrium matching `stdlib/lbm.lam` flat 19-float layout."""
     import numpy as np

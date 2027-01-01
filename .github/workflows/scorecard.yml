@@ -42,7 +42,7 @@ jobs:
 
       - name: Bake the reference and CAD bricks
         run: |
-          python3 scripts/bake_reference_bricks.py
+          bazel run -c opt //crates/lam-sdf:bake_reference_bricks
           python3 scripts/bake_cad_bricks.py
 
       - name: Run, score and render

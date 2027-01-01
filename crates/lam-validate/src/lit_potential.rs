@@ -279,7 +279,7 @@ fn load_brick_file(opts: &ValidateOptions, brick_name: &str) -> Result<SdfBrickA
         .join(format!("validation/bricks/{brick_name}.json"));
     if !path.is_file() {
         return Err(format!(
-            "missing required baked SDF brick `{}` (run scripts/bake_reference_bricks.py / bake_cad_bricks.py to populate validation/bricks/)",
+            "missing required baked SDF brick `{}` (run `bazel run -c opt //crates/lam-sdf:bake_reference_bricks` or `scripts/bake_cad_bricks.py` to populate validation/bricks/)",
             path.display()
         ));
     }
