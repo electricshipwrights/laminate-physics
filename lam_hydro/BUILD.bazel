@@ -1,4 +1,4 @@
-load("//bazel:lam.bzl", "lam_corpus", "lam_kernel")
+load("//bazel:lam.bzl", "lam_corpus")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -21,24 +21,6 @@ lam_corpus(
     ],
     has_grad = True,
 )
-
-# Prebuilt C99 f64 kernel runners shared across M1 validation and P1-9 hydro tests
-[
-    lam_kernel(
-        name = entry + "_f64",
-        corpus = "hydrostatics.lay",
-        deps = [":hydrostatics_lib"],
-        entry = entry,
-        io_dtype = "f64",
-        allow_cli_dims = True,
-    )
-    for entry in [
-        "hydro_mesh_eval",
-        "hydro_mesh_eq_1dof",
-        "hydro_mesh_eq_2dof",
-        "hydro_mesh_gz_curve",
-    ]
-]
 
 lam_corpus(
     name = "hull_roll_opt",

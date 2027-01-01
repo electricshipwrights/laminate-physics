@@ -13,7 +13,7 @@ Laminate Physics includes a Bazel 8 (Bzlmod) build and test graph designed to el
 
 [`.bazelrc`](../.bazelrc) configures three shared caches under `~/.cache/laminate-physics-bazel/`:
 
-1. **`--disk_cache=~/.cache/laminate-physics-bazel/disk-cache`** — content-addressed cache of all build outputs (prebuilt `lam_kernel` / `lam_pipeline` binaries, `lam_rust_codegen` / `rules_rust` crates) and test verdicts (`vm`, `c99`, `metal`, `grad`, `rust`, focused tests, validations).
+1. **`--disk_cache=~/.cache/laminate-physics-bazel/disk-cache`** — content-addressed cache of all build outputs (prebuilt `lam_kernel` binaries, `lam_rust_codegen` / `rules_rust` crates) and test verdicts (`vm`, `c99`, `metal`, `grad`, `rust`, focused tests, validations).
 2. **`--repository_cache=~/.cache/laminate-physics-bazel/repo-cache`** — shared download cache for external repositories and the SHA-256–pinned Laminate compiler source tarball (pinned in [`laminate.toml`](../laminate.toml)).
 3. **`lam-bin/`** — compiled pinned `lam` CLI binary keyed by `<os>-<arch>-<commit>` so new worktrees skip `go build`.
 
@@ -108,15 +108,13 @@ bazel test -c opt --config=rust //...
 bazel build //:studio_lamps
 ```
 
-## Prebuilt Kernels, Pipelines, and Interactive Runs
+## Prebuilt Kernels and Interactive Runs
 
-Kernels and multi-stage pipelines declared with `lam_kernel` / `lam_pipeline` compile in parallel as Bazel build actions and are cached across worktrees. Metal binaries embed their MSL source directly (no hardcoded build paths), making them fully relocatable across the disk cache.
-
-Python tests and runnable targets declared with `lam_py_test` / `lam_py_binary` automatically receive `LAM_PREBUILT_MANIFEST`, which [`scripts/lam_sim.py`](../scripts/lam_sim.py) uses to stage prebuilt binaries instead of invoking `lam compile` + `clang` at runtime:
+Standalone C99 kernels declared with `lam_kernel` compile in parallel as Bazel build actions and are cached across worktrees:
 
 ```bash
-# Build prebuilt kernels directly
-bazel build //lam_hydro:hydro_mesh_eq_2dof_f64
+# Build a prebuilt C99 kernel directly
+bazel build //lam_sdf_foil:h105_sdf2_f64
 
 # Run M1 validation interactively via the native Rust CLI
 bazel run -c opt //:lamx -- validate run m1

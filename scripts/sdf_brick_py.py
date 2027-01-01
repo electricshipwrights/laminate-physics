@@ -365,39 +365,6 @@ def build_two_level_brick_py(
     }
 
 
-def read_two_level_brick_laminate(base_path: str):
-    """Reads a Chine `SDFBrick.writeLaminate` format-v2 two-level brick (`base.json`, `.blocks.bin`, `.pool.bin`, `.coarse.bin`)."""
-    import json
-
-    with open(f"{base_path}.json", "r", encoding="utf-8") as f:
-        meta = json.load(f)
-    if meta.get("formatVersion") != 2 or "coarse" not in meta:
-        raise ValueError(f"{base_path}.json is not a format-v2 two-level SDF brick")
-    c = meta["coarse"]
-    slots = np.fromfile(f"{base_path}.blocks.bin", dtype="<i4")
-    pool_f32 = np.fromfile(f"{base_path}.pool.bin", dtype="<f4")
-    coarse_f32 = np.fromfile(f"{base_path}.coarse.bin", dtype="<f4")
-    return {
-        "fine_dims": tuple(meta["dims"]),
-        "fine_origin": tuple(meta["origin"]),
-        "fine_spacing": tuple(meta["spacing"]),
-        "block_size": int(meta["blockSize"]),
-        "block_dims": tuple(meta["blockDims"]),
-        "coarse_dims": tuple(c["dims"]),
-        "coarse_origin": tuple(c["origin"]),
-        "coarse_spacing": tuple(c["spacing"]),
-        "sym_axis": int(meta["symAxis"]),
-        "sym_value": float(meta["symValue"]),
-        "band": float(meta.get("band", 0.0)),
-        "frame": meta.get("frame"),
-        "slots": slots,
-        "pool_f64": pool_f32.astype(np.float64),
-        "pool_f32": pool_f32,
-        "coarse_f64": coarse_f32.astype(np.float64),
-        "coarse_f32": coarse_f32,
-    }
-
-
 def sample_two_level_brick_py(brick: dict, cg, pivot, rot_t, demi_off: float, pos):
     """Exact 64-bit `(phi, grad_world)` reference matching `stdlib/sdf_brick.lay`'s `sampleTwoLevelPoints` & Chine's `SDFBrick.sample`."""
     dx, dy, dz = pos[0] - cg[0], pos[1] - cg[1], pos[2] - cg[2]
@@ -497,14 +464,4 @@ def sample_two_level_brick_py(brick: dict, cg, pivot, rot_t, demi_off: float, po
     gwy = r1[1] * gbx + r2[1] * gby + r3[1] * gbz
     gwz = r1[2] * gbx + r2[2] * gby + r3[2] * gbz
     return phi, (gwx, gwy, gwz)
-
-
-def shift_brick_origin(brick: dict, dx: float, dy: float, dz: float) -> dict:
-    """Return a shallow copy of a two-level SDF brick with fine/coarse origins shifted by `(dx, dy, dz)`."""
-    out = dict(brick)
-    fo = brick["fine_origin"]
-    co = brick["coarse_origin"]
-    out["fine_origin"] = (float(fo[0]) + dx, float(fo[1]) + dy, float(fo[2]) + dz)
-    out["coarse_origin"] = (float(co[0]) + dx, float(co[1]) + dy, float(co[2]) + dz)
-    return out
 

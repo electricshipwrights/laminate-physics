@@ -1,82 +1,23 @@
 #!/usr/bin/env python3
 """
-Laminate v2 simulation & pipeline runner builder for `laminate-physics`.
+Minimal C99 Laminate kernel compiler & binary-I/O runner builder for Python fixture generators
+(`scripts/gen_lam_hullwave*.py` and `bazel/lam_build_tool.py`).
 
-Bridges Laminate v2's `lam compile -corpus <file.lay> -entry <kernel> -out <dir>`
-to the packed float32 binary-I/O simulation drivers used across `scripts/run_*.py`
-and `scripts/gen_*.py`:
-
-  - `compile_kernel(...)`   -> `bench_c`, `bench_metal`, and optional `sim_c` / `sim_metal`
-  - `compile_pipeline(...)` -> `pipe_c`, `pipe_metal`, and combined `pipeline.metal`
-  - `compile_kernel_objects(...)` -> reusable per-kernel C99 & Metal `.o` modules (for 6-DOF FSI)
-
-All multi-step Metal runners (`sim_metal`, `pipe_metal`) batch dispatches into
-shared `MTLCommandBuffer`s with cached scratch `MTLBuffer`s and report hardware
-`GPUEndTime - GPUStartTime` (`gpu_ms`) alongside wall time (`wall_ms`).
+Bridges `lam compile -corpus <file.lay> -entry <kernel> -out <dir>` to packed f32/f64
+binary-I/O `bench_c` (and optional `sim_c`) executables, staging prebuilt artifacts from
+`LAM_PREBUILT_MANIFEST` when present.
 """
 from __future__ import annotations
 
-import bisect
-import ctypes
 import json
-import math
 import os
 import re
 import shutil
 import stat
 import subprocess
-import sys
 from dataclasses import dataclass
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STDLIB_DIR = os.path.join(ROOT, "stdlib")
-
-
-def _escape_c_string_chunk(text: str) -> str:
-    out: list[str] = []
-    for ch in text:
-        code = ord(ch)
-        if ch == "\\":
-            out.append("\\\\")
-        elif ch == '"':
-            out.append('\\"')
-        elif ch == "\n":
-            out.append("\\n")
-        elif ch == "\r":
-            out.append("\\r")
-        elif ch == "\t":
-            out.append("\\t")
-        elif 32 <= code <= 126:
-            out.append(ch)
-        else:
-            for b in ch.encode("utf-8"):
-                out.append(f"\\{b:03o}")
-    return "".join(out)
-
-
-def emit_embedded_msl_source(metal_path: str, var_prefix: str = "_lam_msl") -> list[str]:
-    """
-    Embeds a `.metal` shader file into generated Objective-C source as chunked C string
-    literals so compiled Metal runners (`bench_metal`, `sim_metal`, `pipe_metal`, `mod_m.o`)
-    contain zero absolute build paths and are 100% relocatable across Bazel disk caches
-    and git worktrees.
-    """
-    with open(metal_path, "r", encoding="utf-8") as f:
-        text = f.read()
-    chunk_size = 2048
-    chunks = [text[i : i + chunk_size] for i in range(0, len(text), chunk_size)] or [""]
-    lines = [f"static const char* const {var_prefix}_chunks[] = {{"]
-    for chunk in chunks:
-        lines.append(f'    "{_escape_c_string_chunk(chunk)}",')
-    lines.append("};")
-    lines.append(f"static NSString* {var_prefix}_source(void) {{")
-    lines.append(f"    NSMutableString* s = [NSMutableString stringWithCapacity:{len(text) + 1}u];")
-    lines.append(f"    for (size_t i = 0; i < {len(chunks)}u; i++) {{")
-    lines.append(f"        [s appendString:[NSString stringWithUTF8String:{var_prefix}_chunks[i]]];")
-    lines.append("    }")
-    lines.append("    return s;")
-    lines.append("}")
-    return lines
 
 
 def _normalize_corpus_rel(corpus_lay: str) -> str:
@@ -91,11 +32,6 @@ def _normalize_corpus_rel(corpus_lay: str) -> str:
     if len(parts) >= 2:
         return "/".join(parts[-2:])
     return os.path.basename(ap)
-
-
-def _canonical_schedule(schedule: str) -> str:
-    unique, steps = parse_schedule(schedule)
-    return ",".join(f"{unique[uidx]}:{rep}" for uidx, rep in steps)
 
 
 def _load_prebuilt_manifests() -> list[tuple[str, dict]]:
@@ -149,20 +85,13 @@ def _try_stage_prebuilt_kernel(
     build_sim: bool,
     io_dtype: str,
     allow_cli_dims: bool,
-    want_metal: bool,
 ) -> bool:
     manifests = _load_prebuilt_manifests()
     if not manifests:
         return False
     corpus_rel = _normalize_corpus_rel(corpus_lay)
-    req_bins = ["bench_c"]
-    if want_metal:
-        req_bins.append("bench_metal")
-    if build_sim:
-        req_bins.append("sim_c")
-        if want_metal:
-            req_bins.append("sim_metal")
-    optional_files = ["kernel.h", "kernel.c", "kernel.metal", "bench_c", "bench_metal", "sim_c", "sim_metal"]
+    req_bins = ["bench_c"] + (["sim_c"] if build_sim else [])
+    optional_files = ["kernel.h", "kernel.c", "bench_c", "sim_c"]
 
     for manifest_dir, data in manifests:
         for item in data.get("kernels", ()):
@@ -176,8 +105,6 @@ def _try_stage_prebuilt_kernel(
                 continue
             if build_sim and not bool(item.get("build_sim", False)):
                 continue
-            if want_metal and not bool(item.get("has_metal", False)):
-                continue
             src_dir = _resolve_prebuilt_dir(manifest_dir, item.get("dir", ""))
             if not all(os.path.isfile(os.path.join(src_dir, b)) for b in req_bins):
                 continue
@@ -186,102 +113,12 @@ def _try_stage_prebuilt_kernel(
     return False
 
 
-def _try_stage_prebuilt_pipeline(
-    corpus_lay: str,
-    schedule: str,
-    n_cells: int,
-    out_dir: str,
-    want_metal: bool,
-) -> tuple[str, str] | None:
-    manifests = _load_prebuilt_manifests()
-    if not manifests:
-        return None
-    corpus_rel = _normalize_corpus_rel(corpus_lay)
-    canon_sched = _canonical_schedule(schedule)
-    req_bins = ["pipe_c"] + (["pipe_metal"] if want_metal else [])
-    optional_files = ["pipe_c", "pipe_metal", "pipeline.metal"]
-
-    for manifest_dir, data in manifests:
-        for item in data.get("pipelines", ()):
-            if item.get("corpus") != corpus_rel:
-                continue
-            if int(item.get("n_cells", -1)) != int(n_cells):
-                continue
-            if _canonical_schedule(item.get("schedule", "")) != canon_sched:
-                continue
-            if want_metal and not bool(item.get("has_metal", False)):
-                continue
-            src_dir = _resolve_prebuilt_dir(manifest_dir, item.get("dir", ""))
-            if not all(os.path.isfile(os.path.join(src_dir, b)) for b in req_bins):
-                continue
-            _stage_prebuilt_files(src_dir, out_dir, optional_files)
-            pipe_c_bin = os.path.join(out_dir, "pipe_c")
-            pipe_m_bin = os.path.join(out_dir, "pipe_metal") if want_metal else ""
-            return pipe_c_bin, pipe_m_bin
-    return None
-
-
 def _clang_cmd() -> list[str]:
     clt = "/Library/Developer/CommandLineTools/usr/bin/clang"
     sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
     if os.path.isfile(clt) and os.path.isdir(sdk):
         return [clt, "-isysroot", sdk]
     return ["clang"]
-
-
-class Vec3F64(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("z", ctypes.c_double)]
-
-
-def enc_i32(n: int) -> dict:
-    return {"int": int(n)}
-
-
-def enc_pair(xs: list) -> object:
-    acc = xs[-1]
-    for x in reversed(xs[:-1]):
-        acc = {"pair": [x, acc]}
-    return acc
-
-
-def enc_v3(v) -> dict:
-    if isinstance(v, ctypes.Structure):
-        return enc_pair([float(v.x), float(v.y), float(v.z)])
-    return enc_pair([float(v[0]), float(v[1]), float(v[2])])
-
-
-def enc_struct(s: ctypes.Structure) -> object:
-    """Encode a `ctypes.Structure` into Laminate fixture JSON nested `{"pair": [...]}` format."""
-    vals = []
-    for name, ftype in s._fields_:
-        v = getattr(s, name)
-        if isinstance(v, ctypes.Structure):
-            vals.append(enc_struct(v))
-        elif ftype in (ctypes.c_int32, ctypes.c_int64, ctypes.c_uint32, ctypes.c_int):
-            vals.append(enc_i32(int(v)))
-        else:
-            vals.append(float(v))
-    return enc_pair(vals)
-
-
-def compile_c_so(lam_bin: str, corpus: str, entry: str, work_dir: str) -> ctypes.CDLL:
-    """Compile a Laminate kernel's C99 backend into a shared library and load via ctypes."""
-    tag = entry.replace(".", "_")
-    ed = os.path.join(work_dir, tag)
-    os.makedirs(ed, exist_ok=True)
-    subprocess.run(
-        [lam_bin, "compile", "-corpus", corpus, "-entry", entry, "-out", ed],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    so_ext = ".dylib" if sys.platform == "darwin" else ".so"
-    so_path = os.path.join(ed, f"lib{tag}{so_ext}")
-    subprocess.run(
-        [*_clang_cmd(), "-O3", "-ffp-contract=off", "-shared", "-fPIC", os.path.join(ed, "kernel.c"), "-o", so_path, "-lm"],
-        check=True,
-    )
-    return ctypes.CDLL(so_path)
 
 
 @dataclass
@@ -298,7 +135,6 @@ class ParamSpec:
     is_buf: bool
     is_const: bool
     dim_expr: str = ""
-    elem_bytes: int = 0
 
 
 @dataclass
@@ -308,8 +144,6 @@ class KernelABI:
     inputs: list[ParamSpec]
     outputs: list[ParamSpec]
     structs: dict[str, list[FieldSpec]]
-    pso_names: list[str]
-    metal_path: str = ""
 
 
 def _is_aux_state_param(name: str) -> bool:
@@ -324,10 +158,6 @@ def _is_aux_state_param(name: str) -> bool:
 
 
 def _detect_aux_pairs(abi: KernelABI) -> list[tuple[int, int, ParamSpec]]:
-    """Detect explicit persistent auxiliary ping-pong buffers via positional 1-to-1 match (`pi == oi`)
-    between extra output `oi >= 1` and extra input `pi >= 1` with matching `(c_type, dim_expr)` and
-    an explicit aux/state parameter name (e.g. `kw` for k-omega SST `(k, omega)`).
-    """
     pairs: list[tuple[int, int, ParamSpec]] = []
     for oi, outp in enumerate(abi.outputs[1:], start=1):
         if not outp.is_buf or oi >= len(abi.inputs):
@@ -371,14 +201,6 @@ def count_leaves(c_type: str, structs: dict[str, list[FieldSpec]]) -> int:
         n = count_leaves(f.c_type, structs)
         total += n * (f.array_len if f.array_len > 0 else 1)
     return total
-
-
-def is_all_float32(c_type: str, structs: dict[str, list[FieldSpec]]) -> bool:
-    if c_type == "float":
-        return True
-    if c_type in _PRIM_TYPES:
-        return False
-    return all(is_all_float32(f.c_type, structs) for f in structs[c_type])
 
 
 def emit_read_val(
@@ -453,8 +275,10 @@ def emit_write_val(
 
 
 def parse_c_abi(out_dir: str) -> KernelABI:
-    h_text = open(os.path.join(out_dir, "kernel.h"), encoding="utf-8").read()
-    bc_text = open(os.path.join(out_dir, "bench_c.c"), encoding="utf-8").read()
+    with open(os.path.join(out_dir, "kernel.h"), encoding="utf-8") as f:
+        h_text = f.read()
+    with open(os.path.join(out_dir, "bench_c.c"), encoding="utf-8") as f:
+        bc_text = f.read()
     structs = parse_structs(h_text)
 
     pm = re.search(r"void\s+(\w+)\s*\(([^)]+)\)\s*;", h_text)
@@ -473,7 +297,6 @@ def parse_c_abi(out_dir: str) -> KernelABI:
         if rp.startswith("int32_t dim_"):
             dims.append(rp.split()[-1])
             continue
-        # Output params are named out_<k>
         m_ptr = re.match(r"^(const\s+)?(\w+)\*\s*(?:restrict\s+)?(\w+)$", rp)
         if m_ptr:
             is_const = bool(m_ptr.group(1))
@@ -487,7 +310,6 @@ def parse_c_abi(out_dir: str) -> KernelABI:
             ty, nm = parts[-2], parts[-1]
             inputs.append(ParamSpec(nm, ty, is_buf=False, is_const=True))
 
-    # Extract dim expressions from bench_c.c calloc lines for buffer inputs/outputs
     for idx, inp in enumerate(inputs):
         if inp.is_buf:
             cm = re.search(rf"_in_{idx}\s*=\s*\([^)]+\)calloc\(\(size_t\)\((.+?)\),\s*sizeof\(", bc_text)
@@ -499,162 +321,7 @@ def parse_c_abi(out_dir: str) -> KernelABI:
             outp.is_buf = True
             outp.dim_expr = cm.group(1)
 
-    return KernelABI(fn_name=fn_name, dims=dims, inputs=inputs, outputs=outputs, structs=structs, pso_names=[])
-
-
-def parse_metal_abi(out_dir: str) -> tuple[KernelABI, str]:
-    bm_text = open(os.path.join(out_dir, "bench_metal.m"), encoding="utf-8").read()
-    main_idx = bm_text.index("\nint main(")
-    driver_src = bm_text[:main_idx]
-    main_src = bm_text[main_idx:]
-
-    structs = parse_structs(driver_src)
-    pm = re.search(r"static\s+void\s+(\w+)_metal_run\s*\(([^)]+)\)\s*\{", driver_src)
-    if not pm:
-        raise RuntimeError(f"Could not parse _metal_run prototype from {out_dir}/bench_metal.m")
-    fn_name = pm.group(1)
-    raw_params = [p.strip() for p in pm.group(2).split(",")]
-
-    dims: list[str] = []
-    inputs: list[ParamSpec] = []
-    outputs: list[ParamSpec] = []
-
-    for rp in raw_params[3:]:  # skip dev, queue, psos
-        if rp.endswith("fault_bits"):
-            continue
-        if rp.startswith("int32_t dim_"):
-            dims.append(rp.split()[-1])
-            continue
-        if rp.startswith("id<MTLBuffer>"):
-            nm = rp.split()[-1]
-            if nm.startswith("out_"):
-                outputs.append(ParamSpec(nm, "", is_buf=True, is_const=False))
-            else:
-                inputs.append(ParamSpec(nm, "", is_buf=True, is_const=True))
-        elif "*" in rp:
-            m_ptr = re.match(r"^(\w+)\*\s*(\w+)$", rp)
-            if not m_ptr:
-                raise RuntimeError(f"Unrecognized Metal pointer param: {rp}")
-            outputs.append(ParamSpec(m_ptr.group(2), m_ptr.group(1), is_buf=False, is_const=False))
-        else:
-            parts = rp.split()
-            inputs.append(ParamSpec(parts[-1], parts[-2], is_buf=False, is_const=True))
-
-    # Match C ABI element types to Metal structs (same struct names, float/df64 leaves!)
-    c_abi = parse_c_abi(out_dir)
-    for m_in, c_in in zip(inputs, c_abi.inputs):
-        if m_in.is_buf:
-            m_in.c_type = c_in.c_type
-            # Map double -> float/df64 via elem_bytes from main_src
-    for m_out, c_out in zip(outputs, c_abi.outputs):
-        if m_out.is_buf:
-            m_out.c_type = c_out.c_type
-
-    for idx, inp in enumerate(inputs):
-        if inp.is_buf:
-            bm = re.search(rf"_in_{idx}\s*=\s*\[dev newBufferWithLength:\(NSUInteger\)\((.+?)\)\s*\*\s*(\d+)u", main_src)
-            if bm:
-                inp.dim_expr = bm.group(1)
-                inp.elem_bytes = int(bm.group(2))
-                if inp.c_type == "double":
-                    inp.c_type = "uint64_t" if inp.elem_bytes == 8 else "float"
-    for idx, outp in enumerate(outputs):
-        if outp.is_buf:
-            bm = re.search(rf"_out_{idx}\s*=\s*\[dev newBufferWithLength:\(NSUInteger\)\((.+?)\)\s*\*\s*(\d+)u", main_src)
-            if bm:
-                outp.dim_expr = bm.group(1)
-                outp.elem_bytes = int(bm.group(2))
-                if outp.c_type == "double":
-                    outp.c_type = "uint64_t" if outp.elem_bytes == 8 else "float"
-
-    pso_names = re.findall(r'newFunctionWithName:@"([^"]+)"', main_src)
-    metal_path = os.path.join(out_dir, "kernel.metal")
-    return (
-        KernelABI(
-            fn_name=fn_name,
-            dims=dims,
-            inputs=inputs,
-            outputs=outputs,
-            structs=structs,
-            pso_names=pso_names,
-            metal_path=metal_path,
-        ),
-        driver_src,
-    )
-
-
-def _patch_metal_driver_for_batching(driver_src: str, fn_name: str) -> str:
-    """
-    Rewrites `static void <fn>_metal_run(...)` into `static void <fn>_metal_encode(...)`
-    taking caller-managed `(cb_ptr, enc_ptr, fault_buf)` and caching intermediate
-    scratch `MTLBuffer`s (`static id<MTLBuffer> buf_K`) so multi-step loops execute
-    back-to-back on the GPU with zero per-step buffer allocations or CPU flushes.
-    """
-    run_sig = re.search(rf"static\s+void\s+{re.escape(fn_name)}_metal_run\s*\(([^)]+)\)\s*\{{", driver_src)
-    if not run_sig:
-        raise RuntimeError(f"Could not find {fn_name}_metal_run in Metal driver")
-
-    prefix = driver_src[: run_sig.start()]
-    body = driver_src[run_sig.end() :]
-    old_params = run_sig.group(1)
-    new_params = (
-        "id<MTLDevice> dev, id<MTLCommandQueue> queue, id<MTLCommandBuffer>* _cb_ptr, "
-        "id<MTLComputeCommandEncoder>* _enc_ptr, id<MTLBuffer> fault_buf, "
-        + ", ".join(p.strip() for p in old_params.split(",")[2:])
-    )
-
-    # Remove per-call fault_buf / cb / enc locals
-    body = re.sub(
-        r"\s*id<MTLBuffer>\s+fault_buf\s*=\s*\[dev newBufferWithLength:sizeof\(uint32_t\)[^\n]+\n\s*\*\(uint32_t\*\)\[fault_buf contents\]\s*=\s*0u;\n",
-        "\n",
-        body,
-        count=1,
-    )
-    body = re.sub(
-        r"\s*id<MTLCommandBuffer>\s+cb\s*=\s*nil;\n\s*id<MTLComputeCommandEncoder>\s+enc\s*=\s*nil;\n",
-        "\n",
-        body,
-        count=1,
-    )
-
-    # Cache intermediate scratch buffers `id<MTLBuffer> buf_K = nil;` across steps
-    body = re.sub(r"\bid<MTLBuffer>\s+(buf_\d+)\s*=\s*nil;", r"static id<MTLBuffer> \1 = nil;", body)
-    body = re.sub(
-        r"if\s*\((buf_\d+)\s*==\s*nil\)\s*\{\s*\n(\s*NSUInteger\s+_bytes\s*=\s*[^\n]+)\n(\s*\1\s*=\s*\[dev newBufferWithLength:_bytes[^\n]+)\n(\s*)\}",
-        r"{\n\2\n    if (\1 == nil || [\1 length] < _bytes) {\n\3\n    }\n\4}",
-        body,
-    )
-
-    # Route lam_ensure_gpu / [enc ...] / lam_bind_args(enc, ...) / lam_k_*(enc, ...) through *_cb_ptr / *_enc_ptr
-    body = body.replace("lam_ensure_gpu(queue, &cb, &enc);", "lam_ensure_gpu(queue, _cb_ptr, _enc_ptr);")
-    body = body.replace("[enc ", "[(*_enc_ptr) ")
-    body = body.replace("lam_bind_args(enc,", "lam_bind_args((*_enc_ptr),")
-    body = re.sub(r"\b(lam_k_\w+)\(enc,", r"\1((*_enc_ptr),", body)
-
-    # Replace ONLY the final lam_flush_gpu(&cb, &enc) + fault readback at function end
-    # (keep any mid-function flushes if a kernel reads back a host reduction!)
-    body = re.sub(
-        r"\s*lam_flush_gpu\(&cb,\s*&enc\);\s*\n\s*\*fault_bits\s*\|=\s*\*\(const uint32_t\*\)\[fault_buf contents\];\s*\n\}\s*$",
-        "\n}\n",
-        body,
-        count=1,
-    )
-    # Any remaining mid-function flushes use _cb_ptr / _enc_ptr
-    body = body.replace("lam_flush_gpu(&cb, &enc);", "lam_flush_gpu(_cb_ptr, _enc_ptr);")
-
-    # Track hardware GPU time across any mid-kernel flushes (e.g. PCG / adaptive-CFL fold reductions).
-    prefix = "static double _lam_internal_gpu_ms = 0.0;\n" + prefix
-    _flush_pat = "if (*cb != nil) { [*cb commit]; [*cb waitUntilCompleted]; *cb = nil; }"
-    if "lam_flush_gpu(" in prefix:
-        if _flush_pat not in prefix:
-            raise RuntimeError("lam_flush_gpu body changed; update _patch_metal_driver_for_batching timing hook")
-        prefix = prefix.replace(
-            _flush_pat,
-            "if (*cb != nil) { [*cb commit]; [*cb waitUntilCompleted]; _lam_internal_gpu_ms += ((*cb).GPUEndTime - (*cb).GPUStartTime) * 1e3; *cb = nil; }",
-        )
-
-    # Also keep a helper that records GPU time when flushing
-    return prefix + f"static void {fn_name}_metal_encode({new_params}) {{" + body
+    return KernelABI(fn_name=fn_name, dims=dims, inputs=inputs, outputs=outputs, structs=structs)
 
 
 def _parse_dims_map(dims_spec: str, dim_names: list[str]) -> dict[str, int]:
@@ -697,19 +364,6 @@ def _emit_dim_decls(abi: KernelABI, dims_map: dict[str, int], allow_cli_override
     return lines
 
 
-_METAL_LINK_FLAGS = [
-    "-O3",
-    "-ffp-contract=off",
-    "-fobjc-arc",
-    "-framework",
-    "Foundation",
-    "-framework",
-    "Metal",
-    "-framework",
-    "QuartzCore",
-]
-
-
 def _emit_read_all_io(io_c: str) -> list[str]:
     return [
         f"static {io_c}* read_all_io(const char* path, size_t expected) {{",
@@ -726,57 +380,6 @@ def _emit_read_all_io(io_c: str) -> list[str]:
         "    return buf;",
         "}",
     ]
-
-
-def _emit_mtl_compile_options(indent: str = "    ") -> list[str]:
-    return [
-        f"{indent}MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
-        "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
-        f"{indent}if (@available(macOS 15.0, *)) {{",
-        f"{indent}    opts.mathMode = MTLMathModeSafe;",
-        f"{indent}    opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;",
-        f"{indent}}} else {{",
-        f"{indent}    #pragma clang diagnostic push",
-        f'{indent}    #pragma clang diagnostic ignored "-Wdeprecated-declarations"',
-        f"{indent}    opts.fastMathEnabled = NO;",
-        f"{indent}    #pragma clang diagnostic pop",
-        f"{indent}}}",
-        "#else",
-        f"{indent}opts.fastMathEnabled = NO;",
-        "#endif",
-    ]
-
-
-def _emit_flush_timed(fn_name: str = "lam_flush_timed") -> list[str]:
-    return [
-        f"static double {fn_name}(id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc) {{",
-        "    if (*enc != nil) { [*enc endEncoding]; *enc = nil; }",
-        "    double gpu_ms = 0.0;",
-        "    if (*cb != nil) {",
-        "        [*cb commit];",
-        "        [*cb waitUntilCompleted];",
-        "        gpu_ms = ((*cb).GPUEndTime - (*cb).GPUStartTime) * 1e3;",
-        "        *cb = nil;",
-        "    }",
-        "    return gpu_ms;",
-        "}",
-    ]
-
-
-def _emit_mg_extra_dims(extra_dims: list[str], indent: str = "    ", void_tail_when_empty: bool = False) -> list[str]:
-    if not extra_dims:
-        return [f"{indent}(void)tail_in;"] if void_tail_when_empty else []
-    out = [
-        f"{indent}int32_t _mg_x = (int32_t)lroundf(tail_in[0]);",
-        f"{indent}int32_t _mg_y = (int32_t)lroundf(tail_in[1]);",
-        f"{indent}int32_t _mg_z = (int32_t)lroundf(tail_in[2]);",
-    ]
-    for dn in extra_dims:
-        out.extend([
-            f"{indent}_mg_x = (_mg_x + 1) / 2; _mg_y = (_mg_y + 1) / 2; _mg_z = (_mg_z + 1) / 2;",
-            f"{indent}int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
-        ])
-    return out
 
 
 def _emit_io_terms(params: list[ParamSpec], structs: dict[str, list[FieldSpec]]) -> list[str]:
@@ -845,13 +448,11 @@ def _build_c_bench_or_sim(
     ]
     lines.extend(_emit_dim_decls(abi, dims_map, allow_cli_override=allow_cli_dims))
 
-    # Compute total expected input values
     in_terms = _emit_io_terms(abi.inputs, abi.structs)
     lines.append(f"    size_t total_in = {' + '.join(in_terms) if in_terms else '0u'};")
     lines.append(f"    {io_c}* raw_in = total_in > 0 ? read_all_io(in_path, total_in) : NULL;")
     lines.append(f"    const {io_c}* _rp = raw_in;")
 
-    # Allocate & unpack inputs
     call_args = list(abi.dims)
     for i, inp in enumerate(abi.inputs):
         if inp.is_buf:
@@ -867,7 +468,6 @@ def _build_c_bench_or_sim(
             call_args.append(f"_in_{i}")
     lines.append("    free(raw_in);")
 
-    # Allocate outputs
     out_terms = _emit_io_terms(abi.outputs, abi.structs)
     for i, outp in enumerate(abi.outputs):
         if outp.is_buf:
@@ -958,209 +558,6 @@ def _build_c_bench_or_sim(
     return bin_path
 
 
-def _build_metal_bench_or_sim(
-    out_dir: str,
-    abi: KernelABI,
-    driver_src: str,
-    dims_map: dict[str, int],
-    mode: str,
-    io_dtype: str = "f32",
-    allow_cli_dims: bool = False,
-) -> str:
-    """Builds `bench_metal` (mode='bench') or `sim_metal` (mode='sim') with `<in.bin> <out.bin> [steps] [K=V ...]` CLI."""
-    io_c = "double" if io_dtype == "f64" else "float"
-    patched = _patch_metal_driver_for_batching(driver_src, abi.fn_name)
-    lines = [
-        patched,
-        *emit_embedded_msl_source(abi.metal_path, var_prefix="_lam_msl"),
-        *_emit_flush_timed("lam_flush_timed"),
-        "",
-        *_emit_read_all_io(io_c),
-        "",
-        "int main(int argc, char** argv) {",
-        "    @autoreleasepool {",
-        '        if (argc < 3) { fprintf(stderr, "Usage: %s <in.bin> <out.bin> [iters_or_steps] [DIM=VAL ...]\\n", argv[0]); return 1; }',
-        "        const char* in_path = argv[1];",
-        "        const char* out_path = argv[2];",
-        "        int steps = argc > 3 ? atoi(argv[3]) : 1;",
-        "        if (steps <= 0) steps = 1;",
-        "        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();",
-        "        if (!dev) return 3;",
-        "        NSError* err = nil;",
-        "        NSString* mslSrc = _lam_msl_source();",
-        "        if (!mslSrc) return 4;",
-        *_emit_mtl_compile_options("        "),
-        "        id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];",
-        '        if (!lib) { fprintf(stderr, "Metal lib error: %s\\n", [[err localizedDescription] UTF8String]); return 5; }',
-    ]
-
-    n_psos = max(1, len(abi.pso_names))
-    lines.append(f"        id<MTLComputePipelineState> psos[{n_psos}];")
-    if not abi.pso_names:
-        lines.append("        psos[0] = nil;")
-    else:
-        for i, sn in enumerate(abi.pso_names):
-            lines.append(
-                f'        psos[{i}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{sn}"] error:&err];'
-            )
-            lines.append(f"        if (!psos[{i}]) return 6;")
-    lines.append("        id<MTLCommandQueue> queue = [dev newCommandQueue];")
-    lines.append("        id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];")
-    lines.append("        *(uint32_t*)[fault_buf contents] = 0u;")
-
-    for d_line in _emit_dim_decls(abi, dims_map, allow_cli_override=allow_cli_dims):
-        lines.append("    " + d_line)
-
-    in_terms = _emit_io_terms(abi.inputs, abi.structs)
-    lines.append(f"        size_t total_in = {' + '.join(in_terms) if in_terms else '0u'};")
-    lines.append(f"        {io_c}* raw_in = total_in > 0 ? read_all_io(in_path, total_in) : NULL;")
-    lines.append(f"        const {io_c}* _rp = raw_in;")
-
-    call_args = ["dev", "queue", "&cb", "&enc", "fault_buf", "psos"] + list(abi.dims)
-    for i, inp in enumerate(abi.inputs):
-        if inp.is_buf:
-            nl = count_leaves(inp.c_type, abi.structs)
-            lines.append(f"        size_t _in_{i}_n = (size_t)({inp.dim_expr});")
-            lines.append(
-                f"        id<MTLBuffer> _in_{i} = [dev newBufferWithLength:(_in_{i}_n > 0 ? _in_{i}_n : 1u) * {inp.elem_bytes}u options:MTLResourceStorageModeShared];"
-            )
-            if io_dtype == "f32" and is_all_float32(inp.c_type, abi.structs) and inp.elem_bytes == nl * 4:
-                lines.append(f"        memcpy([_in_{i} contents], _rp, _in_{i}_n * {inp.elem_bytes}u);")
-                lines.append(f"        _rp += _in_{i}_n * {nl}u;")
-            else:
-                lines.append(f"        {inp.c_type}* _in_{i}_p = ({inp.c_type}*)[_in_{i} contents];")
-                lines.append(f"        for (size_t _k = 0; _k < _in_{i}_n; _k++) {{")
-                lines.extend(emit_read_val(inp.c_type, f"_in_{i}_p[_k]", "_rp", abi.structs, "            ", io_c=io_c))
-                lines.append("        }")
-            call_args.append(f"_in_{i}")
-        else:
-            lines.append(f"        {inp.c_type} _in_{i}; memset(&_in_{i}, 0, sizeof(_in_{i}));")
-            lines.extend(emit_read_val(inp.c_type, f"_in_{i}", "_rp", abi.structs, "        ", io_c=io_c))
-            call_args.append(f"_in_{i}")
-    lines.append("        free(raw_in);")
-
-    out_terms = _emit_io_terms(abi.outputs, abi.structs)
-    for i, outp in enumerate(abi.outputs):
-        if outp.is_buf:
-            lines.append(f"        size_t _out_{i}_n = (size_t)({outp.dim_expr});")
-            lines.append(
-                f"        id<MTLBuffer> _out_{i} = [dev newBufferWithLength:(_out_{i}_n > 0 ? _out_{i}_n : 1u) * {outp.elem_bytes}u options:MTLResourceStorageModeShared];"
-            )
-            call_args.append(f"_out_{i}")
-        else:
-            lines.append(f"        {outp.c_type} _out_{i}; memset(&_out_{i}, 0, sizeof(_out_{i}));")
-            call_args.append(f"&_out_{i}")
-    call_args.append("&_flt")
-
-    lines.extend([
-        "        uint32_t _flt = 0u;",
-        "        id<MTLCommandBuffer> cb = nil;",
-        "        id<MTLComputeCommandEncoder> enc = nil;",
-        "        double gpu_ms = 0.0;",
-        "        double t0 = CACurrentMediaTime();",
-    ])
-
-    if mode == "sim":
-        sim_args, m_aux_decl, m_aux_swap, m_aux_fini = _emit_sim_aux_pingpong(
-            abi, call_args, 6 + len(abi.dims), 6 + len(abi.dims) + len(abi.inputs), lambda _s: "id<MTLBuffer>", "        "
-        )
-        lines.extend([
-            "        id<MTLBuffer> _cur_in = _in_0;",
-            "        id<MTLBuffer> _cur_out = _out_0;",
-            *m_aux_decl,
-            "        _lam_internal_gpu_ms = 0.0;",
-            "        for (int _s = 0; _s < steps; _s++) {",
-            f"            {abi.fn_name}_metal_encode({', '.join(sim_args)});",
-            "            id<MTLBuffer> _tmp = _cur_in; _cur_in = _cur_out; _cur_out = _tmp;",
-            *m_aux_swap,
-            "            if (((_s + 1) % 64) == 0) { gpu_ms += lam_flush_timed(&cb, &enc); }",
-            "        }",
-            "        gpu_ms += lam_flush_timed(&cb, &enc) + _lam_internal_gpu_ms; _lam_internal_gpu_ms = 0.0;",
-            "        _out_0 = _cur_in;",
-            *m_aux_fini,
-        ])
-    else:
-        lines.extend([
-            "        _lam_internal_gpu_ms = 0.0;",
-            "        for (int _s = 0; _s < steps; _s++) {",
-            f"            {abi.fn_name}_metal_encode({', '.join(call_args)});",
-            "            gpu_ms += lam_flush_timed(&cb, &enc);",
-            "        }",
-            "        gpu_ms += _lam_internal_gpu_ms; _lam_internal_gpu_ms = 0.0;",
-        ])
-
-    lines.extend([
-        "        double wall_ms = (CACurrentMediaTime() - t0) * 1e3;",
-        "        _flt |= *(const uint32_t*)[fault_buf contents];",
-        f"        size_t total_out = {' + '.join(out_terms) if out_terms else '0u'};",
-        f"        {io_c}* raw_out = ({io_c}*)malloc((total_out > 0 ? total_out : 1u) * sizeof({io_c}));",
-        f"        {io_c}* _wp = raw_out;",
-    ])
-    for i, outp in enumerate(abi.outputs):
-        nl = count_leaves(outp.c_type, abi.structs)
-        if outp.is_buf:
-            if io_dtype == "f32" and is_all_float32(outp.c_type, abi.structs) and outp.elem_bytes == nl * 4:
-                lines.append(f"        memcpy(_wp, [_out_{i} contents], _out_{i}_n * {outp.elem_bytes}u);")
-                lines.append(f"        _wp += _out_{i}_n * {nl}u;")
-            else:
-                lines.append(f"        const {outp.c_type}* _out_{i}_p = (const {outp.c_type}*)[_out_{i} contents];")
-                lines.append(f"        for (size_t _k = 0; _k < _out_{i}_n; _k++) {{")
-                lines.extend(emit_write_val(outp.c_type, f"_out_{i}_p[_k]", "_wp", abi.structs, "            ", io_c=io_c))
-                lines.append("        }")
-        else:
-            lines.extend(emit_write_val(outp.c_type, f"_out_{i}", "_wp", abi.structs, "        ", io_c=io_c))
-
-    lines.extend([
-        '        FILE* fo = fopen(out_path, "wb");',
-        '        if (!fo) { fprintf(stderr, "cannot open output %s\\n", out_path); return 5; }',
-        f"        fwrite(raw_out, sizeof({io_c}), total_out, fo);",
-        "        fclose(fo);",
-        "        free(raw_out);",
-    ])
-    if mode == "sim":
-        cells_expr = abi.inputs[0].dim_expr or "1"
-        lines.extend([
-            f"        long long n_cells = (long long)({cells_expr});",
-            "        double ms_per_step = gpu_ms / (double)steps;",
-            "        double mlups = ((double)n_cells * (double)steps) / (gpu_ms * 1e3);",
-            '        printf("steps=%d cells=%lld gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MLUPS=%.2f fault=0x%x\\n", steps, n_cells, gpu_ms, wall_ms, ms_per_step, mlups, _flt);',
-            "        if (_flt != 0u) {",
-            f'            fprintf(stderr, "FATAL: runtime fault detected in {abi.fn_name} sim_metal (fault=0x%x)\\n", _flt);',
-            "            return 10;",
-            "        }",
-        ])
-    else:
-        lines.append(
-            f'        printf("{abi.fn_name} Metal: %.4f ms/iter (gpu=%.4f ms, fault=0x%x)\\n", wall_ms / (double)steps, gpu_ms / (double)steps, _flt);'
-        )
-    lines.extend([
-        "        return 0;",
-        "    }",
-        "}",
-    ])
-
-    bin_name = "sim_metal" if mode == "sim" else "bench_metal"
-    src_path = os.path.join(out_dir, f"{bin_name}_io.m")
-    bin_path = os.path.join(out_dir, bin_name)
-    with open(src_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    subprocess.run(
-        _clang_cmd() + _METAL_LINK_FLAGS + ["-o", bin_path, src_path, "-lm"],
-        check=True,
-    )
-    return bin_path
-
-
-def _resolve_build_metal(build_metal: bool | None) -> bool:
-    want = (sys.platform == "darwin") if build_metal is None else bool(build_metal)
-    if want and sys.platform != "darwin":
-        raise RuntimeError(
-            "Metal host compilation (-fobjc-arc / Metal.framework) is only supported on macOS (darwin); "
-            "pass build_metal=False on non-macOS platforms."
-        )
-    return want
-
-
 def compile_kernel(
     lam_bin: str,
     corpus_lay: str,
@@ -1170,14 +567,16 @@ def compile_kernel(
     build_sim: bool = False,
     io_dtype: str = "f32",
     allow_cli_dims: bool = False,
-    build_metal: bool | None = None,
+    build_metal: bool = False,
 ) -> str:
     """
-    Compiles a `.lay` kernel via `lam compile` and builds packed-f32 (or f64) binary-I/O
-    `bench_c`, and on macOS `bench_metal` (plus `sim_c` / `sim_metal` when `build_sim=True`).
-    When `build_metal` is `None`, Metal host compilation defaults to `sys.platform == "darwin"`.
+    Compiles a `.lay` kernel via `lam compile` and builds packed-f32/f64 binary-I/O
+    C99 `bench_c` (plus optional `sim_c` when `build_sim=True`).
     """
-    want_metal = _resolve_build_metal(build_metal)
+    if build_metal:
+        raise RuntimeError(
+            "Python Metal host compilation has been retired; use native Rust `lam_rust_bundle` kernels instead."
+        )
     if _try_stage_prebuilt_kernel(
         corpus_lay=corpus_lay,
         entry=entry,
@@ -1186,7 +585,6 @@ def compile_kernel(
         build_sim=build_sim,
         io_dtype=io_dtype,
         allow_cli_dims=allow_cli_dims,
-        want_metal=want_metal,
     ):
         return out_dir
     os.makedirs(out_dir, exist_ok=True)
@@ -1199,920 +597,6 @@ def compile_kernel(
     dims_map = _parse_dims_map(dims, c_abi.dims)
 
     _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="bench", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
-    if want_metal:
-        m_abi, m_driver = parse_metal_abi(out_dir)
-        _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="bench", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
     if build_sim:
         _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="sim", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
-        if want_metal:
-            m_abi, m_driver = parse_metal_abi(out_dir)
-            _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="sim", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
     return out_dir
-
-
-def parse_schedule(schedule: str) -> tuple[list[str], list[tuple[int, int]]]:
-    """Parses `'k1:1,k2:12,k3:1'` -> (unique_names, [(uidx, reps), ...])."""
-    unique: list[str] = []
-    idx_of: dict[str, int] = {}
-    steps: list[tuple[int, int]] = []
-    for tok in schedule.split(","):
-        tok = tok.strip()
-        if not tok:
-            continue
-        if ":" in tok:
-            nm, rep_s = tok.split(":", 1)
-            rep = int(rep_s.strip())
-        else:
-            nm, rep = tok, 1
-        nm = nm.strip()
-        if nm not in idx_of:
-            idx_of[nm] = len(unique)
-            unique.append(nm)
-        steps.append((idx_of[nm], rep))
-    return unique, steps
-
-
-def compile_kernel_modules(
-    lam_bin: str,
-    corpus_lay: str,
-    entries: list[str],
-    n_cells: int,
-    out_dir: str,
-    build_metal: bool | None = None,
-) -> dict:
-    """
-    Compiles each `.lay` kernel in `entries` into isolated C99 (`.o`) and optional Metal (`.o`)
-    modules exposing uniform C entrypoints:
-      - C99:   `void lam_mod_c_<idx>(int32_t dim_N, const float* state_in, const float* tail_in, float* state_out, uint32_t* fault_out)`
-      - Metal: `void lam_mod_m_init_<idx>(id<MTLDevice> dev)`
-               `void lam_mod_m_encode_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out)`
-               `void lam_mod_m_reduce_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32, uint32_t* fault_out)`
-    Assumes each kernel takes `(Buf[StateCell, N], scalar_tail...) -> Buf[StateCell, N]` or scalar reduction output.
-    When `build_metal` is `None`, Metal object compilation defaults to `sys.platform == "darwin"`.
-    """
-    want_metal = _resolve_build_metal(build_metal)
-    os.makedirs(out_dir, exist_ok=True)
-    c_objs: list[str] = []
-    m_objs: list[str] = []
-    msl_parts: list[str] = []
-    state_floats_per_cell = None
-    tail_floats = None
-    metas = []
-
-    for idx, entry in enumerate(entries):
-        kdir = os.path.join(out_dir, f"k_{idx}_{entry}")
-        os.makedirs(kdir, exist_ok=True)
-        subprocess.run(
-            [lam_bin, "compile", "-corpus", corpus_lay, "-entry", entry, "-out", kdir],
-            check=True,
-        )
-        c_abi = parse_c_abi(kdir)
-        m_abi = None
-        m_driver = None
-        if want_metal:
-            m_abi, m_driver = parse_metal_abi(kdir)
-            msl_parts.append(f"// === Kernel: {entry} ===\n" + open(os.path.join(kdir, "kernel.metal"), encoding="utf-8").read())
-
-        st_leaves = count_leaves(c_abi.inputs[0].c_type, c_abi.structs)
-        tl_leaves = sum(count_leaves(p.c_type, c_abi.structs) for p in c_abi.inputs[1:] if not p.is_buf)
-        out_is_buf = c_abi.outputs[0].is_buf
-        out_leaves = count_leaves(c_abi.outputs[0].c_type, c_abi.structs)
-        if state_floats_per_cell is None:
-            state_floats_per_cell = st_leaves
-            tail_floats = tl_leaves
-        else:
-            tail_floats = max(tail_floats, tl_leaves)
-
-        extra_dims = list(c_abi.dims[1:])
-
-        # Detect persistent auxiliary ping-pong buffers via explicit positional + semantic pairing
-        # (e.g. `kw: Buf[Complex[F32], N]` for k-omega SST `(k, omega)` carried across timesteps).
-        aux_pairs = _detect_aux_pairs(c_abi)
-        aux_in_to_pair = {pi: pid for pid, (pi, _oi, _spec) in enumerate(aux_pairs)}
-        aux_out_to_pair = {oi: pid for pid, (_pi, oi, _spec) in enumerate(aux_pairs)}
-
-        # 1. C99 module object (isolated translation unit, zero typedef collisions!)
-        c_mod = [
-            "#include <math.h>",
-            "#include <stdbool.h>",
-            "#include <stdint.h>",
-            "#include <stdio.h>",
-            "#include <stdlib.h>",
-            "#include <string.h>",
-            '#include "kernel.h"',
-            "",
-        ]
-        for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
-            c_mod.extend([
-                f"static {spec.c_type}* _aux_a_{pair_id} = NULL;",
-                f"static {spec.c_type}* _aux_b_{pair_id} = NULL;",
-                f"static int32_t _aux_cap_{pair_id} = 0;",
-                f"static int32_t _aux_last_n_{pair_id} = 0;",
-                f"static int _aux_flip_{pair_id} = 0;",
-            ])
-        c_mod.append(f"void lam_mod_c_reset_{idx}(void) {{")
-        for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
-            c_mod.extend([
-                f"    if (_aux_a_{pair_id} && _aux_cap_{pair_id} > 0) memset(_aux_a_{pair_id}, 0, (size_t)_aux_cap_{pair_id} * sizeof({spec.c_type}));",
-                f"    if (_aux_b_{pair_id} && _aux_cap_{pair_id} > 0) memset(_aux_b_{pair_id}, 0, (size_t)_aux_cap_{pair_id} * sizeof({spec.c_type}));",
-                f"    _aux_last_n_{pair_id} = 0;",
-                f"    _aux_flip_{pair_id} = 0;",
-            ])
-        c_mod.append("}")
-        c_mod.append(f"int lam_mod_c_load_aux_{idx}(int32_t dim_N, const float* tail_in, FILE* fp) {{")
-        if not aux_pairs:
-            c_mod.append("    (void)dim_N; (void)tail_in; (void)fp; return 0;")
-        else:
-            c_mod.extend(_emit_mg_extra_dims(extra_dims, void_tail_when_empty=True))
-            for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
-                d_expr = spec.dim_expr or "dim_N"
-                c_mod.extend([
-                    f"    int32_t _an_{pair_id} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
-                    f"    if (_aux_cap_{pair_id} < _an_{pair_id}) {{ free(_aux_a_{pair_id}); free(_aux_b_{pair_id}); _aux_a_{pair_id} = ({spec.c_type}*)calloc((size_t)_an_{pair_id}, sizeof({spec.c_type})); _aux_b_{pair_id} = ({spec.c_type}*)calloc((size_t)_an_{pair_id}, sizeof({spec.c_type})); if (!_aux_a_{pair_id} || !_aux_b_{pair_id}) {{ fprintf(stderr, \"FATAL: OOM allocating C99 aux buffer\\n\"); return 12; }} _aux_cap_{pair_id} = _an_{pair_id}; }}",
-                    f"    if (fread(_aux_a_{pair_id}, sizeof({spec.c_type}), (size_t)_an_{pair_id}, fp) != (size_t)_an_{pair_id}) return 1;",
-                    f"    memset(_aux_b_{pair_id}, 0, (size_t)_an_{pair_id} * sizeof({spec.c_type}));",
-                    f"    _aux_last_n_{pair_id} = _an_{pair_id};",
-                    f"    _aux_flip_{pair_id} = 0;",
-                ])
-            c_mod.append("    return 0;")
-        c_mod.append("}")
-        c_mod.append(f"int lam_mod_c_save_aux_{idx}(int32_t dim_N, const float* tail_in, FILE* fp) {{")
-        if not aux_pairs:
-            c_mod.append("    (void)dim_N; (void)tail_in; (void)fp; return 0;")
-        else:
-            c_mod.extend(_emit_mg_extra_dims(extra_dims, void_tail_when_empty=True))
-            for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
-                d_expr = spec.dim_expr or "dim_N"
-                c_mod.extend([
-                    f"    int32_t _an_{pair_id} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
-                    f"    const {spec.c_type}* _src_{pair_id} = _aux_flip_{pair_id} ? _aux_b_{pair_id} : _aux_a_{pair_id};",
-                    f"    if (!_src_{pair_id} || _aux_last_n_{pair_id} != _an_{pair_id}) return 2;",
-                    f"    if (fwrite(_src_{pair_id}, sizeof({spec.c_type}), (size_t)_an_{pair_id}, fp) != (size_t)_an_{pair_id}) return 1;",
-                ])
-            c_mod.append("    return 0;")
-        c_mod.append("}")
-        c_mod.extend([
-            f"void lam_mod_c_{idx}(int32_t dim_N, const float* state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {{",
-            f"    static {c_abi.inputs[0].c_type}* _in_buf = NULL;",
-            "    static int32_t _in_cap = 0;",
-            f"    if (_in_cap < dim_N) {{ free(_in_buf); _in_buf = ({c_abi.inputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.inputs[0].c_type})); if (!_in_buf) {{ fprintf(stderr, \"FATAL: OOM allocating C99 input buffer\\n\"); exit(12); }} _in_cap = dim_N; }}",
-            "    const float* _rp = state_in;",
-            "    for (int32_t _k = 0; _k < dim_N; _k++) {",
-        ])
-        c_mod.extend(emit_read_val(c_abi.inputs[0].c_type, "_in_buf[_k]", "_rp", c_abi.structs, "        "))
-        c_mod.append("    }")
-        c_mod.extend(_emit_mg_extra_dims(extra_dims))
-        for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
-            d_expr = spec.dim_expr or "dim_N"
-            c_mod.extend([
-                f"    int32_t _an_{pair_id} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
-                f"    if (_aux_cap_{pair_id} < _an_{pair_id}) {{ free(_aux_a_{pair_id}); free(_aux_b_{pair_id}); _aux_a_{pair_id} = ({spec.c_type}*)calloc((size_t)_an_{pair_id}, sizeof({spec.c_type})); _aux_b_{pair_id} = ({spec.c_type}*)calloc((size_t)_an_{pair_id}, sizeof({spec.c_type})); if (!_aux_a_{pair_id} || !_aux_b_{pair_id}) {{ fprintf(stderr, \"FATAL: OOM allocating C99 aux buffer\\n\"); exit(12); }} _aux_cap_{pair_id} = _an_{pair_id}; _aux_last_n_{pair_id} = _an_{pair_id}; _aux_flip_{pair_id} = 0; }}",
-                f"    else if (_aux_last_n_{pair_id} != _an_{pair_id}) {{ memset(_aux_a_{pair_id}, 0, (size_t)_an_{pair_id} * sizeof({spec.c_type})); memset(_aux_b_{pair_id}, 0, (size_t)_an_{pair_id} * sizeof({spec.c_type})); _aux_last_n_{pair_id} = _an_{pair_id}; _aux_flip_{pair_id} = 0; }}",
-                f"    {spec.c_type}* _aux_in_{pair_id} = _aux_flip_{pair_id} ? _aux_b_{pair_id} : _aux_a_{pair_id};",
-                f"    {spec.c_type}* _aux_out_{pair_id} = _aux_flip_{pair_id} ? _aux_a_{pair_id} : _aux_b_{pair_id};",
-            ])
-        c_mod.append("    const float* _tp = tail_in;")
-        call_args = list(c_abi.dims) + ["_in_buf"]
-        for pi, inp in enumerate(c_abi.inputs[1:], start=1):
-            if pi in aux_in_to_pair:
-                call_args.append(f"_aux_in_{aux_in_to_pair[pi]}")
-            elif inp.is_buf:
-                d_expr = inp.dim_expr or "1"
-                c_mod.extend([
-                    f"    static {inp.c_type}* _wit_{pi} = NULL;",
-                    f"    static int32_t _wit_cap_{pi} = 0;",
-                    f"    int32_t _wn_{pi} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
-                    f"    if (_wit_cap_{pi} < _wn_{pi}) {{ free(_wit_{pi}); _wit_{pi} = ({inp.c_type}*)calloc((size_t)_wn_{pi}, sizeof({inp.c_type})); _wit_cap_{pi} = _wn_{pi}; }}",
-                ])
-                call_args.append(f"_wit_{pi}")
-            else:
-                c_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
-                c_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", c_abi.structs, "    "))
-                call_args.append(f"_in_{pi}")
-
-        extra_out_args_c: list[str] = []
-        for oi, outp in enumerate(c_abi.outputs[1:], start=1):
-            if oi in aux_out_to_pair:
-                extra_out_args_c.append(f"_aux_out_{aux_out_to_pair[oi]}")
-            elif outp.is_buf:
-                d_expr = outp.dim_expr or "dim_N"
-                c_mod.extend([
-                    f"    static {outp.c_type}* _xout_{oi} = NULL;",
-                    f"    static int32_t _xout_cap_{oi} = 0;",
-                    f"    int32_t _xon_{oi} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
-                    f"    if (_xout_cap_{oi} < _xon_{oi}) {{ free(_xout_{oi}); _xout_{oi} = ({outp.c_type}*)calloc((size_t)_xon_{oi}, sizeof({outp.c_type})); _xout_cap_{oi} = _xon_{oi}; }}",
-                ])
-                extra_out_args_c.append(f"_xout_{oi}")
-            else:
-                c_mod.append(f"    {outp.c_type} _xout_s_{oi}; memset(&_xout_s_{oi}, 0, sizeof(_xout_s_{oi}));")
-                extra_out_args_c.append(f"&_xout_s_{oi}")
-
-        if out_is_buf:
-            out_call_c = ", ".join(["_out_buf"] + extra_out_args_c)
-            c_mod.extend([
-                f"    static {c_abi.outputs[0].c_type}* _out_buf = NULL;",
-                "    static int32_t _out_cap = 0;",
-                f"    if (_out_cap < dim_N) {{ free(_out_buf); _out_buf = ({c_abi.outputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.outputs[0].c_type})); _out_cap = dim_N; }}",
-                "    uint32_t _flt = 0u;",
-                f"    {c_abi.fn_name}({', '.join(call_args)}, {out_call_c}, &_flt);",
-                *[f"    _aux_flip_{pair_id} ^= 1;" for pair_id in range(len(aux_pairs))],
-                "    if (fault_out) *fault_out |= _flt;",
-                "    float* _wp = out_f32;",
-                "    for (int32_t _k = 0; _k < dim_N; _k++) {",
-            ])
-            c_mod.extend(emit_write_val(c_abi.outputs[0].c_type, "_out_buf[_k]", "_wp", c_abi.structs, "        "))
-            c_mod.append("    }")
-        else:
-            out_call_c = ", ".join(["&_out_s"] + extra_out_args_c)
-            c_mod.extend([
-                f"    {c_abi.outputs[0].c_type} _out_s; memset(&_out_s, 0, sizeof(_out_s));",
-                "    uint32_t _flt = 0u;",
-                f"    {c_abi.fn_name}({', '.join(call_args)}, {out_call_c}, &_flt);",
-                *[f"    _aux_flip_{pair_id} ^= 1;" for pair_id in range(len(aux_pairs))],
-                "    if (fault_out) *fault_out |= _flt;",
-                "    float* _wp = out_f32;",
-            ])
-            c_mod.extend(emit_write_val(c_abi.outputs[0].c_type, "_out_s", "_wp", c_abi.structs, "    "))
-        c_mod.append("}")
-
-        c_mod_src = os.path.join(kdir, "mod_c.c")
-        c_mod_obj = os.path.join(kdir, "mod_c.o")
-        k_obj = os.path.join(kdir, "kernel.o")
-        with open(c_mod_src, "w", encoding="utf-8") as f:
-            f.write("\n".join(c_mod) + "\n")
-        subprocess.run(_clang_cmd() + ["-O3", "-ffp-contract=off", "-c", "-o", k_obj, os.path.join(kdir, "kernel.c")], check=True)
-        subprocess.run(_clang_cmd() + ["-O3", "-ffp-contract=off", "-c", "-o", c_mod_obj, c_mod_src], check=True)
-        c_objs.extend([k_obj, c_mod_obj])
-
-        # 2. Metal module object (isolated translation unit, zero typedef/PSO collisions!)
-        if want_metal:
-            assert m_abi is not None and m_driver is not None
-            patched = _patch_metal_driver_for_batching(m_driver, m_abi.fn_name)
-            n_psos = max(1, len(m_abi.pso_names))
-            m_mod = [
-                patched,
-                *emit_embedded_msl_source(m_abi.metal_path, var_prefix=f"_lam_msl_mod_{idx}"),
-                f"static id<MTLComputePipelineState> _mod_psos_{idx}[{n_psos}];",
-            ]
-            for pair_id in range(len(aux_pairs)):
-                m_mod.extend([
-                    f"static id<MTLBuffer> _aux_m_a_{pair_id} = nil;",
-                    f"static id<MTLBuffer> _aux_m_b_{pair_id} = nil;",
-                    f"static NSUInteger _aux_m_last_b_{pair_id} = 0;",
-                    f"static int _aux_m_flip_{pair_id} = 0;",
-                ])
-            m_mod.append(f"void lam_mod_m_reset_{idx}(void) {{")
-            for pair_id in range(len(aux_pairs)):
-                m_mod.extend([
-                    f"    if (_aux_m_a_{pair_id} != nil) memset([_aux_m_a_{pair_id} contents], 0, [_aux_m_a_{pair_id} length]);",
-                    f"    if (_aux_m_b_{pair_id} != nil) memset([_aux_m_b_{pair_id} contents], 0, [_aux_m_b_{pair_id} length]);",
-                    f"    _aux_m_last_b_{pair_id} = 0;",
-                    f"    _aux_m_flip_{pair_id} = 0;",
-                ])
-            m_mod.append("}")
-            m_mod.append(f"int lam_mod_m_load_aux_{idx}(id<MTLDevice> dev, int32_t dim_N, const float* tail_in, FILE* fp) {{")
-            if not aux_pairs:
-                m_mod.append("    (void)dev; (void)dim_N; (void)tail_in; (void)fp; return 0;")
-            else:
-                m_mod.extend(_emit_mg_extra_dims(extra_dims, void_tail_when_empty=True))
-                for pair_id, (pi, _oi, _spec) in enumerate(aux_pairs):
-                    m_inp = m_abi.inputs[pi]
-                    if m_inp.elem_bytes <= 0:
-                        raise RuntimeError(f"Failed to determine Metal element byte size for aux param '{m_inp.name}' in {entry}")
-                    d_expr = m_inp.dim_expr or "dim_N"
-                    eb = m_inp.elem_bytes
-                    m_mod.extend([
-                        f"    NSUInteger _ab_{pair_id} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
-                        f"    if (_aux_m_a_{pair_id} == nil || [_aux_m_a_{pair_id} length] < _ab_{pair_id}) {{ _aux_m_a_{pair_id} = [dev newBufferWithLength:_ab_{pair_id} options:MTLResourceStorageModeShared]; _aux_m_b_{pair_id} = [dev newBufferWithLength:_ab_{pair_id} options:MTLResourceStorageModeShared]; if (_aux_m_a_{pair_id} == nil || _aux_m_b_{pair_id} == nil) {{ fprintf(stderr, \"FATAL: OOM allocating Metal aux buffer\\n\"); return 12; }} }}",
-                        f"    if (fread([_aux_m_a_{pair_id} contents], 1, (size_t)_ab_{pair_id}, fp) != (size_t)_ab_{pair_id}) return 1;",
-                        f"    memset([_aux_m_b_{pair_id} contents], 0, (size_t)_ab_{pair_id});",
-                        f"    _aux_m_last_b_{pair_id} = _ab_{pair_id};",
-                        f"    _aux_m_flip_{pair_id} = 0;",
-                    ])
-                m_mod.append("    return 0;")
-            m_mod.append("}")
-            m_mod.append(f"int lam_mod_m_save_aux_{idx}(int32_t dim_N, const float* tail_in, FILE* fp) {{")
-            if not aux_pairs:
-                m_mod.append("    (void)dim_N; (void)tail_in; (void)fp; return 0;")
-            else:
-                m_mod.extend(_emit_mg_extra_dims(extra_dims, void_tail_when_empty=True))
-                for pair_id, (pi, _oi, _spec) in enumerate(aux_pairs):
-                    m_inp = m_abi.inputs[pi]
-                    d_expr = m_inp.dim_expr or "dim_N"
-                    eb = m_inp.elem_bytes
-                    m_mod.extend([
-                        f"    NSUInteger _ab_{pair_id} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
-                        f"    id<MTLBuffer> _src_{pair_id} = _aux_m_flip_{pair_id} ? _aux_m_b_{pair_id} : _aux_m_a_{pair_id};",
-                        f"    if (_src_{pair_id} == nil || _aux_m_last_b_{pair_id} != _ab_{pair_id}) return 2;",
-                        f"    if (fwrite([_src_{pair_id} contents], 1, (size_t)_ab_{pair_id}, fp) != (size_t)_ab_{pair_id}) return 1;",
-                    ])
-                m_mod.append("    return 0;")
-            m_mod.append("}")
-            m_mod.extend([
-                "",
-                f"void lam_mod_m_init_{idx}(id<MTLDevice> dev) {{",
-                *[f"    _aux_m_a_{pair_id} = nil; _aux_m_b_{pair_id} = nil; _aux_m_last_b_{pair_id} = 0; _aux_m_flip_{pair_id} = 0;" for pair_id in range(len(aux_pairs))],
-                "    NSError* err = nil;",
-                f"    NSString* mslSrc = _lam_msl_mod_{idx}_source();",
-                '    if (!mslSrc) { fprintf(stderr, "cannot load embedded MSL for mod %d\\n", ' + str(idx) + '); exit(4); }',
-                *_emit_mtl_compile_options("    "),
-                "    id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];",
-                '    if (!lib) { fprintf(stderr, "Metal lib error: %s\\n", [[err localizedDescription] UTF8String]); exit(5); }',
-            ])
-            if not m_abi.pso_names:
-                m_mod.append(f"    _mod_psos_{idx}[0] = nil;")
-            else:
-                for pi, sn in enumerate(m_abi.pso_names):
-                    m_mod.append(
-                        f'    _mod_psos_{idx}[{pi}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{sn}"] error:&err];'
-                    )
-                    m_mod.append(f"    if (!_mod_psos_{idx}[{pi}]) exit(6);")
-            m_mod.append("}")
-            m_mod.append("")
-
-            def _emit_metal_aux_setup(target_lines: list[str]) -> tuple[list[str], list[str]]:
-                for pair_id, (pi, _oi, _spec) in enumerate(aux_pairs):
-                    m_inp = m_abi.inputs[pi]
-                    if m_inp.elem_bytes <= 0:
-                        raise RuntimeError(f"Failed to determine Metal element byte size for aux param '{m_inp.name}' in {entry}")
-                    d_expr = m_inp.dim_expr or "dim_N"
-                    eb = m_inp.elem_bytes
-                    target_lines.extend([
-                        f"    NSUInteger _ab_{pair_id} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
-                        f"    if (_aux_m_a_{pair_id} == nil || [_aux_m_a_{pair_id} length] < _ab_{pair_id}) {{ _aux_m_a_{pair_id} = [dev newBufferWithLength:_ab_{pair_id} options:MTLResourceStorageModeShared]; _aux_m_b_{pair_id} = [dev newBufferWithLength:_ab_{pair_id} options:MTLResourceStorageModeShared]; if (_aux_m_a_{pair_id} == nil || _aux_m_b_{pair_id} == nil) {{ fprintf(stderr, \"FATAL: OOM allocating Metal aux buffer\\n\"); exit(12); }} memset([_aux_m_a_{pair_id} contents], 0, _ab_{pair_id}); memset([_aux_m_b_{pair_id} contents], 0, _ab_{pair_id}); _aux_m_last_b_{pair_id} = _ab_{pair_id}; _aux_m_flip_{pair_id} = 0; }}",
-                        f"    else if (_aux_m_last_b_{pair_id} != _ab_{pair_id}) {{ memset([_aux_m_a_{pair_id} contents], 0, _ab_{pair_id}); memset([_aux_m_b_{pair_id} contents], 0, _ab_{pair_id}); _aux_m_last_b_{pair_id} = _ab_{pair_id}; _aux_m_flip_{pair_id} = 0; }}",
-                        f"    id<MTLBuffer> _aux_m_in_{pair_id} = _aux_m_flip_{pair_id} ? _aux_m_b_{pair_id} : _aux_m_a_{pair_id};",
-                        f"    id<MTLBuffer> _aux_m_out_{pair_id} = _aux_m_flip_{pair_id} ? _aux_m_a_{pair_id} : _aux_m_b_{pair_id};",
-                    ])
-                in_args: list[str] = []
-                for pi, inp in enumerate(m_abi.inputs[1:], start=1):
-                    if pi in aux_in_to_pair:
-                        in_args.append(f"_aux_m_in_{aux_in_to_pair[pi]}")
-                    elif inp.is_buf:
-                        if inp.elem_bytes <= 0:
-                            raise RuntimeError(f"Failed to determine Metal element byte size for witness param '{inp.name}' in {entry}")
-                        d_expr = inp.dim_expr or "1"
-                        eb = inp.elem_bytes
-                        target_lines.extend([
-                            f"    static id<MTLBuffer> _wit_{pi} = nil;",
-                            f"    NSUInteger _wb_{pi} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
-                            f"    if (_wit_{pi} == nil || [_wit_{pi} length] < _wb_{pi}) {{ _wit_{pi} = [dev newBufferWithLength:_wb_{pi} options:MTLResourceStorageModeShared]; if (_wit_{pi} == nil) {{ fprintf(stderr, \"FATAL: OOM allocating Metal witness buffer\\n\"); exit(12); }} }}",
-                        ])
-                        in_args.append(f"_wit_{pi}")
-                    else:
-                        target_lines.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
-                        target_lines.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
-                        in_args.append(f"_in_{pi}")
-                extra_out_args_m: list[str] = []
-                for oi, outp in enumerate(m_abi.outputs[1:], start=1):
-                    if oi in aux_out_to_pair:
-                        extra_out_args_m.append(f"_aux_m_out_{aux_out_to_pair[oi]}")
-                    elif outp.is_buf:
-                        if outp.elem_bytes <= 0:
-                            raise RuntimeError(f"Failed to determine Metal element byte size for extra output '{outp.name}' in {entry}")
-                        d_expr = outp.dim_expr or "dim_N"
-                        eb = outp.elem_bytes
-                        target_lines.extend([
-                            f"    static id<MTLBuffer> _xout_m_{oi} = nil;",
-                            f"    NSUInteger _xob_{oi} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
-                            f"    if (_xout_m_{oi} == nil || [_xout_m_{oi} length] < _xob_{oi}) {{ _xout_m_{oi} = [dev newBufferWithLength:_xob_{oi} options:MTLResourceStorageModeShared]; if (_xout_m_{oi} == nil) {{ fprintf(stderr, \"FATAL: OOM allocating Metal extra output buffer\\n\"); exit(12); }} }}",
-                        ])
-                        extra_out_args_m.append(f"_xout_m_{oi}")
-                    else:
-                        target_lines.append(f"    {outp.c_type} _xout_ms_{oi}; memset(&_xout_ms_{oi}, 0, sizeof(_xout_ms_{oi}));")
-                        extra_out_args_m.append(f"&_xout_ms_{oi}")
-                return in_args, extra_out_args_m
-
-            if out_is_buf:
-                m_mod.append(
-                    f"void lam_mod_m_encode_{idx}(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
-                    "id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> fault_buf, "
-                    "int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out) {"
-                )
-            else:
-                m_mod.append(
-                    f"void lam_mod_m_reduce_{idx}(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
-                    "id<MTLBuffer> fault_buf, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {"
-                )
-            m_mod.extend(_emit_mg_extra_dims(extra_dims))
-            m_mod.append("    const float* _tp = tail_in;")
-            m_in_args, m_extra_out = _emit_metal_aux_setup(m_mod)
-            cb_args = ["cb", "enc"] if out_is_buf else ["&cb", "&enc"]
-            m_args = ["dev", "queue", *cb_args, "fault_buf", f"_mod_psos_{idx}"] + list(m_abi.dims) + ["state_in"] + m_in_args
-            m_out_call = ", ".join([("state_out" if out_is_buf else "&_out_s")] + m_extra_out)
-            if not out_is_buf:
-                m_mod.extend([
-                    "    id<MTLCommandBuffer> cb = nil;",
-                    "    id<MTLComputeCommandEncoder> enc = nil;",
-                    f"    {m_abi.outputs[0].c_type} _out_s; memset(&_out_s, 0, sizeof(_out_s));",
-                ])
-            m_mod.extend([
-                "    uint32_t _flt = 0u;",
-                f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, {m_out_call}, &_flt);",
-                *[f"    _aux_m_flip_{pair_id} ^= 1;" for pair_id in range(len(aux_pairs))],
-            ])
-            if not out_is_buf:
-                m_mod.extend([
-                    "    lam_flush_gpu(&cb, &enc);",
-                    "    _flt |= *(const uint32_t*)[fault_buf contents];",
-                ])
-            m_mod.append("    if (fault_out) *fault_out |= _flt;")
-            if not out_is_buf:
-                m_mod.append("    float* _wp = out_f32;")
-                m_mod.extend(emit_write_val(m_abi.outputs[0].c_type, "_out_s", "_wp", m_abi.structs, "    "))
-            m_mod.extend([
-                "}",
-                f"double lam_mod_m_take_gpu_ms_{idx}(void) {{ double v = _lam_internal_gpu_ms; _lam_internal_gpu_ms = 0.0; return v; }}",
-            ])
-
-            m_mod_src = os.path.join(kdir, "mod_m.m")
-            m_mod_obj = os.path.join(kdir, "mod_m.o")
-            with open(m_mod_src, "w", encoding="utf-8") as f:
-                f.write("\n".join(m_mod) + "\n")
-            subprocess.run(
-                _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", "-c", "-o", m_mod_obj, m_mod_src],
-                check=True,
-            )
-            m_objs.append(m_mod_obj)
-        metas.append({"entry": entry, "st_leaves": st_leaves, "tl_leaves": tl_leaves, "out_is_buf": out_is_buf, "out_leaves": out_leaves})
-
-    pipe_metal_path = os.path.join(out_dir, "pipeline.metal")
-    if want_metal:
-        with open(pipe_metal_path, "w", encoding="utf-8") as f:
-            f.write("\n\n".join(msl_parts) + "\n")
-    else:
-        pipe_metal_path = ""
-
-    return {
-        "c_objs": c_objs,
-        "m_objs": m_objs,
-        "state_floats": state_floats_per_cell,
-        "tail_floats": tail_floats,
-        "pipeline_metal": pipe_metal_path,
-        "metas": metas,
-    }
-
-
-def compile_pipeline(
-    lam_bin: str,
-    corpus_lay: str,
-    schedule: str,
-    n_cells: int,
-    out_dir: str,
-    build_metal: bool | None = None,
-) -> tuple[str, str]:
-    """
-    Replaces retired `lam pipeline -schedule ... -resize-arrays N -out out_dir`.
-    Builds `pipe_c` (and, on macOS unless `build_metal=False`, `pipe_metal` and `pipeline.metal`) in `out_dir`.
-    Returns `(pipe_c_bin, pipe_m_bin)` where `pipe_m_bin` is `""` when Metal compilation is disabled.
-    """
-    want_metal = _resolve_build_metal(build_metal)
-    staged = _try_stage_prebuilt_pipeline(
-        corpus_lay=corpus_lay,
-        schedule=schedule,
-        n_cells=n_cells,
-        out_dir=out_dir,
-        want_metal=want_metal,
-    )
-    if staged is not None:
-        return staged
-    unique, steps = parse_schedule(schedule)
-    sched_flat: list[int] = []
-    for uidx, rep in steps:
-        sched_flat.extend([uidx] * rep)
-    dispatches_per_step = len(sched_flat)
-
-    mod_info = compile_kernel_modules(lam_bin, corpus_lay, unique, n_cells, out_dir, build_metal=want_metal)
-    st_f = mod_info["state_floats"]
-    tl_f = mod_info["tail_floats"]
-    sched_init = ", ".join(str(x) for x in sched_flat)
-
-    def _pipe_aux_calls(fn_fmt: str, stream: str, path_var: str, err_msg: str, err_rc: int, ind: str) -> str:
-        return f"\n{ind}".join(
-            f'if ({fn_fmt.format(i=i)} != 0) {{ fprintf(stderr, "{err_msg} %s\\n", {path_var}); fclose({stream}); return {err_rc}; }}'
-            for i in range(len(unique))
-        )
-
-    def _pipe_cli_parse(ind: str) -> str:
-        return "\n".join([
-            f'{ind}if (argc < 4) {{ fprintf(stderr, "Usage: %s <in.bin> <out.bin> <steps> [--aux-in <path>] [--aux-out <path>]\\n", argv[0]); return 1; }}',
-            f"{ind}const char* in_path = argv[1];",
-            f"{ind}const char* out_path = argv[2];",
-            f"{ind}int steps = atoi(argv[3]);",
-            f"{ind}if (steps <= 0) steps = 1;",
-            f"{ind}const char* aux_in_path = NULL;",
-            f"{ind}const char* aux_out_path = NULL;",
-            f"{ind}for (int ai = 4; ai < argc; ai++) {{",
-            f'{ind}    if (strcmp(argv[ai], "--aux-in") == 0 && ai + 1 < argc) {{ aux_in_path = argv[++ai]; }}',
-            f'{ind}    else if (strcmp(argv[ai], "--aux-out") == 0 && ai + 1 < argc) {{ aux_out_path = argv[++ai]; }}',
-            f'{ind}    else {{ fprintf(stderr, "Unknown option: %s\\n", argv[ai]); return 1; }}',
-            f"{ind}}}",
-        ])
-
-    # 1. pipe_c main
-    c_decls = [f"extern void lam_mod_c_{i}(int32_t, const float*, const float*, float*, uint32_t*);" for i in range(len(unique))]
-    c_load_decls = [f"extern int lam_mod_c_load_aux_{i}(int32_t, const float*, FILE*);" for i in range(len(unique))]
-    c_save_decls = [f"extern int lam_mod_c_save_aux_{i}(int32_t, const float*, FILE*);" for i in range(len(unique))]
-    c_fn_arr = ", ".join(f"lam_mod_c_{i}" for i in range(len(unique)))
-    c_load_calls = _pipe_aux_calls("lam_mod_c_load_aux_{i}(n_cells, tail, fa_in)", "fa_in", "aux_in_path", "short aux read from", 7, "        ")
-    c_save_calls = _pipe_aux_calls("lam_mod_c_save_aux_{i}(n_cells, tail, fa_out)", "fa_out", "aux_out_path", "short aux write to", 8, "        ")
-    pipe_c_src = f"""#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-
-{chr(10).join(c_decls)}
-{chr(10).join(c_load_decls)}
-{chr(10).join(c_save_decls)}
-typedef void (*lam_step_fn_t)(int32_t, const float*, const float*, float*, uint32_t*);
-static lam_step_fn_t kFns[{len(unique)}] = {{ {c_fn_arr} }};
-static const int kSched[{dispatches_per_step}] = {{ {sched_init} }};
-
-int main(int argc, char** argv) {{
-{_pipe_cli_parse("    ")}
-    const int32_t n_cells = {n_cells};
-    const size_t st_count = (size_t)n_cells * {st_f}u;
-    const size_t tl_count = {tl_f}u;
-    float* bufA = (float*)malloc(st_count * sizeof(float));
-    float* bufB = (float*)malloc(st_count * sizeof(float));
-    float* tail = (float*)malloc((tl_count > 0 ? tl_count : 1u) * sizeof(float));
-    FILE* fi = fopen(in_path, "rb");
-    if (!fi) {{ fprintf(stderr, "cannot open %s\\n", in_path); return 2; }}
-    if (fread(bufA, sizeof(float), st_count, fi) != st_count) {{ fprintf(stderr, "short state read\\n"); return 3; }}
-    if (tl_count > 0 && fread(tail, sizeof(float), tl_count, fi) != tl_count) {{ fprintf(stderr, "short tail read\\n"); return 4; }}
-    fclose(fi);
-    if (aux_in_path) {{
-        FILE* fa_in = fopen(aux_in_path, "rb");
-        if (!fa_in) {{ fprintf(stderr, "cannot open aux-in %s\\n", aux_in_path); return 7; }}
-        {c_load_calls}
-        fclose(fa_in);
-    }}
-
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-    float* cur_in = bufA;
-    float* cur_out = bufB;
-    uint32_t fault_bits = 0u;
-    for (int s = 0; s < steps; s++) {{
-        for (int d = 0; d < {dispatches_per_step}; d++) {{
-            kFns[kSched[d]](n_cells, cur_in, tail, cur_out, &fault_bits);
-            if (fault_bits != 0u) {{
-                fprintf(stderr, "FATAL: pipeline C99 runtime fault at step %d dispatch %d (fault=0x%x)\\n", s + 1, d, fault_bits);
-                free(bufA); free(bufB); free(tail);
-                return 10;
-            }}
-            float* tmp = cur_in; cur_in = cur_out; cur_out = tmp;
-        }}
-    }}
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    double total_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
-
-    FILE* fo = fopen(out_path, "wb");
-    if (!fo) {{ fprintf(stderr, "cannot open %s\\n", out_path); return 5; }}
-    fwrite(cur_in, sizeof(float), st_count, fo);
-    fclose(fo);
-    if (aux_out_path) {{
-        FILE* fa_out = fopen(aux_out_path, "wb");
-        if (!fa_out) {{ fprintf(stderr, "cannot open aux-out %s\\n", aux_out_path); return 8; }}
-        {c_save_calls}
-        fclose(fa_out);
-    }}
-    free(bufA); free(bufB); free(tail);
-
-    double ms_per_step = total_ms / (double)steps;
-    double mcups = ((double)n_cells * (double)steps) / (total_ms * 1e3);
-    double mdups = ((double)n_cells * (double)steps * {dispatches_per_step}.0) / (total_ms * 1e3);
-    printf("steps=%d dispatches_per_step=%d cells=%d total_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
-           steps, {dispatches_per_step}, n_cells, total_ms, ms_per_step, mcups, mdups, fault_bits);
-    return 0;
-}}
-"""
-    pipe_c_file = os.path.join(out_dir, "pipe_c_main.c")
-    pipe_c_bin = os.path.join(out_dir, "pipe_c")
-    with open(pipe_c_file, "w", encoding="utf-8") as f:
-        f.write(pipe_c_src)
-    subprocess.run(
-        _clang_cmd() + ["-O3", "-ffp-contract=off", "-o", pipe_c_bin, pipe_c_file] + mod_info["c_objs"] + ["-lm"],
-        check=True,
-    )
-    # 2. pipe_metal main (macOS only)
-    if not want_metal:
-        return pipe_c_bin, ""
-
-    m_init_decls = [f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(len(unique))]
-    m_gpu_decls = [f"extern double lam_mod_m_take_gpu_ms_{i}(void);" for i in range(len(unique))]
-    m_gpu_adds = "\n        ".join(f"gpu_ms += lam_mod_m_take_gpu_ms_{i}();" for i in range(len(unique)))
-    m_load_decls = [f"extern int lam_mod_m_load_aux_{i}(id<MTLDevice>, int32_t, const float*, FILE*);" for i in range(len(unique))]
-    m_save_decls = [f"extern int lam_mod_m_save_aux_{i}(int32_t, const float*, FILE*);" for i in range(len(unique))]
-    m_enc_decls = [
-        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
-        for i in range(len(unique))
-    ]
-    m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(len(unique)))
-    m_load_calls = _pipe_aux_calls("lam_mod_m_load_aux_{i}(dev, n_cells, tail, fa_in)", "fa_in", "aux_in_path", "short aux read from", 7, "            ")
-    m_save_calls = _pipe_aux_calls("lam_mod_m_save_aux_{i}(n_cells, tail, fa_out)", "fa_out", "aux_out_path", "short aux write to", 8, "            ")
-    m_fn_arr = ", ".join(f"lam_mod_m_encode_{i}" for i in range(len(unique)))
-    batch_flush = max(1, min(32, 256 // max(1, dispatches_per_step)))
-
-    pipe_m_src = f"""#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#import <QuartzCore/QuartzCore.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-{chr(10).join(m_init_decls)}
-{chr(10).join(m_gpu_decls)}
-{chr(10).join(m_load_decls)}
-{chr(10).join(m_save_decls)}
-{chr(10).join(m_enc_decls)}
-typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
-static lam_m_enc_fn_t kMFns[{len(unique)}] = {{ {m_fn_arr} }};
-static const int kSched[{dispatches_per_step}] = {{ {sched_init} }};
-
-{chr(10).join(_emit_flush_timed("flush_timed"))}
-
-int main(int argc, char** argv) {{
-    @autoreleasepool {{
-{_pipe_cli_parse("        ")}
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) return 2;
-        {m_init_calls}
-        id<MTLCommandQueue> queue = [dev newCommandQueue];
-        id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
-        *(uint32_t*)[fault_buf contents] = 0u;
-
-        const int32_t n_cells = {n_cells};
-        const size_t st_count = (size_t)n_cells * {st_f}u;
-        const size_t tl_count = {tl_f}u;
-        id<MTLBuffer> bufA = [dev newBufferWithLength:st_count * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufB = [dev newBufferWithLength:st_count * sizeof(float) options:MTLResourceStorageModeShared];
-        float* tail = (float*)malloc((tl_count > 0 ? tl_count : 1u) * sizeof(float));
-
-        FILE* fi = fopen(in_path, "rb");
-        if (!fi) {{ fprintf(stderr, "cannot open %s\\n", in_path); return 3; }}
-        if (fread([bufA contents], sizeof(float), st_count, fi) != st_count) {{ fprintf(stderr, "short state read\\n"); return 4; }}
-        if (tl_count > 0 && fread(tail, sizeof(float), tl_count, fi) != tl_count) {{ fprintf(stderr, "short tail read\\n"); return 5; }}
-        fclose(fi);
-        if (aux_in_path) {{
-            FILE* fa_in = fopen(aux_in_path, "rb");
-            if (!fa_in) {{ fprintf(stderr, "cannot open aux-in %s\\n", aux_in_path); return 7; }}
-            {m_load_calls}
-            fclose(fa_in);
-        }}
-
-        id<MTLCommandBuffer> cb = nil;
-        id<MTLComputeCommandEncoder> enc = nil;
-        id<MTLBuffer> cur_in = bufA;
-        id<MTLBuffer> cur_out = bufB;
-        uint32_t fault_bits = 0u;
-        double gpu_ms = 0.0;
-        double t0 = CACurrentMediaTime();
-        for (int s = 0; s < steps; s++) {{
-            for (int d = 0; d < {dispatches_per_step}; d++) {{
-                kMFns[kSched[d]](dev, queue, &cb, &enc, fault_buf, n_cells, cur_in, tail, cur_out, &fault_bits);
-                id<MTLBuffer> tmp = cur_in; cur_in = cur_out; cur_out = tmp;
-            }}
-            if (((s + 1) % {batch_flush}) == 0) {{
-                gpu_ms += flush_timed(&cb, &enc);
-                fault_bits |= *(const uint32_t*)[fault_buf contents];
-                if (fault_bits != 0u) {{
-                    fprintf(stderr, "FATAL: pipeline Metal runtime fault at step %d (fault=0x%x)\\n", s + 1, fault_bits);
-                    free(tail);
-                    return 10;
-                }}
-            }}
-        }}
-        gpu_ms += flush_timed(&cb, &enc);
-        {m_gpu_adds}
-        fault_bits |= *(const uint32_t*)[fault_buf contents];
-        if (fault_bits != 0u) {{
-            fprintf(stderr, "FATAL: pipeline Metal runtime fault at step %d (fault=0x%x)\\n", steps, fault_bits);
-            free(tail);
-            return 10;
-        }}
-        double wall_ms = (CACurrentMediaTime() - t0) * 1e3;
-
-        FILE* fo = fopen(out_path, "wb");
-        if (!fo) {{ fprintf(stderr, "cannot open %s\\n", out_path); return 6; }}
-        fwrite([cur_in contents], sizeof(float), st_count, fo);
-        fclose(fo);
-        if (aux_out_path) {{
-            FILE* fa_out = fopen(aux_out_path, "wb");
-            if (!fa_out) {{ fprintf(stderr, "cannot open aux-out %s\\n", aux_out_path); return 8; }}
-            {m_save_calls}
-            fclose(fa_out);
-        }}
-        free(tail);
-
-        double ms_per_step = gpu_ms / (double)steps;
-        double mcups = ((double)n_cells * (double)steps) / (gpu_ms * 1e3);
-        double mdups = ((double)n_cells * (double)steps * {dispatches_per_step}.0) / (gpu_ms * 1e3);
-        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
-               steps, {dispatches_per_step}, n_cells, gpu_ms, wall_ms, ms_per_step, mcups, mdups, fault_bits);
-        return 0;
-    }}
-}}
-"""
-    pipe_m_file = os.path.join(out_dir, "pipe_metal_main.m")
-    pipe_m_bin = os.path.join(out_dir, "pipe_metal")
-    with open(pipe_m_file, "w", encoding="utf-8") as f:
-        f.write(pipe_m_src)
-    subprocess.run(
-        _clang_cmd() + _METAL_LINK_FLAGS + ["-o", pipe_m_bin, pipe_m_file] + mod_info["m_objs"] + ["-lm"],
-        check=True,
-    )
-    return pipe_c_bin, pipe_m_bin
-
-
-def parse_fault_bits(stdout: str, label: str = "") -> int:
-    """
-    Parses mandatory `fault=0x...` from a Laminate runner's stdout and raises
-    `RuntimeError` if missing or non-zero.
-    """
-    m = re.search(r"fault=0x([0-9a-fA-F]+)", stdout)
-    if not m:
-        prefix = f"[{label}] " if label else ""
-        raise RuntimeError(f"{prefix}Missing fault=0x... field in runner output:\n{stdout}")
-    flt = int(m.group(1), 16)
-    if flt != 0:
-        prefix = f"[{label}] " if label else ""
-        raise RuntimeError(f"{prefix}Non-zero runtime fault detected: fault=0x{flt:x}")
-    return flt
-
-
-def eval_volume_drift(vol0: float, vol_cur: float, max_rel_drift: float, label: str = "") -> tuple[float, str | None]:
-    """
-    Computes relative water-volume drift `(vol_cur - vol0) / vol0` and returns
-    `(rel_drift, violation_msg)` where `violation_msg` is `None` if within threshold.
-    Use this in multi-case campaign scripts to record all results to JSON before failing.
-    """
-    prefix = f"[{label}] " if label else ""
-    if not (math.isfinite(vol0) and math.isfinite(vol_cur)) or vol0 <= 0.0:
-        return float("nan"), f"{prefix}Invalid water volume: vol0={vol0}, vol_cur={vol_cur}"
-    rel = (vol_cur - vol0) / vol0
-    if abs(rel) > max_rel_drift:
-        msg = (
-            f"{prefix}Water volume conservation violated: rel_vol_drift={rel:+.4e} "
-            f"(vol0={vol0:.6f} -> vol={vol_cur:.6f}) exceeds max_rel_drift={max_rel_drift:.4e}"
-        )
-        return rel, msg
-    return rel, None
-
-
-def check_volume_drift(vol0: float, vol_cur: float, max_rel_drift: float, label: str = "") -> float:
-    """
-    Computes relative water-volume drift `(vol_cur - vol0) / vol0` and raises
-    `RuntimeError` (failing with non-zero exit) if non-finite or `|rel_drift| > max_rel_drift`.
-    """
-    rel, err = eval_volume_drift(vol0, vol_cur, max_rel_drift, label=label)
-    if err is not None:
-        raise RuntimeError(err)
-    return rel
-
-
-def check_cfl_limits(
-    state,
-    dx: float,
-    dt: float,
-    n_subcycles: int = 16,
-    vel_slice: tuple[int, int] = (4, 7),
-    bc_index: int | None = 3,
-    bc_fluid_min: float = -0.5,
-    co_vel_limit: float = 2.5,
-    label: str = "",
-    warn: bool = True,
-    raise_on_vel_cap: bool = False,
-) -> tuple[float, int, int]:
-    """
-    Inspects active fluid-cell velocity components against BOTH two-phase CFL ceilings
-    so silent clamping is made observable to hosts and tests (REVIEW.md P1-2 / #174):
-      1. Adaptive VOF face-Courant ceiling (`stdlib/vof.lam` `vofAdaptiveSubcycles`):
-         `Co_vof = 0.165 * n_subcycles` (`2.64 * dx / dt` for the adaptive `n_subcycles=16`
-         ceiling; pass `n_subcycles=2` to check the legacy 2-subcycle `0.33 * dx / dt` band).
-      2. Velocity projection overflow safety guard (`lam_interfoam` / `lam_seakeeping`):
-         `Co_vel = 2.5` (`uCap = 2.5 * dx / max(dt, 1e-12)` by default, aligned with the
-         16-subcycle adaptive VOF range). Components at/above `0.99 * Co_vel` hit the
-         overflow guard and violate discrete `div(u) = 0`.
-
-    Accepts either a full cell-state tensor `(..., C)` (default `interFoam` 10-float layout with
-    `bc` at `bc_index=3` and `(u, v, w)` at `vel_slice=(4, 7)`) or a raw velocity array `(..., 3)`.
-
-    Returns `(max_co, n_vof_capped, n_vel_capped)` and emits a loud `WARNING` to `stderr`
-    whenever either ceiling is reached.
-    """
-    import numpy as np
-
-    arr = np.asarray(state, dtype=np.float64)
-    if arr.ndim == 0 or arr.size == 0:
-        return 0.0, 0, 0
-    if dx <= 0.0 or dt <= 0.0 or n_subcycles <= 0 or co_vel_limit <= 0.0:
-        raise ValueError(
-            f"dx, dt, n_subcycles, and co_vel_limit must be positive: "
-            f"dx={dx}, dt={dt}, n_subcycles={n_subcycles}, co_vel_limit={co_vel_limit}"
-        )
-
-    if arr.shape[-1] == 3:
-        vel = arr
-    else:
-        v0, v1 = vel_slice
-        if bc_index is not None:
-            fl = arr[..., bc_index] > bc_fluid_min
-            vel = arr[..., v0:v1][fl]
-        else:
-            vel = arr[..., v0:v1]
-
-    if vel.size == 0:
-        return 0.0, 0, 0
-
-    co_vof_limit = 0.165 * float(n_subcycles)
-    vel_abs = np.abs(vel)
-    co = vel_abs * (dt / dx)
-    max_co = float(np.max(co))
-    u_max = float(np.max(vel_abs))
-    u_vof_cap = co_vof_limit * dx / dt
-    u_vel_cap = co_vel_limit * dx / dt
-
-    n_vel_capped = int(np.sum(co >= 0.99 * co_vel_limit))
-    n_vof_capped = int(np.sum(co >= co_vof_limit))
-    n_vof_only = int(np.sum((co >= co_vof_limit) & (co < 0.99 * co_vel_limit)))
-
-    prefix = f"[{label}] " if label else ""
-    if warn and n_vel_capped > 0:
-        print(
-            f"WARNING {prefix}CFL velocity guard tripped (Co >= {co_vel_limit:.2f}): "
-            f"max_Co={max_co:.4f} (max|u_i|={u_max:.4f} m/s vs uCap={u_vel_cap:.4f} m/s), "
-            f"n_vel_capped={n_vel_capped}, n_vof_capped={n_vof_capped} "
-            f"(VOF limit Co={co_vof_limit:.3f}, u={u_vof_cap:.4f} m/s). "
-            f"Clamped cells violate discrete div(u)=0; reduce dt.",
-            file=sys.stderr,
-        )
-    elif warn and n_vof_capped > 0:
-        print(
-            f"WARNING {prefix}CFL VOF face-Courant ceiling exceeded "
-            f"(Co >= {co_vof_limit:.3f}): "
-            f"max_Co={max_co:.4f} (max|u_i|={u_max:.4f} m/s vs VOF cap={u_vof_cap:.4f} m/s), "
-            f"n_vof_capped={n_vof_only}, n_vel_capped=0. "
-            f"Interface speed is capped and discrete flux divergence is broken; "
-            f"reduce dt or increase VOF subcycles (n_subcycles={n_subcycles}).",
-            file=sys.stderr,
-        )
-
-    if raise_on_vel_cap and n_vel_capped > 0:
-        raise RuntimeError(
-            f"{prefix}CFL velocity safety guard tripped on {n_vel_capped} component(s): "
-            f"max_Co={max_co:.4f} >= {co_vel_limit:.2f} (max|u_i|={u_max:.4f} vs uCap={u_vel_cap:.4f} m/s)"
-        )
-
-    return max_co, n_vof_capped, n_vel_capped
-
-
-def moving_average_25ms(samples: list[tuple[float, float]], half_s: float = 0.0125) -> list[tuple[float, float]]:
-    """Centred 25 ms trapezoidal average of `(t, value)` samples, for comparison with 25 ms-averaged P1 data.
-
-    Skips times whose window runs past either end of the record.
-    """
-    ts = [t for t, _ in samples]
-    vs = [v for _, v in samples]
-
-    def _interp(x: float) -> float:
-        k = min(max(bisect.bisect_right(ts, x) - 1, 0), len(ts) - 2)
-        return vs[k] + (vs[k + 1] - vs[k]) * (x - ts[k]) / (ts[k + 1] - ts[k])
-
-    out = []
-    for t in ts:
-        a, b = t - half_s, t + half_s
-        if a < ts[0] - 1e-9 or b > ts[-1] + 1e-9:
-            continue
-        xs = [a] + [x for x in ts if a < x < b] + [b]
-        ys = [_interp(x) for x in xs]
-        area = sum(0.5 * (ys[k] + ys[k + 1]) * (xs[k + 1] - xs[k]) for k in range(len(xs) - 1))
-        out.append((t, area / (b - a)))
-    return out
-
-
-def parse_pipe_metrics(stdout: str) -> dict:
-    """Parse standard `pipe_c` / `pipe_metal` timing & throughput stdout and assert zero fault bits."""
-    m = re.search(
-        r"steps=(\d+)\s+dispatches_per_step=(\d+)\s+cells=(\d+)\s+"
-        r"(?:total_ms=([\d.]+)|gpu_ms=([\d.]+)\s+wall_ms=([\d.]+))\s+"
-        r"ms_per_step=([\d.]+)\s+MCUPS=([\d.]+)\s+MDUPS=([\d.]+)",
-        stdout,
-    )
-    if not m:
-        raise RuntimeError(f"Could not parse pipeline output:\n{stdout}")
-    flt = parse_fault_bits(stdout, "pipe")
-    return {
-        "steps": int(m.group(1)),
-        "dispatches_per_step": int(m.group(2)),
-        "cells": int(m.group(3)),
-        "total_or_gpu_ms": float(m.group(4) or m.group(5)),
-        "wall_ms": float(m.group(6) or m.group(4)),
-        "ms_per_step": float(m.group(7)),
-        "mcups": float(m.group(8)),
-        "mdups": float(m.group(9)),
-        "fault": flt,
-    }
-
