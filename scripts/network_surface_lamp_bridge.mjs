@@ -28,7 +28,7 @@ const NS_ROOT = process.env.NETWORK_SURFACE_DIR
   : resolve(ROOT, "..", "network-surface")
 
 function parseArgs(argv) {
-  const out = { hull: "warped-planing", params: null, outDir: "", hFine: "0.03", hCoarse: "0.12" }
+  const out = { hull: "warped-planing", params: null, outDir: "", hFine: "0.03" }
   const needVal = (flag, idx) => {
     if (idx + 1 >= argv.length || argv[idx + 1].startsWith("--")) {
       console.error(`Missing value for flag ${flag}`)
@@ -42,7 +42,11 @@ function parseArgs(argv) {
     else if (a === "--params") { out.params = needVal(a, i).split(",").map(Number); i++ }
     else if (a === "--out-dir") { out.outDir = needVal(a, i); i++ }
     else if (a === "--h-fine") { out.hFine = needVal(a, i); i++ }
-    else if (a === "--h-coarse") { out.hCoarse = needVal(a, i); i++ }
+    else if (a === "--h-coarse") {
+      // Deprecated flag: coarse spacing is derived automatically by `lamx hull solve`.
+      needVal(a, i)
+      i++
+    }
     else {
       console.error(`Unknown argument: ${a}`)
       process.exit(2)
@@ -79,13 +83,19 @@ const specObj = fam.buildSpec(theta)
 const model = setupParametricVariationalSurface(specObj)
 const baseSurf = model.baselineEvaluation.surface
 
-// Extract dynamic fading-chine & round-bilge settings directly from the live spec
-let fadeV = -1.0, fadeU0 = 0.2, fadeU1 = 0.65, fadeTanW = 0.0, fadeCurvW = 0.0
-for (const ch of specObj.chines ?? []) {
+// Extract primary chine setting directly from the live spec (`VbsHullSpec` supports 1 chine)
+const allChines = specObj.chines ?? []
+if (allChines.length > 1) {
+  console.error(
+    `Warning: hull ${fam.id} defines ${allChines.length} chines; VbsHullSpec supports 1, using the first.`
+  )
+}
+let chineSpec = null
+if (allChines.length > 0) {
+  const ch = allChines[0]
   if (ch.mode === "fading") {
-    fadeV = ch.v
-    fadeTanW = specObj.fadeTangentWeight ?? ch.tangentWeight ?? 500.0
-    fadeCurvW = specObj.fadeCurvatureWeight ?? ch.curvatureWeight ?? 0.0
+    let fadeU0 = 0.2
+    let fadeU1 = 0.65
     if (typeof ch.sharpness === "function") {
       // Exact transition interval [u0, u1]: u0 = last u with sharpness <= 0, u1 = first u with sharpness >= 1
       let u0 = 0.0, u1 = 1.0, foundU1 = false
@@ -102,30 +112,24 @@ for (const ch of specObj.chines ?? []) {
       fadeU0 = u0
       fadeU1 = Math.max(u0 + 0.01, u1)
     }
+    chineSpec = {
+      v: ch.v,
+      mode: "fading",
+      fade_u0: fadeU0,
+      fade_u1: fadeU1,
+      tangent_weight: specObj.fadeTangentWeight ?? ch.tangentWeight ?? 500.0,
+      curvature_weight: specObj.fadeCurvatureWeight ?? ch.curvatureWeight ?? 0.0,
+    }
+  } else if (ch.mode === "hard") {
+    chineSpec = { v: ch.v, mode: "hard" }
   }
 }
 
 const sym = specObj.symmetry ?? null
-const rbAxis = sym?.roundBilge ? 2 : -1
+const parseAxis = (a, fallback) =>
+  a === 0 || a === "x" ? 0 : a === 1 || a === "y" ? 1 : a === 2 || a === "z" ? 2 : fallback
+const rbAxis = sym?.roundBilge ? parseAxis(sym.roundBilge.axis, 2) : -1
 const rbWeight = sym?.roundBilge?.weight ?? 1e7
-
-let chineSpec = null
-for (const ch of specObj.chines ?? []) {
-  if (ch.mode === "fading") {
-    chineSpec = {
-      v: fadeV,
-      mode: "fading",
-      fade_u0: fadeU0,
-      fade_u1: fadeU1,
-      tangent_weight: fadeTanW,
-      curvature_weight: fadeCurvW,
-    }
-    break
-  } else if (ch.mode === "hard") {
-    chineSpec = { v: ch.v, mode: "hard" }
-    break
-  }
-}
 
 const constraints = []
 for (const g of specObj.groups) {
@@ -172,11 +176,11 @@ function findLamxBin() {
   return "lamx"
 }
 
-const tmp = mkdtempSync(join(tmpdir(), "ns-lamp-bridge-"))
+const tmp = mkdtempSync(join(tmpdir(), "ns-lamx-bridge-"))
 try {
   const specPath = join(tmp, `${fam.id}.vbs.json`)
   writeFileSync(specPath, JSON.stringify(payload))
-  const outDir = args.outDir ? resolve(args.outDir) : tmp
+  const outDir = args.outDir ? resolve(args.outDir) : resolve(process.cwd(), `${fam.id}_out`)
   mkdirSync(outDir, { recursive: true })
   const lamxArgs = [
     "hull",
@@ -185,7 +189,6 @@ try {
     "--stl", join(outDir, `${fam.id}.stl`),
     "--sdf", join(outDir, `${fam.id}.sdf`),
     "--h-fine", args.hFine,
-    "--h-coarse", args.hCoarse,
     "--json",
   ]
   const out = execFileSync(findLamxBin(), lamxArgs, { encoding: "utf-8", stdio: ["ignore", "pipe", "inherit"] })
