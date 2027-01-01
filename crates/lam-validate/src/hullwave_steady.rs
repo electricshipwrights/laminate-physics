@@ -17,7 +17,8 @@ use lam_hullwave::{
 use lam_rt::{Backend, Runtime};
 use serde_json::{Value, json};
 
-use crate::{CheckLine, ValidateOptions, trapz};
+use crate::hullwave_m1::bake_wigley_brick_f32;
+use crate::{CheckLine, ValidateOptions, max_or_nan, trapz};
 
 const GRAV: f64 = 9.81;
 const RHO: f64 = 1000.0;
@@ -76,26 +77,6 @@ fn bake_dummy_far_brick() -> Result<SdfBrickArtifact, String> {
         hb[6 + k] = 0.0;
     }
     bake_offset_hull_brick(&xs, &zs, &hb, 0.05, 2)
-}
-
-fn bake_wigley_brick(fine_spacing: f64) -> Result<SdfBrickArtifact, String> {
-    let (l, b, t, f) = (2.0_f64, 0.2_f64, 0.125_f64, 0.1_f64);
-    let xs: Vec<f64> = (0..=80).map(|i| -0.5 * l + l * (i as f64) / 80.0).collect();
-    let mut zs: Vec<f64> = (0..=24).map(|k| -t + t * (k as f64) / 24.0).collect();
-    for k in 1..=8 {
-        zs.push(f * (k as f64) / 8.0);
-    }
-    let mut hb = vec![0.0_f64; xs.len() * zs.len()];
-    for (i, &xv) in xs.iter().enumerate() {
-        let xi = 2.0 * xv / l;
-        let fx = (1.0 - xi * xi).max(0.0);
-        for (k, &zv) in zs.iter().enumerate() {
-            let zt = zv.min(0.0) / t;
-            let fz = (1.0 - zt * zt).max(0.0);
-            hb[i * zs.len() + k] = 0.5 * b * fx * fz;
-        }
-    }
-    bake_offset_hull_brick(&xs, &zs, &hb, fine_spacing, 4)
 }
 
 fn wigley_wetted_area(l: f64, b: f64, t: f64) -> f64 {
@@ -227,7 +208,7 @@ fn run_optional_wigley_sweeps(fwd: &HullwaveForwardSolver) -> Result<(Vec<CheckL
         sponge_ymin: 1.2,
         sponge_ymax: 1.2,
     };
-    let wb = bake_wigley_brick(0.005)?;
+    let wb = bake_wigley_brick_f32(0.005)?;
     let mut checks = Vec::new();
 
     // Test 4.2: Free-trim Wigley Fn=0.30 (40 mm)
@@ -251,6 +232,8 @@ fn run_optional_wigley_sweeps(fwd: &HullwaveForwardSolver) -> Result<(Vec<CheckL
             },
             ..SteadyWaveConfig::default()
         },
+        rtol: 1.0e-7,
+        max_pcg_it: 35,
         max_outer: 2,
         max_inner: 35,
         mixing: 0.85,
@@ -283,6 +266,8 @@ fn run_optional_wigley_sweeps(fwd: &HullwaveForwardSolver) -> Result<(Vec<CheckL
     ];
     let mut rows = Vec::new();
     let mut all_ok = true;
+    let mut worst_rel_err = 0.0_f64;
+    let mut failing_fns: Vec<String> = Vec::new();
     for (fn_v, tank_cw, rel_lim) in refs {
         let u_v = fn_v * (GRAV * l).sqrt();
         let cfg_c = ForwardSteadyConfig {
@@ -299,6 +284,8 @@ fn run_optional_wigley_sweeps(fwd: &HullwaveForwardSolver) -> Result<(Vec<CheckL
                 },
                 ..SteadyWaveConfig::default()
             },
+            rtol: 1.0e-7,
+            max_pcg_it: 35,
             max_outer: 2,
             max_inner: 35,
             mixing: 0.85,
@@ -308,8 +295,10 @@ fn run_optional_wigley_sweeps(fwd: &HullwaveForwardSolver) -> Result<(Vec<CheckL
         let rep = fwd.eval_steady(&tank, &wb, None, &cfg_c)?;
         let cw_e3 = rep.result.wave_drag_n / (0.5 * RHO * u_v * u_v * s_wet) * 1.0e3;
         let rel_err = (cw_e3 / tank_cw - 1.0).abs();
+        worst_rel_err = max_or_nan(worst_rel_err, rel_err);
         if !rep.diagnostics.converged || !cw_e3.is_finite() || cw_e3 <= 0.0 || rel_err > rel_lim {
             all_ok = false;
+            failing_fns.push(format!("Fn={fn_v:.3}({:.1}%>{:.0}%,conv={})", rel_err * 100.0, rel_lim * 100.0, rep.diagnostics.converged));
         }
         rows.push(json!({
             "Fn": fn_v,
@@ -319,9 +308,18 @@ fn run_optional_wigley_sweeps(fwd: &HullwaveForwardSolver) -> Result<(Vec<CheckL
             "converged": rep.diagnostics.converged,
         }));
     }
+    let fail_note = if failing_fns.is_empty() {
+        String::new()
+    } else {
+        format!(", failed: {}", failing_fns.join(", "))
+    };
     checks.push(CheckLine::check(
         all_ok,
-        format!("TEST 4.3 Kajitani (1983) 6-speed captive Wigley 40mm steady sweep ({} speeds)", refs.len()),
+        format!(
+            "TEST 4.3 Kajitani (1983) 6-speed captive Wigley 40mm steady sweep ({} speeds, worst_rel_err={:.1}%{fail_note})",
+            refs.len(),
+            worst_rel_err * 100.0
+        ),
     ));
 
     Ok((

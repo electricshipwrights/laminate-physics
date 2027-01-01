@@ -1377,18 +1377,17 @@ def main() -> None:
                 from validate_hullwave_surface import (
                     MetalSurfaceSteadySolver,
                     build_metal_surface_lib,
-                    make_wigley_tris,
                 )
                 with tempfile.TemporaryDirectory(prefix="pr99_vbs_opt_") as mdir:
                     lib99 = build_metal_surface_lib(lam_bin, mdir)
-                    dummy_tris = make_wigley_tris()
+                    empty_tris = np.zeros((0, 13), dtype=np.float32)
                     pr99_res = {}
                     for label, st in (("baseline", base_state), ("optimized", cur)):
                         br = dict(st["brick"])
                         br["pool_f32"] = br["pool_f64"].astype(np.float32)
                         br["coarse_f32"] = br["coarse_f64"].astype(np.float32)
                         solver = MetalSurfaceSteadySolver(
-                            lib99, x_w, y_w, sig_w, h_w, nu_w, br, dummy_tris, u_w,
+                            lib99, x_w, y_w, sig_w, h_w, nu_w, br, empty_tris, u_w,
                             xG0=(0.0, 0.0, 0.0), upwind=1.0, rtol=1e-7, max_it=80,
                             use_cross=1, has_hull=True, use_surface_forces=False,
                         )

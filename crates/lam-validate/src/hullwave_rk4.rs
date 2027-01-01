@@ -17,7 +17,7 @@ use std::f64::consts::PI;
 use lam_artifacts::SdfBrickArtifact;
 use lam_gen_hullwave::{
     Complex as HwComplex, HullwaveKernels, HwCutCellData_lay_F32 as HwCut,
-    HwCutCellOp_lay_F32 as HwOp, HwMgCell_lay_F32 as HwMg, Quat2x2 as HwQuat,
+    HwMgCell_lay_F32 as HwMg, Quat2x2 as HwQuat,
     SdfPose_lay_F32 as HwPose, SdfTwoLevelDims as HwBrickDims,
     SdfTwoLevelGeom_lay_F32 as HwBrickGeom, Tuple2 as HwTup2, Tuple2_2 as HwTup2Inner,
     Vec3 as HwVec3,
@@ -36,6 +36,7 @@ use lam_hullwave::{bake_analytic_sphere_brick, bake_offset_hull_brick};
 use lam_rt::{Backend, Buffer, FaultBits, LamError, Runtime};
 use serde_json::{Value, json};
 
+use crate::hullwave_m1::{bake_wigley_brick_f32, unpack_cutcell_for_solve};
 use crate::{CheckLine, ValidateOptions, max_or_nan};
 
 const GRAV: f64 = 9.81;
@@ -135,26 +136,6 @@ fn bake_dummy_far_brick() -> Result<SdfBrickArtifact, String> {
     bake_offset_hull_brick(&xs, &zs, &hb, 0.05, 2)
 }
 
-fn bake_wigley_brick(fine_spacing: f64) -> Result<SdfBrickArtifact, String> {
-    let (l, b, t, f) = (2.0_f64, 0.2_f64, 0.125_f64, 0.1_f64);
-    let xs = linspace(-0.5 * l, 0.5 * l, 81);
-    let z_sub = linspace(-t, 0.0, 25);
-    let z_fb = linspace(0.0, f, 9);
-    let mut zs = z_sub;
-    zs.extend_from_slice(&z_fb[1..]);
-    let mut hb = vec![0.0_f64; xs.len() * zs.len()];
-    for (i, &xv) in xs.iter().enumerate() {
-        let xi = 2.0 * xv / l;
-        let fx = (1.0 - xi * xi).max(0.0);
-        for (k, &zv) in zs.iter().enumerate() {
-            let zt = zv.min(0.0) / t;
-            let fz = (1.0 - zt * zt).max(0.0);
-            hb[i * zs.len() + k] = 0.5 * b * fx * fz;
-        }
-    }
-    bake_offset_hull_brick(&xs, &zs, &hb, fine_spacing, 4)
-}
-
 fn cut_hw_to_rk4(src: &[HwCut]) -> Vec<RkCut> {
     src.iter()
         .map(|c| RkCut {
@@ -171,43 +152,6 @@ fn cut_hw_to_rk4(src: &[HwCut]) -> Vec<RkCut> {
             hullNB: RkVec3 { x: c.hullNB.x, y: c.hullNB.y, z: c.hullNB.z },
         })
         .collect()
-}
-
-fn unpack_cut_for_solve(cut: &[HwCut]) -> (Vec<HwOp>, Vec<HwMg>) {
-    let mut ops = Vec::with_capacity(cut.len());
-    let mut mg0 = Vec::with_capacity(cut.len());
-    for c in cut {
-        ops.push(HwOp {
-            cx: c.cx,
-            cy: c.cy,
-            cz: c.cz,
-            cXs: c.cXs,
-            cYs: c.cYs,
-            dex: c.dex,
-            act: c.act,
-        });
-        let diag = (c.cx.re as f64)
-            + (c.cx.im as f64)
-            + (c.cy.re as f64)
-            + (c.cy.im as f64)
-            + (c.cz.re as f64)
-            + (c.cz.im as f64)
-            + (c.dex as f64);
-        let inv_diag = if diag > 0.0 {
-            (1.0 / diag.max(1.0e-24)) as f32
-        } else {
-            0.0
-        };
-        mg0.push(HwMg {
-            cx: c.cx,
-            cy: c.cy,
-            cz: c.cz,
-            invDiag: inv_diag,
-            dex: c.dex,
-            act: c.act,
-        });
-    }
-    (ops, mg0)
 }
 
 struct Rk4CutCellSim<'a> {
@@ -259,6 +203,7 @@ struct Rk4CutCellSim<'a> {
     phi_prev: Vec<f32>,
     last_w: Vec<f32>,
     last_forces: [f64; 10], // [Fx, Fy, Fz, Mx, My, Mz, Fx_hyd, Fx_steady, Fx_unsteady, Fz_hyd]
+    n_pcg_fallbacks: usize,
 }
 
 impl<'a> Rk4CutCellSim<'a> {
@@ -367,6 +312,7 @@ impl<'a> Rk4CutCellSim<'a> {
             phi_prev: vec![0.0_f32; n],
             last_w: vec![0.0_f32; nf],
             last_forces: [0.0; 10],
+            n_pcg_fallbacks: 0,
         })
     }
 
@@ -383,6 +329,7 @@ impl<'a> Rk4CutCellSim<'a> {
     }
 
     fn eval_stage(&mut self, u_spd: f64, compute_forces: bool, dt_bdf: f64) -> Result<(Vec<f32>, Vec<f32>), String> {
+        let _pool = crate::AutoreleasePool::new();
         let beta_raw = self.rt.buffer_from_slice(&self.eta).map_err(|e| e.to_string())?;
         let bphi_s_raw = self.rt.buffer_from_slice(&self.phi_s).map_err(|e| e.to_string())?;
 
@@ -438,7 +385,7 @@ impl<'a> Rk4CutCellSim<'a> {
             )
             .map_err(|e| e.to_string())?
             .to_vec();
-        let (ops, mg0) = unpack_cut_for_solve(&cut_hw);
+        let (ops, mg0) = unpack_cutcell_for_solve(&cut_hw);
         let bop = self.rt.buffer_from_slice(&ops).map_err(|e| e.to_string())?;
         let bmg0 = self.rt.buffer_from_slice(&mg0).map_err(|e| e.to_string())?;
         let mut mgs: Vec<Buffer<HwMg>> = Vec::with_capacity(4);
@@ -469,7 +416,8 @@ impl<'a> Rk4CutCellSim<'a> {
         ) {
             Ok(b) => b.to_vec(),
             Err(LamError::KernelFault { bits, .. }) if bits.0 == FaultBits::NOCONVERGE => {
-                // Retry with higher tolerance on f32 boundary cases
+                self.n_pcg_fallbacks += 1;
+                // Retry with relaxed tolerance on f32 boundary cases while surfacing fallback count
                 self.hw_k
                     .hw1_cutcell_solve_f32(
                         &bop, &mgs[0], &mgs[1], &mgs[2], &mgs[3], &brhs, &bx0,
@@ -680,8 +628,8 @@ fn solve_3x3(mut a: [[f64; 4]; 3]) -> Result<[f64; 3], String> {
             }
         }
         a.swap(col, piv);
-        if a[col][col].abs() < 1.0e-18 {
-            return Err("singular 3x3 normal matrix".to_string());
+        if !(a[col][col].abs() >= 1.0e-18) {
+            return Err("singular or non-finite 3x3 normal matrix".to_string());
         }
         for row in (col + 1)..3 {
             let f = a[row][col] / a[col][col];
@@ -709,7 +657,7 @@ fn run_standing_wave(
     k_a: f64,
     periods: usize,
     upwind: f64,
-) -> Result<(f64, f64, f64, f64, f64), String> {
+) -> Result<(f64, f64, f64, f64, f64, usize), String> {
     let n_x = 32usize;
     let lam = 1.0_f64;
     let k = 2.0 * PI / lam;
@@ -748,21 +696,25 @@ fn run_standing_wave(
         etas.push(sim.eta[1] as f64);
     }
     let e1 = sim.wave_energy()?;
-    let mut zc = Vec::new();
-    for i in 0..(etas.len() - 1) {
-        if (etas[i] >= 0.0) != (etas[i + 1] >= 0.0) {
-            let denom = etas[i + 1] - etas[i];
-            if denom.abs() > 1.0e-30 {
-                zc.push(ts[i] - etas[i] * (ts[i + 1] - ts[i]) / denom);
+    let t_meas = if !etas.iter().all(|v| v.is_finite()) {
+        f64::NAN
+    } else {
+        let mut zc = Vec::new();
+        for i in 0..(etas.len() - 1) {
+            if (etas[i] >= 0.0) != (etas[i + 1] >= 0.0) {
+                let denom = etas[i + 1] - etas[i];
+                if denom.abs() > 1.0e-30 {
+                    zc.push(ts[i] - etas[i] * (ts[i + 1] - ts[i]) / denom);
+                }
             }
         }
-    }
-    let t_meas = if zc.len() >= 2 {
-        2.0 * (zc[zc.len() - 1] - zc[0]) / ((zc.len() - 1) as f64)
-    } else {
-        f64::NAN
+        if zc.len() >= 2 {
+            2.0 * (zc[zc.len() - 1] - zc[0]) / ((zc.len() - 1) as f64)
+        } else {
+            f64::NAN
+        }
     };
-    Ok((t_meas, tp, 2.0 * PI / om_ex, e0, e1))
+    Ok((t_meas, tp, 2.0 * PI / om_ex, e0, e1, sim.n_pcg_fallbacks))
 }
 
 fn run_sawtooth_test(
@@ -783,6 +735,7 @@ fn run_sawtooth_test(
 
     let mut ratio_u0 = f64::NAN;
     let mut log_rel_u1 = f64::NAN;
+    let mut fallbacks = 0usize;
     for uw in [0.0_f64, 1.0_f64] {
         let mut sim = Rk4CutCellSim::new(
             rt, hw_k, rk4_k, &x, &y, &sig, h, far_brick, [0.0; 3], None, uw, 2.0e-7, 30, true, false,
@@ -802,6 +755,7 @@ fn run_sawtooth_test(
             t += dt;
         }
         let e1 = sim.wave_energy()?;
+        fallbacks += sim.n_pcg_fallbacks;
         let ratio = e1 / e0;
         if uw == 0.0 {
             ratio_u0 = ratio;
@@ -810,16 +764,17 @@ fn run_sawtooth_test(
             log_rel_u1 = (ratio.ln() / pred.ln() - 1.0).abs();
         }
     }
-    let ok = ratio_u0.is_finite()
+    let ok = fallbacks == 0
+        && ratio_u0.is_finite()
         && (ratio_u0 - 1.0).abs() < 1.0e-4
         && log_rel_u1.is_finite()
         && log_rel_u1 < 5.0e-3;
     Ok((
         CheckLine::check(
             ok,
-            format!("2.3 Upwind 2h saw-tooth decay: E1/E0(uw=0)={ratio_u0:.6} (~1), log_rel_err(uw=1)={log_rel_u1:.2e} (<5e-3)"),
+            format!("2.3 Upwind 2h saw-tooth decay: E1/E0(uw=0)={ratio_u0:.6} (~1), log_rel_err(uw=1)={log_rel_u1:.2e} (<5e-3), pcg_fb={fallbacks}"),
         ),
-        json!({ "ratio_uw0": ratio_u0, "log_rel_err_uw1": log_rel_u1 }),
+        json!({ "ratio_uw0": ratio_u0, "log_rel_err_uw1": log_rel_u1, "pcg_fallbacks": fallbacks }),
     ))
 }
 
@@ -830,7 +785,7 @@ fn run_wigley_hydrostatics(
     delta: f64,
     fine_spacing: f64,
 ) -> Result<(CheckLine, Value), String> {
-    let w_brick = bake_wigley_brick(fine_spacing)?;
+    let w_brick = bake_wigley_brick_f32(fine_spacing)?;
     let (l, b, t) = (2.0_f64, 0.2_f64, 0.125_f64);
     let exact_buoy = RHO * GRAV * (4.0 / 9.0) * l * b * t;
     let xw = stretched_nodes(-2.0, 2.0, delta, (-1.2, 1.2), 1.08);
@@ -845,16 +800,21 @@ fn run_wigley_hydrostatics(
     let fz_hyd = sim.last_forces[9];
     let fx_hyd = sim.last_forces[6];
     let buoy_err_pct = (fz_hyd / exact_buoy - 1.0).abs() * 100.0;
-    let ok = buoy_err_pct.is_finite() && buoy_err_pct < 3.0 && fx_hyd.is_finite() && fx_hyd.abs() < 0.1;
+    let ok = sim.n_pcg_fallbacks == 0
+        && buoy_err_pct.is_finite()
+        && buoy_err_pct < 3.0
+        && fx_hyd.is_finite()
+        && fx_hyd.abs() < 0.1;
     Ok((
         CheckLine::check(
             ok,
             format!(
-                "Force Check A: Wigley calm hydrostatics ({:.0}mm) Fz_hydro={fz_hyd:.3} N (exact {exact_buoy:.3} N, err={buoy_err_pct:.2}% <3%), Fx={fx_hyd:+.4} N",
-                delta * 1.0e3
+                "Force Check A: Wigley calm hydrostatics ({:.0}mm) Fz_hydro={fz_hyd:.3} N (exact {exact_buoy:.3} N, err={buoy_err_pct:.2}% <3%), Fx={fx_hyd:+.4} N, pcg_fb={}",
+                delta * 1.0e3,
+                sim.n_pcg_fallbacks
             ),
         ),
-        json!({ "fz_hydro_n": fz_hyd, "exact_buoy_n": exact_buoy, "buoy_err_pct": buoy_err_pct, "fx_hydro_n": fx_hyd }),
+        json!({ "fz_hydro_n": fz_hyd, "exact_buoy_n": exact_buoy, "buoy_err_pct": buoy_err_pct, "fx_hydro_n": fx_hyd, "pcg_fallbacks": sim.n_pcg_fallbacks }),
     ))
 }
 
@@ -879,25 +839,27 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     let mut checks = Vec::new();
 
     // 2.1 Linear standing wave
-    let (tm, th, tex, e0, e1) = run_standing_wave(&rt, &hw_k, &rk4_k, &far_brick, 1.0e-3, 3, 1.0)?;
+    let (tm, th, tex, e0, e1, fb21) = run_standing_wave(&rt, &hw_k, &rk4_k, &far_brick, 1.0e-3, 3, 1.0)?;
     let per_err = (tm / th - 1.0).abs();
     let disc_err = (th / tex - 1.0).abs();
     let e_drift = (e1 / e0 - 1.0).abs();
     checks.push(CheckLine::check(
-        per_err.is_finite() && per_err < 5.0e-4 && disc_err < 1.0e-2 && e_drift < 1.0e-4,
-        format!("2.1 Linear standing wave (kA=1e-3, 3T): T_err={per_err:.2e} (<5e-4), disc={disc_err:.2e} (<1e-2), E_drift={e_drift:.2e} (<1e-4)"),
+        fb21 == 0 && per_err.is_finite() && per_err < 5.0e-4 && disc_err < 1.0e-2 && e_drift < 1.0e-4,
+        format!("2.1 Linear standing wave (kA=1e-3, 3T): T_err={per_err:.2e} (<5e-4), disc={disc_err:.2e} (<1e-2), E_drift={e_drift:.2e} (<1e-4), pcg_fb={fb21}"),
     ));
 
     // 2.2 Steep nonlinear standing wave (centred & upwind)
     let mut steep_drifts = [0.0_f64; 2];
+    let mut fb22 = 0usize;
     for (idx_u, uw) in [0.0_f64, 1.0_f64].into_iter().enumerate() {
-        let (_, _, _, e0s, e1s) = run_standing_wave(&rt, &hw_k, &rk4_k, &far_brick, 0.1, 2, uw)?;
+        let (_, _, _, e0s, e1s, fb_s) = run_standing_wave(&rt, &hw_k, &rk4_k, &far_brick, 0.1, 2, uw)?;
         steep_drifts[idx_u] = (e1s / e0s - 1.0).abs();
+        fb22 += fb_s;
     }
     let max_steep = max_or_nan(steep_drifts[0], steep_drifts[1]);
     checks.push(CheckLine::check(
-        max_steep.is_finite() && max_steep < 1.0e-3,
-        format!("2.2 Steep standing wave (kA=0.1, 2T): E_drift(uw=0)={:.2e}, E_drift(uw=1)={:.2e} (<1e-3)", steep_drifts[0], steep_drifts[1]),
+        fb22 == 0 && max_steep.is_finite() && max_steep < 1.0e-3,
+        format!("2.2 Steep standing wave (kA=0.1, 2T): E_drift(uw=0)={:.2e}, E_drift(uw=1)={:.2e} (<1e-3), pcg_fb={fb22}", steep_drifts[0], steep_drifts[1]),
     ));
 
     // 2.3 Upwind 2h saw-tooth decay rate
@@ -905,7 +867,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     checks.push(c23);
 
     // 2.4 Relaxation zone sponge wave damping
-    let (e_ratio_sponge, c24) = {
+    let (e_ratio_sponge, fb24, c24) = {
         let lam = 1.0_f64;
         let k = 2.0 * PI;
         let h = 0.5_f64;
@@ -935,18 +897,20 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         }
         let e1_sp = sim.wave_energy()?;
         let ratio = e1_sp / e0_sp;
+        let fb = sim.n_pcg_fallbacks;
         (
             ratio,
+            fb,
             CheckLine::check(
-                ratio.is_finite() && ratio < 0.05,
-                format!("2.4 Sponge absorption (200 steps): E1/E0={ratio:.4} (<0.05)"),
+                fb == 0 && ratio.is_finite() && ratio < 0.05,
+                format!("2.4 Sponge absorption (200 steps): E1/E0={ratio:.4} (<0.05), pcg_fb={fb}"),
             ),
         )
     };
     checks.push(c24);
 
     // 2.5 Head seas at forward speed (U = 1.3288 m/s, 222 RK4 steps)
-    let (hs_amp, hs_lag, hs_res, c25) = {
+    let (hs_amp, hs_lag, hs_res, fb25, c25) = {
         let lam = 1.0_f64;
         let k = 2.0 * PI / lam;
         let u_spd = 1.3288_f64;
@@ -999,14 +963,16 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             max_r = max_or_nan(max_r, (pred - yv).abs());
         }
         let res_r = max_r / a_w;
-        let ok = (amp_r - 1.0).abs() < 0.02 && lag.abs() < 0.02 && res_r < 0.04;
+        let fb = sim.n_pcg_fallbacks;
+        let ok = fb == 0 && (amp_r - 1.0).abs() < 0.02 && lag.abs() < 0.02 && res_r < 0.04;
         (
             amp_r,
             lag,
             res_r,
+            fb,
             CheckLine::check(
                 ok,
-                format!("2.5 Head seas (U=1.33, 222 RK4 steps): amp={amp_r:.4} (1+-0.02), lag={lag:+.4} rad (<0.02), res={res_r:.4} (<0.04)"),
+                format!("2.5 Head seas (U=1.33, 222 RK4 steps): amp={amp_r:.4} (1+-0.02), lag={lag:+.4} rad (<0.02), res={res_r:.4} (<0.04), pcg_fb={fb}"),
             ),
         )
     };
@@ -1017,7 +983,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
     checks.push(ca);
 
     // Force Check B: Submerged sphere d'Alembert paradox
-    let (dal_ratio, cb) = {
+    let (dal_ratio, fbb, cb) = {
         let s_brick = bake_analytic_sphere_brick(A_RAD, 0.005);
         let xs = linspace(-0.8, 0.8, 65);
         let ys = linspace(-0.8, 0.8, 65);
@@ -1030,12 +996,14 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         let _ = sim_s.eval_stage(1.0, true, 0.0)?;
         let q_ref = 0.5 * RHO * PI * A_RAD * A_RAD;
         let ratio = sim_s.last_forces[7].abs() / q_ref;
+        let fb = sim_s.n_pcg_fallbacks;
         (
             ratio,
+            fb,
             CheckLine::check(
-                ratio.is_finite() && ratio < 0.01,
+                fb == 0 && ratio.is_finite() && ratio < 0.01,
                 format!(
-                    "Force Check B: Sphere d'Alembert U=1.0: Fx_steady={:+.4} N ({:.3}% of qA <1%), Fz_hydro={:.3} N",
+                    "Force Check B: Sphere d'Alembert U=1.0: Fx_steady={:+.4} N ({:.3}% of qA <1%), Fz_hydro={:.3} N, pcg_fb={fb}",
                     sim_s.last_forces[7],
                     ratio * 100.0,
                     sim_s.last_forces[9]
@@ -1049,13 +1017,15 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
         backend,
         checks,
         json!({
-            "standing_linear": { "per_err": per_err, "disc_err": disc_err, "e_drift": e_drift },
-            "standing_steep": { "e_drift_uw0": steep_drifts[0], "e_drift_uw1": steep_drifts[1] },
+            "standing_linear": { "per_err": per_err, "disc_err": disc_err, "e_drift": e_drift, "pcg_fallbacks": fb21 },
+            "standing_steep": { "e_drift_uw0": steep_drifts[0], "e_drift_uw1": steep_drifts[1], "pcg_fallbacks": fb22 },
             "sawtooth": j23,
             "sponge_e1_over_e0": e_ratio_sponge,
-            "head_seas": { "amp_ratio": hs_amp, "lag_rad": hs_lag, "res": hs_res },
+            "sponge_pcg_fallbacks": fb24,
+            "head_seas": { "amp_ratio": hs_amp, "lag_rad": hs_lag, "res": hs_res, "pcg_fallbacks": fb25 },
             "wigley_hydrostatics": ja,
             "sphere_dalembert_fx_over_qa": dal_ratio,
+            "sphere_dalembert_pcg_fallbacks": fbb,
         }),
     ))
 }
@@ -1069,19 +1039,19 @@ pub fn run_smoke(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Valu
     let rk4_k = HullwaveRk4Kernels::new(&rt).map_err(|e| e.to_string())?;
     let far_brick = bake_dummy_far_brick()?;
 
-    let (tm, th, tex, e0, e1) = run_standing_wave(&rt, &hw_k, &rk4_k, &far_brick, 1.0e-3, 3, 1.0)?;
+    let (tm, th, tex, e0, e1, fb21) = run_standing_wave(&rt, &hw_k, &rk4_k, &far_brick, 1.0e-3, 3, 1.0)?;
     let per_err = (tm / th - 1.0).abs();
     let disc_err = (th / tex - 1.0).abs();
     let e_drift = (e1 / e0 - 1.0).abs();
     let c21 = CheckLine::check(
-        per_err.is_finite() && per_err < 5.0e-4 && disc_err < 1.0e-2 && e_drift < 1.0e-4,
-        format!("2.1 Linear standing wave (kA=1e-3, 3T): T_err={per_err:.2e}, disc={disc_err:.2e}, E_drift={e_drift:.2e}"),
+        fb21 == 0 && per_err.is_finite() && per_err < 5.0e-4 && disc_err < 1.0e-2 && e_drift < 1.0e-4,
+        format!("2.1 Linear standing wave (kA=1e-3, 3T): T_err={per_err:.2e}, disc={disc_err:.2e}, E_drift={e_drift:.2e}, pcg_fb={fb21}"),
     );
     let (c23, j23) = run_sawtooth_test(&rt, &hw_k, &rk4_k, &far_brick)?;
     let (ca, ja) = run_wigley_hydrostatics(&rt, &hw_k, &rk4_k, 0.05, 0.01)?;
     Ok((
         backend,
         vec![c21, c23, ca],
-        json!({ "standing_linear": { "per_err": per_err, "e_drift": e_drift }, "sawtooth": j23, "wigley_hydrostatics": ja }),
+        json!({ "standing_linear": { "per_err": per_err, "e_drift": e_drift, "pcg_fallbacks": fb21 }, "sawtooth": j23, "wigley_hydrostatics": ja }),
     ))
 }

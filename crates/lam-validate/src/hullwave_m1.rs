@@ -138,7 +138,7 @@ fn identity_pose(cg: [f64; 3]) -> SdfPose_lay_F32 {
     }
 }
 
-fn unpack_cutcell_for_solve(
+pub(crate) fn unpack_cutcell_for_solve(
     cut: &[HwCutCellData_lay_F32],
 ) -> (Vec<HwCutCellOp_lay_F32>, Vec<HwMgCell_lay_F32>) {
     let mut ops = Vec::with_capacity(cut.len());
@@ -541,7 +541,7 @@ fn find_min_iters(
     Ok((best_it, best_res, Some(best_x), 0))
 }
 
-fn bake_wigley_brick_f32(fine_spacing: f64) -> Result<SdfBrickArtifact, String> {
+pub(crate) fn bake_wigley_brick_f32(fine_spacing: f64) -> Result<SdfBrickArtifact, String> {
     let (l, b, t, f) = (2.0_f64, 0.2_f64, 0.125_f64, 0.1_f64);
     let xs = linspace(-0.5 * l, 0.5 * l, 81);
     let z_sub = linspace(-t, 0.0, 25);
@@ -580,6 +580,7 @@ fn run_sphere_cases(
     for &eta_amp in &[0.0_f64, 0.05_f64] {
         let use_cross = eta_amp != 0.0;
         for &a_per_dx in a_per_dx_list {
+            let _pool = crate::AutoreleasePool::new();
             let delta = A_RAD / (a_per_dx as f64);
             let n_xy = (1.0 / delta).round() as usize;
             let n_z = (H_DEPTH / delta).round() as usize;
@@ -725,6 +726,7 @@ fn run_sphere_cases(
                 (false, _) => 0.70,
             };
             let ok = flt_c == 0
+                && n_fluid > 0
                 && sym_err.is_finite()
                 && sym_err <= sym_lim
                 && it_c <= it_lim
@@ -788,6 +790,7 @@ fn run_575k_benchmark(
     let bx0 = rt.alloc_zeroed::<f32>(n).map_err(|e| e.to_string())?;
 
     for (label, eta_amp) in [("Sphere 97x97x61 (574k, flat)", 0.0_f64), ("Sphere 97x97x61 (574k, wavy)", 0.05_f64)] {
+        let _pool = crate::AutoreleasePool::new();
         let use_cross = eta_amp != 0.0;
         let mut eta = vec![0.0_f64; nf];
         let mut phi_d = vec![0.0_f64; nf];
@@ -819,15 +822,22 @@ fn run_575k_benchmark(
         let (mgs, mg_ms) = build_mg_hierarchy(rt, hw_k, &mg0, [nx, ny, nz])?;
         let brhs = rt.buffer_from_slice(&rhs).map_err(|e| e.to_string())?;
 
-        // Timed solve over `reps` runs
+        // 1 warmup solve at 575k grid size before timing `reps` runs
         let uc = if use_cross { 1 } else { 0 };
+        let _ = hw_k.hw1_cutcell_solve_f32(
+            &bop, &mgs[0], &mgs[1], &mgs[2], &mgs[3], &brhs, &bx0, hw_dims(nx, ny, nz), uc, rtol, 30,
+        );
         let t_sol = Instant::now();
         let mut flt_c = 0u32;
+        let mut completed_reps = 0usize;
         for _ in 0..reps {
+            let _rep_pool = crate::AutoreleasePool::new();
             match hw_k.hw1_cutcell_solve_f32(
                 &bop, &mgs[0], &mgs[1], &mgs[2], &mgs[3], &brhs, &bx0, hw_dims(nx, ny, nz), uc, rtol, 30,
             ) {
-                Ok(_) => {}
+                Ok(_) => {
+                    completed_reps += 1;
+                }
                 Err(LamError::KernelFault { bits, .. }) if bits.0 == FaultBits::NOCONVERGE => {
                     flt_c = bits.0;
                     break;
@@ -835,15 +845,20 @@ fn run_575k_benchmark(
                 Err(e) => return Err(e.to_string()),
             }
         }
-        let solve_ms = t_sol.elapsed().as_secs_f64() * 1.0e3 / (reps as f64);
+        let solve_ms = t_sol.elapsed().as_secs_f64() * 1.0e3 / (completed_reps.max(1) as f64);
+        let (it_c, res_c, _, _) = find_min_iters(
+            hw_k, &bop, &mgs, &brhs, &bx0, &rhs, &ops, nx, ny, nz, use_cross, rtol, 30,
+        )?;
         checks.push(CheckLine::check(
             flt_c == 0,
-            format!("M1 Benchmark [{label}]: solve={solve_ms:.2} ms (mg={mg_ms:.1} ms, asm={asm_ms:.1} ms, flt=0x{flt_c:x})"),
+            format!("M1 Benchmark [{label}]: solve={solve_ms:.2} ms iters={it_c} res={res_c:.2e} (mg={mg_ms:.1} ms, asm={asm_ms:.1} ms, flt=0x{flt_c:x})"),
         ));
         bench_json.push(json!({
             "label": label,
             "nodes": n,
             "solve_ms": solve_ms,
+            "pcg_iters": it_c,
+            "res": res_c,
             "mg_ms": mg_ms,
             "asm_ms": asm_ms,
             "fault": flt_c,
@@ -851,6 +866,7 @@ fn run_575k_benchmark(
     }
 
     // Benchmark B: Stretched 25 mm Wigley grid (~578k nodes)
+    let _pool_w = crate::AutoreleasePool::new();
     let w_brick = bake_wigley_brick_f32(0.01)?;
     let (wb_dims, wb_geom) = brick_dims_and_geom(&w_brick);
     let wb_pool = rt.buffer_from_slice(&w_brick.pool).map_err(|e| e.to_string())?;
@@ -893,13 +909,20 @@ fn run_575k_benchmark(
     let (mgsw, mg_ms) = build_mg_hierarchy(rt, hw_k, &mg0w, [nxw, nyw, nzw])?;
     let brhsw = rt.buffer_from_slice(&rhs_w).map_err(|e| e.to_string())?;
 
+    let _ = hw_k.hw1_cutcell_solve_f32(
+        &bopw, &mgsw[0], &mgsw[1], &mgsw[2], &mgsw[3], &brhsw, &bx0w, hw_dims(nxw, nyw, nzw), 0, rtol, 30,
+    );
     let t_sol = Instant::now();
     let mut flt_w = 0u32;
+    let mut completed_w = 0usize;
     for _ in 0..reps {
+        let _rep_pool = crate::AutoreleasePool::new();
         match hw_k.hw1_cutcell_solve_f32(
             &bopw, &mgsw[0], &mgsw[1], &mgsw[2], &mgsw[3], &brhsw, &bx0w, hw_dims(nxw, nyw, nzw), 0, rtol, 30,
         ) {
-            Ok(_) => {}
+            Ok(_) => {
+                completed_w += 1;
+            }
             Err(LamError::KernelFault { bits, .. }) if bits.0 == FaultBits::NOCONVERGE => {
                 flt_w = bits.0;
                 break;
@@ -907,16 +930,21 @@ fn run_575k_benchmark(
             Err(e) => return Err(e.to_string()),
         }
     }
-    let solve_ms = t_sol.elapsed().as_secs_f64() * 1.0e3 / (reps as f64);
+    let solve_ms = t_sol.elapsed().as_secs_f64() * 1.0e3 / (completed_w.max(1) as f64);
+    let (it_w, res_w, _, _) = find_min_iters(
+        hw_k, &bopw, &mgsw, &brhsw, &bx0w, &rhs_w, &opsw, nxw, nyw, nzw, false, rtol, 30,
+    )?;
     let lbl = format!("Wigley {nxw}x{nyw}x{nzw} ({}k stretched)", nw / 1000);
     checks.push(CheckLine::check(
         flt_w == 0,
-        format!("M1 Benchmark [{lbl}]: solve={solve_ms:.2} ms (mg={mg_ms:.1} ms, asm={asm_ms:.1} ms, flt=0x{flt_w:x})"),
+        format!("M1 Benchmark [{lbl}]: solve={solve_ms:.2} ms iters={it_w} res={res_w:.2e} (mg={mg_ms:.1} ms, asm={asm_ms:.1} ms, flt=0x{flt_w:x})"),
     ));
     bench_json.push(json!({
         "label": lbl,
         "nodes": nw,
         "solve_ms": solve_ms,
+        "pcg_iters": it_w,
+        "res": res_w,
         "mg_ms": mg_ms,
         "asm_ms": asm_ms,
         "fault": flt_w,

@@ -743,7 +743,6 @@ def solve_steady_anderson(
     tol: float = 1e-5,
     rtol: float = 2e-3,
     verbose: bool = False,
-    tare_static: bool = False,
 ):
     """Kelvin-preconditioned Anderson steady equilibrium helper for remaining Python demos."""
     NF = solver.NF
@@ -757,12 +756,6 @@ def solve_steady_anderson(
     my_tare = 0.0
     if free_heave_pitch:
         z_0 = np.zeros(NF, dtype=np.float64)
-        if tare_static:
-            _, _, _, _, f_stat = solver.eval_and_precond(
-                z_0, z_0, z_off=0.0, pitch_rad=0.0, do_forces=True, do_precond=False, u_override=0.0,
-            )
-            fz_tare = float(f_stat[2])
-            my_tare = float(f_stat[4])
         C_inv = measure_heave_pitch_stiffness(
             lambda dz_v, dth_v: solver.eval_and_precond(z_0, z_0, z_off=dz_v, pitch_rad=dth_v, do_forces=True, do_precond=False)[4],
             A_wp, I_L, rho_g, dz=0.002, dth=0.002,

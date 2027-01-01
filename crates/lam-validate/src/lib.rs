@@ -826,3 +826,44 @@ pub(crate) fn trapz(ys: &[f64], xs: &[f64]) -> f64 {
     }
     acc
 }
+
+/// Scoped Objective-C `@autoreleasepool` guard on macOS (no-op on other targets) so multi-step
+/// Metal loops drain autoreleased `MTLBuffer` references every stage instead of accumulating until exit.
+pub(crate) struct AutoreleasePool {
+    #[cfg(target_os = "macos")]
+    token: *mut std::ffi::c_void,
+}
+
+impl AutoreleasePool {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            #[link(name = "objc")]
+            unsafe extern "C" {
+                fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
+            }
+            Self {
+                token: unsafe { objc_autoreleasePoolPush() },
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for AutoreleasePool {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            #[link(name = "objc")]
+            unsafe extern "C" {
+                fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);
+            }
+            unsafe { objc_autoreleasePoolPop(self.token) };
+        }
+    }
+}
