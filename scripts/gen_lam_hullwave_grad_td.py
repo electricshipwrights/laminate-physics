@@ -42,8 +42,8 @@ from gen_lam_hullwave_grad import (
     pack_hwg_grid_cells,
 )
 from lam_cli import find_lam_bin
-from validate_hullwave_m1 import KernelRunner
-from validate_hullwave_rk4 import GRAV, RHO, build_wsig, relaxation_coeff
+from hullwave_py_helpers import KernelRunner
+from hullwave_py_helpers import GRAV, RHO, build_wsig, relaxation_coeff
 
 
 def encode_hwg_grid_cell_t(row, as_f32: bool):

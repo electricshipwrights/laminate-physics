@@ -91,8 +91,8 @@ from hull_cad_py import (
     compile_c_so,
     non_empty_spans,
 )
-from validate_hullwave_m1 import KernelRunner
-from validate_hullwave_rk4 import RHO
+from hullwave_py_helpers import KernelRunner
+from hullwave_py_helpers import RHO
 
 
 # ============================================================================

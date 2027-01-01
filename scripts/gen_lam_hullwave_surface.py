@@ -44,8 +44,8 @@ from gen_lam_hullwave import (
 from gen_lam_hullwave_coupled import encode_wrench
 from gen_lam_hullwave_rk4 import encode_force_breakdown
 from lam_cli import find_lam_bin
-from validate_hullwave_m1 import KernelRunner
-from validate_hullwave_rk4 import GRAV, RHO
+from hullwave_py_helpers import KernelRunner
+from hullwave_py_helpers import GRAV, RHO
 
 
 def encode_surf_tri(row, as_f32: bool):

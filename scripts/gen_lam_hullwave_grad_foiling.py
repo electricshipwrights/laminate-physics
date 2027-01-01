@@ -42,8 +42,8 @@ from gen_lam_hullwave_grad import (
     pack_hwg_grid_cells,
 )
 from lam_cli import find_lam_bin
-from validate_hullwave_m1 import KernelRunner, pack_brick_meta
-from validate_hullwave_rk4 import GRAV, RHO, relaxation_coeff
+from hullwave_py_helpers import KernelRunner, pack_brick_meta
+from hullwave_py_helpers import GRAV, RHO, relaxation_coeff
 
 
 def build_foil_ref_lattice(nc: int, ns: int, cosine_span: bool = True) -> tuple[np.ndarray, np.ndarray]:

@@ -10,7 +10,10 @@ pub mod hullwave_coupled;
 pub mod hullwave_foiling_efd;
 pub mod hullwave_grad;
 pub mod hullwave_grad_td;
+pub mod hullwave_m1;
+pub mod hullwave_rk4;
 pub mod hullwave_seakeeping;
+pub mod hullwave_steady;
 pub mod hullwave_vlm;
 pub mod hullwave_vlm_grad;
 pub mod hummingbird;
@@ -68,7 +71,10 @@ lamx validate run strip --bench-gpu --json-out /tmp/strip.json
 lamx validate run self_propulsion --bench-gpu --json-out /tmp/self_prop.json
 lamx validate run hullwave_grad
 lamx validate run hullwave_grad_td
+lamx validate run hullwave_m1 --bench-gpu
+lamx validate run hullwave_rk4 --bench-gpu
 lamx validate run hullwave_coupled --bench-gpu
+lamx validate run hullwave_steady --bench-gpu
 lamx validate run hullwave_foiling_efd --bench-gpu
 lamx validate run hullwave_seakeeping --bench-gpu
 lamx validate run hullwave_vlm
@@ -427,6 +433,30 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "hullwave_m1",
+        title: "M1 cut-cell Laplace solve: sphere dipole convergence, operator symmetry & 575k GMG benchmark",
+        solver: "hullwave",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "hullwave_rk4",
+        title: "M2-M3 cut-cell Zakharov RK4 free-surface waves, Wigley hydrostatics & sphere d'Alembert",
+        solver: "hullwave",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "hullwave_steady",
+        title: "M4 direct steady solver: exact flat-tank FV Kelvin preconditioner identity & optional Wigley sweep",
+        solver: "hullwave",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -613,6 +643,9 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "hummingbird" => hummingbird::run(opts)?,
         "hullwave_seakeeping" => hullwave_seakeeping::run(opts)?,
         "hullwave_foiling_efd" => hullwave_foiling_efd::run(opts)?,
+        "hullwave_m1" => hullwave_m1::run(opts)?,
+        "hullwave_rk4" => hullwave_rk4::run(opts)?,
+        "hullwave_steady" => hullwave_steady::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

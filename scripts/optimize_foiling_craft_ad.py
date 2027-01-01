@@ -53,8 +53,8 @@ from gen_lam_hullwave_grad import (
 from gen_lam_hullwave_grad_foiling import build_foil_ref_lattice
 from lam_cli import find_lam_bin
 from hullwave_grad_py import _make_face_aligned_wigley_grid
-from validate_hullwave_m1 import KernelRunner, bake_wigley_brick, pack_brick_meta
-from validate_hullwave_rk4 import GRAV, RHO, relaxation_coeff
+from hullwave_py_helpers import KernelRunner, bake_wigley_brick, pack_brick_meta
+from hullwave_py_helpers import GRAV, RHO, relaxation_coeff
 
 
 def lbfgs_box_minimize(

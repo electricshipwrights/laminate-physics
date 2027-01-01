@@ -42,14 +42,14 @@ from hullwave_metal_common import (
     set_kelvin_mats_on,
 )
 from lam_cli import find_lam_bin
-from validate_hullwave_m1 import (
+from hullwave_py_helpers import (
     bake_sphere_brick,
     bake_wigley_brick,
     pack_brick_meta,
     sigma_nodes_stretched,
     stretched_nodes,
 )
-from validate_hullwave_rk4 import (
+from hullwave_py_helpers import (
     GRAV,
     RHO,
     _make_kernel_unit_m,
@@ -58,7 +58,7 @@ from validate_hullwave_rk4 import (
     build_wsig,
     relaxation_coeff,
 )
-from validate_hullwave_steady import (
+from hullwave_py_helpers import (
     build_kelvin_precond_data,
     build_wigley_grid_face_aligned,
     solve_steady_anderson,
@@ -3945,7 +3945,7 @@ def test_6_2_harmonic_wls_exactness(lib: ctypes.CDLL):
 
 def test_6_3_sphere_added_mass_and_release(lib: ctypes.CDLL):
     print("\n=== Test 6.3: Submerged Sphere Added Mass A33 & Coupled Release (Cut-Cell vs Surface+WLS) ===")
-    from validate_hullwave_m1 import A_RAD
+    from hullwave_py_helpers import A_RAD
     a = A_RAD
     zc = -1.20
     h = 2.50

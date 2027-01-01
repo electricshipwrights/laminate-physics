@@ -36,9 +36,9 @@ from gen_lam_hullwave_rk4 import (
     encode_waterplane_node,
 )
 from lam_cli import find_lam_bin
-from validate_hullwave_m1 import KernelRunner, pack_brick_meta
-from validate_hullwave_rk4 import GRAV, relaxation_coeff
-from validate_hullwave_steady import build_kelvin_precond_data
+from hullwave_py_helpers import KernelRunner, pack_brick_meta
+from hullwave_py_helpers import GRAV, relaxation_coeff
+from hullwave_py_helpers import build_kelvin_precond_data
 
 
 def encode_cplx_buf(arr_c2, as_f32: bool):

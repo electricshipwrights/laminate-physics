@@ -39,13 +39,13 @@ from gen_lam_hullwave import (
 )
 from lam_cli import find_lam_bin
 from sdf_brick_py import build_two_level_brick_py
-from validate_hullwave_m1 import (
+from hullwave_py_helpers import (
     KernelRunner,
     build_mg_hierarchy_gpu,
     pack_brick_meta,
     pack_mg_level0_cutcell,
 )
-from validate_hullwave_rk4 import (
+from hullwave_py_helpers import (
     GRAV,
     RHO,
     build_hstencil,

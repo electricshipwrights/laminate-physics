@@ -82,8 +82,8 @@ from hullwave_grad_py import (  # noqa: E402
     _make_face_aligned_wigley_grid,
     make_steady_2dof_args,
 )
-from validate_hullwave_m1 import KernelRunner  # noqa: E402
-from validate_hullwave_rk4 import GRAV, RHO, relaxation_coeff  # noqa: E402
+from hullwave_py_helpers import KernelRunner  # noqa: E402
+from hullwave_py_helpers import GRAV, RHO, relaxation_coeff  # noqa: E402
 
 HULL_LAY = os.path.join(ROOT, "lam_cad", "hull_cad.lay")
 GRAD_2DOF_LAY = os.path.join(ROOT, "lam_hullwave", "hullwave_grad_2dof.lay")
@@ -1373,22 +1373,24 @@ def main() -> None:
             pr99_check = None
             if not args.no_pr99:
                 print("\n=== Stage C: Independent PR #99 Metal Steady Solver Cross-Check ===")
-                from validate_hullwave_steady import (
-                    MetalSteadySolver,
-                    build_metal_steady_lib,
-                    solve_steady_anderson,
+                from hullwave_py_helpers import solve_steady_anderson
+                from validate_hullwave_surface import (
+                    MetalSurfaceSteadySolver,
+                    build_metal_surface_lib,
+                    make_wigley_tris,
                 )
                 with tempfile.TemporaryDirectory(prefix="pr99_vbs_opt_") as mdir:
-                    lib99 = build_metal_steady_lib(lam_bin, mdir)
+                    lib99 = build_metal_surface_lib(lam_bin, mdir)
+                    dummy_tris = make_wigley_tris()
                     pr99_res = {}
                     for label, st in (("baseline", base_state), ("optimized", cur)):
                         br = dict(st["brick"])
                         br["pool_f32"] = br["pool_f64"].astype(np.float32)
                         br["coarse_f32"] = br["coarse_f64"].astype(np.float32)
-                        solver = MetalSteadySolver(
-                            lib99, x_w, y_w, sig_w, h=h_w, U=u_w, nu=nu_w, brick=br,
+                        solver = MetalSurfaceSteadySolver(
+                            lib99, x_w, y_w, sig_w, h_w, nu_w, br, dummy_tris, u_w,
                             xG0=(0.0, 0.0, 0.0), upwind=1.0, rtol=1e-7, max_it=80,
-                            use_cross=1, has_hull=True,
+                            use_cross=1, has_hull=True, use_surface_forces=False,
                         )
                         try:
                             r99 = solve_steady_anderson(
