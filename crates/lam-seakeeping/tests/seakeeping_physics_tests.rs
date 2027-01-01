@@ -15,6 +15,7 @@
 //! 7. P1-2 `sk5_stretched_vof_vel_step` CFL-derived velocity ceiling `uCap = 2.5 * dMin / dt`.
 //! 8. Tank-wall contact forces & moments (`sk6` on box against each wall + grounded Wigley hull).
 //! 9. Curved hull + thin (`< 0.5 dy`) curved bilge-keel 5-pt segment sealing (`sk0`).
+//! 10. Host uniform-grid wall-clearance & tank-size confinement diagnostics (`check_wall_clearance`, `check_tank_size`).
 
 use std::f64::consts::PI;
 
@@ -22,8 +23,9 @@ use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta};
 use lam_rt::{Backend, Runtime};
 use lam_seakeeping::seakeeping_gen::{self as sk, SeakeepingKernels};
 use lam_seakeeping::{
-    SkCfg, SkSCell, SkSea, euler_zyx_to_quat, make_sk_scell, make_stretched_axis,
-    pack_sk_cfg_full, pack_sk_dims,
+    SkCfg, SkSCell, SkSea, SymmetryWall, TankDiagCell, TankLayout, TankSizeConfig, check_tank_size,
+    check_wall_clearance, euler_zyx_to_quat, make_sk_scell, make_stretched_axis, pack_sk_cfg_full,
+    pack_sk_dims,
 };
 
 const GRAV: f64 = 9.81;
@@ -31,48 +33,61 @@ const RHO_W: f64 = 1000.0;
 const DRHO: f64 = 998.8;
 const MU_W: f64 = 1.0e-3;
 
+#[inline]
+fn max_or_nan_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+#[inline]
+fn max_or_nan_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
 // ============================================================================
 // Analytic Wigley SDF & Format-v2 Two-Level Brick Baker Helpers
 // ============================================================================
 
+/// Exact Sampson-normalized analytic Wigley hull SDF matching `tank_common.rs` and
+/// `sdf_brick_py.analytic_wigley_phi_body` (with exact `-4/L * xi = -8x/L^2` slope and
+/// smooth waterline ramp `w_sub = clamp(0.5 - 2z/T, 0, 1)`).
 fn analytic_wigley_phi_body(x: f64, y: f64, z: f64, l: f64, b: f64, t: f64, f: f64) -> f64 {
     let half_l = 0.5 * l;
-    let ax = x.abs();
-    let ay = y.abs();
-    let x_clamped = x.clamp(-half_l, half_l);
-    let z_clamped = z.clamp(-t, f);
-    let z_sub = z_clamped.min(0.0);
-    let fx = (1.0 - (2.0 * x_clamped / l).powi(2)).max(0.0);
-    let fz = (1.0 - (z_sub / t).powi(2)).max(0.0);
-    let hb = 0.5 * b * fx * fz;
-
-    let d_x = ax - half_l;
-    let d_z_top = z - f;
-    let d_z_bot = -t - z;
-    let d_y = ay - hb;
-
-    // Approximate signed distance matching `sdf_brick_py.analytic_wigley_phi_body`
-    let dhdx = -4.0 * x_clamped / (l * l) * 0.5 * b * fz;
-    let dhdz = if z_clamped < 0.0 {
-        -2.0 * z_clamped / (t * t) * 0.5 * b * fx
-    } else {
-        0.0
-    };
-    let n_scale = (1.0 + dhdx * dhdx + dhdz * dhdz).sqrt();
-    let d_side = d_y / n_scale;
-
-    if d_x <= 0.0 && d_z_top <= 0.0 && d_z_bot <= 0.0 && d_side <= 0.0 {
-        d_x.max(d_z_top).max(d_z_bot).max(d_side)
-    } else {
-        let ox = d_x.max(0.0);
-        let oz = d_z_top.max(0.0).max(d_z_bot.max(0.0));
-        let oy = d_side.max(0.0);
-        (ox * ox + oy * oy + oz * oz).sqrt()
-    }
+    let half_b = 0.5 * b;
+    let inv_l = 1.0 / l;
+    let inv_t = 1.0 / t;
+    let hx = x.clamp(-half_l, half_l);
+    let hz = z.clamp(-t, f);
+    let dx_box = x.abs() - half_l;
+    let dz_box = (-t - z).max(z - f);
+    let xi = 2.0 * hx * inv_l;
+    let fx = (1.0 - xi * xi).max(0.0);
+    let dfx_dx = -4.0 * inv_l * xi;
+    let s = (-hz * inv_t).max(0.0);
+    let fz = 1.0 - s * s;
+    let w_sub = (0.5 - z * 2.0 * inv_t).clamp(0.0, 1.0);
+    let dfz_dz = w_sub * (2.0 * s * inv_t);
+    let yh = half_b * fx * fz;
+    let hy_x = half_b * dfx_dx * fz;
+    let hy_z = half_b * fx * dfz_dz;
+    let d_skin = (y.abs() - yh) / (1.0 + hy_x * hy_x + hy_z * hy_z).sqrt();
+    let out_sq = d_skin.max(0.0).powi(2) + dx_box.max(0.0).powi(2) + dz_box.max(0.0).powi(2);
+    let in_neg = d_skin.max(dx_box.max(dz_box)).min(0.0);
+    out_sq.sqrt() + in_neg
 }
 
 fn quat_rotate_inv(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
-    // Conjugate q^* = (w, -x, -y, -z) transforms world -> body
     let (w, x, y, z) = (q[0], -q[1], -q[2], -q[3]);
     let tx = 2.0 * (y * v[2] - z * v[1]);
     let ty = 2.0 * (z * v[0] - x * v[2]);
@@ -82,6 +97,76 @@ fn quat_rotate_inv(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
         v[1] + w * ty + (z * tx - x * tz),
         v[2] + w * tz + (x * ty - y * tx),
     ]
+}
+
+/// Format-v2 1-node ghost-halo padding (`pad_3d_quadratic_linear`): even-mirror at the `sym_axis`
+/// low face (`g[0] = f[1]` when `n >= 2`), and linear extrapolation `2*f[0] - f[1]` on outer faces.
+fn pad_3d_ghost(arr: &[f64], dims: [usize; 3], sym_axis: i32) -> Vec<f32> {
+    let [nx, ny, nz] = dims;
+    let [px, py, pz] = [nx + 2, ny + 2, nz + 2];
+    let mut out = vec![0.0_f64; px * py * pz];
+    let idx_in = |i: usize, j: usize, k: usize| (i * ny + j) * nz + k;
+    let idx_out = |i: usize, j: usize, k: usize| (i * py + j) * pz + k;
+
+    for i in 0..nx {
+        for j in 0..ny {
+            for k in 0..nz {
+                out[idx_out(i + 1, j + 1, k + 1)] = arr[idx_in(i, j, k)];
+            }
+        }
+    }
+    // Pad X faces (interior Y, Z)
+    for j in 1..=ny {
+        for k in 1..=nz {
+            out[idx_out(0, j, k)] = if sym_axis == 0 && nx >= 2 {
+                out[idx_out(2, j, k)]
+            } else if nx >= 2 {
+                2.0 * out[idx_out(1, j, k)] - out[idx_out(2, j, k)]
+            } else {
+                out[idx_out(1, j, k)]
+            };
+            out[idx_out(nx + 1, j, k)] = if nx >= 2 {
+                2.0 * out[idx_out(nx, j, k)] - out[idx_out(nx - 1, j, k)]
+            } else {
+                out[idx_out(nx, j, k)]
+            };
+        }
+    }
+    // Pad Y faces (all X, interior Z)
+    for i in 0..px {
+        for k in 1..=nz {
+            out[idx_out(i, 0, k)] = if sym_axis == 1 && ny >= 2 {
+                out[idx_out(i, 2, k)]
+            } else if ny >= 2 {
+                2.0 * out[idx_out(i, 1, k)] - out[idx_out(i, 2, k)]
+            } else {
+                out[idx_out(i, 1, k)]
+            };
+            out[idx_out(i, ny + 1, k)] = if ny >= 2 {
+                2.0 * out[idx_out(i, ny, k)] - out[idx_out(i, ny - 1, k)]
+            } else {
+                out[idx_out(i, ny, k)]
+            };
+        }
+    }
+    // Pad Z faces (all X, all Y)
+    for i in 0..px {
+        for j in 0..py {
+            out[idx_out(i, j, 0)] = if sym_axis == 2 && nz >= 2 {
+                out[idx_out(i, j, 2)]
+            } else if nz >= 2 {
+                2.0 * out[idx_out(i, j, 1)] - out[idx_out(i, j, 2)]
+            } else {
+                out[idx_out(i, j, 1)]
+            };
+            out[idx_out(i, j, nz + 1)] = if nz >= 2 {
+                2.0 * out[idx_out(i, j, nz)] - out[idx_out(i, j, nz - 1)]
+            } else {
+                out[idx_out(i, j, nz)]
+            };
+        }
+    }
+    out.into_iter().map(|v| v as f32).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -99,20 +184,34 @@ fn build_two_level_brick<F: Fn(f64, f64, f64) -> f64>(
     sym_value: f64,
 ) -> SdfBrickArtifact {
     let [cnx, cny, cnz] = coarse_dims;
-    let [pcx, pcy, pcz] = [cnx + 2, cny + 2, cnz + 2];
-    let mut coarse = vec![0.0_f32; pcx * pcy * pcz];
-    for ix in 0..pcx {
-        let x = coarse_origin[0] + ((ix as isize - 1) as f64) * coarse_spacing[0];
-        for iy in 0..pcy {
-            let y = coarse_origin[1] + ((iy as isize - 1) as f64) * coarse_spacing[1];
-            for iz in 0..pcz {
-                let z = coarse_origin[2] + ((iz as isize - 1) as f64) * coarse_spacing[2];
-                coarse[(ix * pcy + iy) * pcz + iz] = phi_fn(x, y, z) as f32;
+    let mut coarse_raw = vec![0.0_f64; cnx * cny * cnz];
+    for ix in 0..cnx {
+        let x = coarse_origin[0] + (ix as f64) * coarse_spacing[0];
+        for iy in 0..cny {
+            let y = coarse_origin[1] + (iy as f64) * coarse_spacing[1];
+            for iz in 0..cnz {
+                let z = coarse_origin[2] + (iz as f64) * coarse_spacing[2];
+                coarse_raw[(ix * cny + iy) * cnz + iz] = phi_fn(x, y, z);
             }
         }
     }
+    let coarse = pad_3d_ghost(&coarse_raw, coarse_dims, sym_axis);
 
     let [nx, ny, nz] = fine_dims;
+    let mut fine_raw = vec![0.0_f64; nx * ny * nz];
+    for ix in 0..nx {
+        let x = fine_origin[0] + (ix as f64) * fine_spacing[0];
+        for iy in 0..ny {
+            let y = fine_origin[1] + (iy as f64) * fine_spacing[1];
+            for iz in 0..nz {
+                let z = fine_origin[2] + (iz as f64) * fine_spacing[2];
+                fine_raw[(ix * ny + iy) * nz + iz] = phi_fn(x, y, z);
+            }
+        }
+    }
+    let fine_pad = pad_3d_ghost(&fine_raw, fine_dims, sym_axis);
+    let [pfx, pfy, pfz] = [nx + 2, ny + 2, nz + 2];
+
     let bdx = nx.div_ceil(block_size);
     let bdy = ny.div_ceil(block_size);
     let bdz = nz.div_ceil(block_size);
@@ -127,19 +226,16 @@ fn build_two_level_brick<F: Fn(f64, f64, f64) -> f64>(
             for bz in 0..bdz {
                 let mut active = false;
                 for lx in 0..be {
-                    let gx = (bx * block_size) as isize + (lx as isize) - 1;
-                    let x = fine_origin[0] + (gx as f64) * fine_spacing[0];
+                    let px = (bx * block_size + lx).min(pfx - 1);
                     for ly in 0..be {
-                        let gy = (by * block_size) as isize + (ly as isize) - 1;
-                        let y = fine_origin[1] + (gy as f64) * fine_spacing[1];
+                        let py = (by * block_size + ly).min(pfy - 1);
                         for lz in 0..be {
-                            let gz = (bz * block_size) as isize + (lz as isize) - 1;
-                            let z = fine_origin[2] + (gz as f64) * fine_spacing[2];
-                            let v = phi_fn(x, y, z);
-                            if v.abs() <= band {
+                            let pz = (bz * block_size + lz).min(pfz - 1);
+                            let v = fine_pad[(px * pfy + py) * pfz + pz];
+                            if (v as f64).abs() <= band {
                                 active = true;
                             }
-                            block_buf[(lx * be + ly) * be + lz] = v as f32;
+                            block_buf[(lx * be + ly) * be + lz] = v;
                         }
                     }
                 }
@@ -252,11 +348,16 @@ fn open_water_vol(cells: &[SkSCell], dx: f64) -> f64 {
     for c in cells {
         let bc = c._1._1._1._2 as f64;
         let phi = c._1._1._2.re as f64;
+        let chi = c._1._1._2.im as f64;
         if bc > -1.125 && phi > -0.45 * dx {
             let alpha = c._1._1._1._1.re as f64;
-            let chi = c._1._1._2.im as f64;
             let dv = (c._2.x as f64) * (c._2.y as f64) * (c._2.z as f64);
-            sum += (1.0 - chi).max(0.10) * alpha * dv;
+            let vol_frac = if chi.is_finite() {
+                (1.0 - chi).max(0.10)
+            } else {
+                f64::NAN
+            };
+            sum += vol_frac * alpha * dv;
         }
     }
     sum
@@ -367,20 +468,26 @@ fn step_pcg_pipeline(
     bgrid.to_vec()
 }
 
+/// Checks finiteness of all 20 scalar fields in every `SkSCell`, plus `alpha in [0, 1]`.
 fn assert_all_cells_finite_and_bounded(cells: &[SkSCell], tag: &str) {
     for (idx, c) in cells.iter().enumerate() {
         let alpha = c._1._1._1._1.re;
         let nu_t = c._1._1._1._1.im;
+        let bc = c._1._1._1._2;
+        let phi = c._1._1._2.re;
+        let chi = c._1._1._2.im;
+        let pos = c._1._2._1;
         let v = c._1._2._2._1;
         let pr = c._1._2._2._2._1;
+        let op = c._1._2._2._2._2;
+        let dxyz = c._2;
+        let all_vals = [
+            alpha, nu_t, bc, phi, chi, pos.x, pos.y, pos.z, v.x, v.y, v.z, pr.x, pr.y, pr.z, op.x,
+            op.y, op.z, dxyz.x, dxyz.y, dxyz.z,
+        ];
         assert!(
-            alpha.is_finite()
-                && nu_t.is_finite()
-                && v.x.is_finite()
-                && v.y.is_finite()
-                && v.z.is_finite()
-                && pr.x.is_finite(),
-            "[{tag}] non-finite cell state at idx={idx}"
+            all_vals.iter().all(|x| x.is_finite()),
+            "[{tag}] non-finite cell field at idx={idx}: {all_vals:?}"
         );
         assert!(
             (0.0..=1.0).contains(&alpha),
@@ -433,29 +540,146 @@ fn box_phi(p: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> f64 {
     (ox * ox + oy * oy + oz * oz).sqrt() + q[0].max(q[1]).max(q[2]).min(0.0)
 }
 
-fn face_opening_3x3<F: Fn([f64; 3]) -> f64>(
+/// Exact 5x5 sub-cell linear-ramp + thin-sheet-seal face opening fraction matching
+/// `gen_lam_interfoam.sdf_face_openings`.
+fn sdf_face_openings_5x5<F: Fn([f64; 3]) -> f64>(
     phi_fn: &F,
-    p_cell: [f64; 3],
-    axis: usize,
+    dims: [usize; 3],
+    origin: [f64; 3],
     dx: f64,
-) -> f32 {
-    let mut fc = p_cell;
-    fc[axis] += 0.5 * dx;
-    let mut open = 0.0_f64;
-    let offsets = [-1.0 / 3.0, 0.0, 1.0 / 3.0];
-    let a1 = (axis + 1) % 3;
-    let a2 = (axis + 2) % 3;
-    for &o1 in &offsets {
-        for &o2 in &offsets {
-            let mut q = fc;
-            q[a1] += o1 * dx;
-            q[a2] += o2 * dx;
-            if phi_fn(q) > 0.0 {
-                open += 1.0 / 9.0;
+) -> Vec<[f32; 3]> {
+    let [nx, ny, nz] = dims;
+    let mut phi = vec![0.0_f64; nx * ny * nz];
+    for i in 0..nx {
+        let x = origin[0] + (i as f64 + 0.5) * dx;
+        for j in 0..ny {
+            let y = origin[1] + (j as f64 + 0.5) * dx;
+            for k in 0..nz {
+                let z = origin[2] + (k as f64 + 0.5) * dx;
+                phi[idx3(i, j, k, ny, nz)] = phi_fn([x, y, z]);
             }
         }
     }
-    open as f32
+    let steps = [-0.4_f64, -0.2, 0.0, 0.2, 0.4];
+    let seg_ts = [1.0 / 6.0, 2.0 / 6.0, 0.5, 4.0 / 6.0, 5.0 / 6.0];
+    let eps_tie = 1.0e-4 * dx;
+    let wrap = |v: isize, n: usize| -> usize { v.rem_euclid(n as isize) as usize };
+
+    let mut out = vec![[0.0_f32; 3]; nx * ny * nz];
+    for i in 0..nx {
+        let x = origin[0] + (i as f64 + 0.5) * dx;
+        for j in 0..ny {
+            let y = origin[1] + (j as f64 + 0.5) * dx;
+            for k in 0..nz {
+                let z = origin[2] + (k as f64 + 0.5) * dx;
+                let p_c = [x, y, z];
+                let id = idx3(i, j, k, ny, nz);
+                let phi_l = phi[id];
+                let mut ops = [0.0_f32; 3];
+                for ax in 0..3 {
+                    let a1 = (ax + 1) % 3;
+                    let a2 = (ax + 2) % 3;
+                    let mut area = 0.0_f64;
+                    for &u in &steps {
+                        for &v in &steps {
+                            let mut q = p_c;
+                            q[ax] += 0.5 * dx;
+                            q[a1] += u * dx;
+                            q[a2] += v * dx;
+                            area += (0.5 + phi_fn(q) * 5.0 / dx).clamp(0.0, 1.0);
+                        }
+                    }
+                    let mut fc_min = f64::INFINITY;
+                    for &t in &seg_ts {
+                        let mut q = p_c;
+                        q[ax] += t * dx;
+                        fc_min = fc_min.min(phi_fn(q));
+                    }
+                    let nbr_phi = |delta: isize| -> f64 {
+                        match ax {
+                            0 => phi[idx3(wrap(i as isize + delta, nx), j, k, ny, nz)],
+                            1 => phi[idx3(i, wrap(j as isize + delta, ny), k, ny, nz)],
+                            _ => phi[idx3(i, j, wrap(k as isize + delta, nz), ny, nz)],
+                        }
+                    };
+                    let phi_ll = nbr_phi(-1);
+                    let phi_r = nbr_phi(1);
+                    let phi_rr = nbr_phi(2);
+                    let thin_between = phi_l > 0.0 && phi_r > 0.0 && fc_min <= 0.0;
+                    let thin_at_l =
+                        phi_l <= 0.0 && phi_ll > 0.0 && phi_r > 0.0 && phi_r <= phi_ll + eps_tie;
+                    let thin_at_r =
+                        phi_r <= 0.0 && phi_l > 0.0 && phi_rr > 0.0 && phi_l <= phi_rr + eps_tie;
+                    ops[ax] = if thin_between || thin_at_l || thin_at_r {
+                        0.0
+                    } else {
+                        (area / 25.0) as f32
+                    };
+                }
+                out[id] = ops;
+            }
+        }
+    }
+    out
+}
+
+/// Builds a symmetric stretched 1D axis matching `stretched_grid.make_stretched_axis`
+/// with explicit `(lo_target, hi_target)` bounds.
+fn make_symmetric_stretched_axis(
+    n_total: usize,
+    fine_lo: f64,
+    fine_hi: f64,
+    h_fine: f64,
+    lo_target: f64,
+    hi_target: f64,
+    max_ratio: f64,
+) -> (Vec<f64>, Vec<f64>) {
+    let n_fine = ((fine_hi - fine_lo) / h_fine).round().max(1.0) as usize;
+    let dx_c = (fine_hi - fine_lo) / (n_fine as f64);
+    let n_out = n_total - n_fine;
+    let n_lo = n_out / 2;
+    let n_hi = n_out - n_lo;
+
+    let stretch_widths = |n: usize, span: f64| -> Vec<f64> {
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut lo_r = 1.0_f64;
+        let mut hi_r = max_ratio;
+        for _ in 0..80 {
+            let mid = 0.5 * (lo_r + hi_r);
+            let sum: f64 = (1..=n).map(|m| dx_c * mid.powi(m as i32)).sum();
+            if sum < span {
+                lo_r = mid;
+            } else {
+                hi_r = mid;
+            }
+        }
+        let r = 0.5 * (lo_r + hi_r);
+        let mut ws: Vec<f64> = (1..=n).map(|m| dx_c * r.powi(m as i32)).collect();
+        let s: f64 = ws.iter().sum();
+        let sc = span / s;
+        for w in &mut ws {
+            *w *= sc;
+        }
+        ws
+    };
+
+    let mut w_lo = stretch_widths(n_lo, fine_lo - lo_target);
+    w_lo.reverse();
+    let w_hi = stretch_widths(n_hi, hi_target - fine_hi);
+    let mut ws = Vec::with_capacity(n_total);
+    ws.extend_from_slice(&w_lo);
+    ws.extend(std::iter::repeat_n(dx_c, n_fine));
+    ws.extend_from_slice(&w_hi);
+
+    let mut cs = Vec::with_capacity(n_total);
+    let mut cur = lo_target;
+    for &w in &ws {
+        cs.push(cur + 0.5 * w);
+        cur += w;
+    }
+    (cs, ws)
 }
 
 // ============================================================================
@@ -478,7 +702,7 @@ fn test_implicit_fsi_fixed_point_convergence_and_zero_bias() {
             }
         }
         assert!(
-            (a_k - a_exact).abs() / a_exact.abs() < 1.0e-5,
+            a_k.is_finite() && (a_k - a_exact).abs() / a_exact.abs() < 1.0e-5,
             "Bias detected: {a_k} vs {a_exact}"
         );
 
@@ -488,7 +712,7 @@ fn test_implicit_fsi_fixed_point_convergence_and_zero_bias() {
             a_k2 = (f_net + (2.0 * av_strip) * a_k2) / (mass + 2.0 * av_strip);
         }
         assert!(
-            (a_k2 - a_exact).abs() / a_exact.abs() < 1.0e-5,
+            a_k2.is_finite() && (a_k2 - a_exact).abs() / a_exact.abs() < 1.0e-5,
             "Bias detected with 2x Av: {a_k2} vs {a_exact}"
         );
     }
@@ -541,11 +765,13 @@ fn test_cad_chi_quadrature_uniform_and_stretched() {
         0.002, dx, 0.0, 0.0, 2.0, 4.4, 0.0, 0.6, hull_dims, 0.60 * dx, [0.0; 3], 0.0, 0.0,
     );
     let out0 = eval_sk0_brick(&rt, &sk_k, &cells, &bk, cfg0);
+    assert_all_cells_finite_and_bounded(&out0, "T1_upright");
 
     let mut v_quad = 0.0_f64;
     let mut v_smooth = 0.0_f64;
     let mut sym_phi_0 = 0.0_f32;
     let mut sym_chi_0 = 0.0_f32;
+    let mut max_chi_0 = 0.0_f32;
     for i in 0..nx {
         for j in 0..ny {
             for k in 0..nz {
@@ -553,8 +779,9 @@ fn test_cad_chi_quadrature_uniform_and_stretched() {
                 let id_m = idx3(i, ny - 1 - j, k, ny, nz);
                 let c = &out0[id];
                 let cm = &out0[id_m];
-                sym_phi_0 = sym_phi_0.max((c._1._1._2.re - cm._1._1._2.re).abs());
-                sym_chi_0 = sym_chi_0.max((c._1._1._2.im - cm._1._1._2.im).abs());
+                sym_phi_0 = max_or_nan_f32(sym_phi_0, (c._1._1._2.re - cm._1._1._2.re).abs());
+                sym_chi_0 = max_or_nan_f32(sym_chi_0, (c._1._1._2.im - cm._1._1._2.im).abs());
+                max_chi_0 = max_or_nan_f32(max_chi_0, c._1._1._2.im);
                 if (c._1._2._1.z as f64) < 0.0 {
                     let fl = if c._1._1._1._2 > -1.125 { 1.0 } else { 0.0 };
                     v_quad += (c._1._1._2.im as f64) * dx.powi(3);
@@ -569,7 +796,7 @@ fn test_cad_chi_quadrature_uniform_and_stretched() {
     let fz_exact = RHO_W * GRAV * v_exact;
     let err_buoy = (force0[2] - fz_exact) / fz_exact;
 
-    // Pitched 3.5 deg symmetry check
+    // Pitched 3.5 deg symmetry & non-triviality check
     let cfg_p = make_default_cfg(
         0.002,
         dx,
@@ -586,29 +813,41 @@ fn test_cad_chi_quadrature_uniform_and_stretched() {
         0.0,
     );
     let out_p = eval_sk0_brick(&rt, &sk_k, &cells, &bk, cfg_p);
+    assert_all_cells_finite_and_bounded(&out_p, "T1_pitched");
     let mut sym_chi_p = 0.0_f32;
+    let mut max_chi_p = 0.0_f32;
     for i in 0..nx {
         for j in 0..ny {
             for k in 0..nz {
                 let id = idx3(i, j, k, ny, nz);
                 let id_m = idx3(i, ny - 1 - j, k, ny, nz);
-                sym_chi_p = sym_chi_p.max((out_p[id]._1._1._2.im - out_p[id_m]._1._1._2.im).abs());
+                sym_chi_p =
+                    max_or_nan_f32(sym_chi_p, (out_p[id]._1._1._2.im - out_p[id_m]._1._1._2.im).abs());
+                max_chi_p = max_or_nan_f32(max_chi_p, out_p[id]._1._1._2.im);
             }
         }
     }
-    assert!(err_quad.abs() < 0.006, "T1 volume err={:.2}%", err_quad * 100.0);
+    assert!(max_chi_0 > 0.5 && max_chi_p > 0.5, "T1 expected non-trivial chi");
     assert!(
-        err_quad.abs() < 0.5 * err_smooth.abs(),
+        err_quad.is_finite() && err_quad.abs() < 0.006,
+        "T1 volume err={:.2}%",
+        err_quad * 100.0
+    );
+    assert!(
+        err_smooth.is_finite() && err_quad.abs() < 0.5 * err_smooth.abs(),
         "T1 expected >=2x bias reduction: {err_quad} vs {err_smooth}"
     );
-    assert!(err_buoy.abs() < 0.01, "T1 buoyancy err={:.2}%", err_buoy * 100.0);
+    assert!(
+        err_buoy.is_finite() && err_buoy.abs() < 0.01,
+        "T1 buoyancy err={:.2}%",
+        err_buoy * 100.0
+    );
     assert_eq!(sym_phi_0, 0.0, "T1 upright phi symmetry broken");
     assert_eq!(sym_chi_0, 0.0, "T1 upright chi symmetry broken");
     assert_eq!(sym_chi_p, 0.0, "T1 pitched chi symmetry broken");
 
-    // --- T2: 2.4:1 Stretched Wigley IV brick ---
-    let (cx, wx, _) = make_stretched_axis(64, -1.6, 1.6, 0.06, None, None, 1.18, None)
-        .expect("stretched x");
+    // --- T2: 2.4:1 Stretched Wigley IV brick (symmetric x in [-2.1, +2.1]) ---
+    let (cx, wx) = make_symmetric_stretched_axis(64, -1.6, 1.6, 0.06, -2.1, 2.1, 1.18);
     let ey_pos = [
         0.0, 0.04, 0.08, 0.12, 0.16, 0.20, 0.24, 0.28, 0.32, 0.37, 0.43, 0.51, 0.61, 0.74, 0.90,
     ];
@@ -678,6 +917,8 @@ fn test_cad_chi_quadrature_uniform_and_stretched() {
         0.0,
     );
     let out2 = eval_sk0_brick(&rt, &sk_k, &st2, &bk, cfg2);
+    assert_all_cells_finite_and_bounded(&out2, "T2_stretched");
+
     let mut v_quad2 = 0.0_f64;
     let mut sym_phi2 = 0.0_f32;
     let mut sym_chi2 = 0.0_f32;
@@ -691,13 +932,16 @@ fn test_cad_chi_quadrature_uniform_and_stretched() {
                 let id_m = idx3(i, ny2 - 1 - j, k, ny2, nz2);
                 let c = &out2[id];
                 let cm = &out2[id_m];
-                sym_phi2 = sym_phi2.max((c._1._1._2.re - cm._1._1._2.re).abs());
-                sym_chi2 = sym_chi2.max((c._1._1._2.im - cm._1._1._2.im).abs());
-                sym_ox = sym_ox.max((c._1._2._2._2._2.x - cm._1._2._2._2._2.x).abs());
-                sym_oz = sym_oz.max((c._1._2._2._2._2.z - cm._1._2._2._2._2.z).abs());
+                sym_phi2 = max_or_nan_f32(sym_phi2, (c._1._1._2.re - cm._1._1._2.re).abs());
+                sym_chi2 = max_or_nan_f32(sym_chi2, (c._1._1._2.im - cm._1._1._2.im).abs());
+                sym_ox = max_or_nan_f32(sym_ox, (c._1._2._2._2._2.x - cm._1._2._2._2._2.x).abs());
+                sym_oz = max_or_nan_f32(sym_oz, (c._1._2._2._2._2.z - cm._1._2._2._2._2.z).abs());
                 if j + 1 < ny2 {
                     let id_ym = idx3(i, ny2 - 2 - j, k, ny2, nz2);
-                    sym_oy = sym_oy.max((c._1._2._2._2._2.y - out2[id_ym]._1._2._2._2._2.y).abs());
+                    sym_oy = max_or_nan_f32(
+                        sym_oy,
+                        (c._1._2._2._2._2.y - out2[id_ym]._1._2._2._2._2.y).abs(),
+                    );
                 }
                 if cz[k] < 0.0 {
                     v_quad2 += (c._1._1._2.im as f64) * wx[i] * wy[j] * wz[k];
@@ -706,11 +950,16 @@ fn test_cad_chi_quadrature_uniform_and_stretched() {
         }
     }
     let err_quad2 = (v_quad2 - v_exact) / v_exact;
-    assert!(err_quad2.abs() < 0.006, "T2 stretched vol err={:.2}%", err_quad2 * 100.0);
+    assert!(
+        err_quad2.is_finite() && err_quad2.abs() < 0.006,
+        "T2 stretched vol err={:.2}%",
+        err_quad2 * 100.0
+    );
     assert_eq!(sym_phi2, 0.0, "T2 phi symmetry broken");
     assert_eq!(sym_chi2, 0.0, "T2 chi symmetry broken");
+    let sym_open = max_or_nan_f32(max_or_nan_f32(sym_ox, sym_oy), sym_oz);
     assert!(
-        sym_ox.max(sym_oy).max(sym_oz) < 1.0e-5,
+        sym_open.is_finite() && sym_open < 1.0e-5,
         "T2 open symmetry broken: ({sym_ox}, {sym_oy}, {sym_oz})"
     );
 }
@@ -767,31 +1016,36 @@ fn test_p1_6_cutcell_advection_speed_and_sk6_vol() {
                 .expect("sk5");
         }
         let st = bgrid.to_vec();
+        assert_all_cells_finite_and_bounded(&st, "p1_6_advect");
+
         let xcm = |arr: &[SkSCell]| -> f64 {
             let mut num = 0.0_f64;
             let mut den = 0.0_f64;
             for c in arr {
-                let w = (1.0 - c._1._1._2.im as f64).max(0.10) * (c._1._1._1._1.re as f64);
+                let chi = c._1._1._2.im as f64;
+                let w = (1.0 - chi).max(0.10) * (c._1._1._1._1.re as f64);
                 num += (c._1._2._1.x as f64) * w;
                 den += w;
             }
+            assert!(den.is_finite() && den > 0.0, "non-positive xcm denominator {den}");
             num / den
         };
         let dx_cm = xcm(&st) - xcm(&cells);
         let speed_ratio = dx_cm / expected_dx;
         let vol0 = open_water_vol(&cells, dx);
         let vol1 = open_water_vol(&st, dx);
+        assert!(vol0.is_finite() && vol0 > 0.0 && vol1.is_finite() && vol1 > 0.0);
         assert!(
             ((vol1 - vol0) / vol0).abs() <= 1.0e-5,
             "volume drift exceeded 1e-5 for chi={chi_val}"
         );
         let (sk6_vol, _, _) = eval_sk6(&rt, &sk_k, &st, dims, cfg);
         assert!(
-            (sk6_vol - vol1).abs() / vol1 <= 1.0e-5,
+            sk6_vol.is_finite() && (sk6_vol - vol1).abs() / vol1 <= 1.0e-5,
             "sk6 waterVol={sk6_vol} != open_water_vol={vol1}"
         );
         assert!(
-            (speed_ratio - 1.0).abs() <= 0.02,
+            speed_ratio.is_finite() && (speed_ratio - 1.0).abs() <= 0.02,
             "speed_ratio={speed_ratio} != 1.0 for chi={chi_val}"
         );
         shifts[ci] = dx_cm;
@@ -839,8 +1093,8 @@ fn test_p1_6_cutcell_hull_conservation() {
     );
 
     let make_init_cells = |dam: bool| -> Vec<SkSCell> {
-        let z_surf = 0.5
-            * ((-0.5 * (nz as f64) + 3.5) * dx + (-0.5 * (nz as f64) + 4.5) * dx);
+        let z_surf =
+            0.5 * ((-0.5 * (nz as f64) + 3.5) * dx + (-0.5 * (nz as f64) + 4.5) * dx);
         let mut cells = Vec::with_capacity(nx * ny * nz);
         for i in 0..nx {
             let x = (-0.5 * (nx as f64) + (i as f64) + 0.5) * dx;
@@ -895,26 +1149,30 @@ fn test_p1_6_cutcell_hull_conservation() {
     let c_rest = eval_sk0_brick(&rt, &sk_k, &make_init_cells(false), &bk, cfg_rest);
     let s1 = step_pcg_pipeline(&rt, &sk_k, &c_rest, dims, cfg_rest, 1);
     let s15 = step_pcg_pipeline(&rt, &sk_k, &c_rest, dims, cfg_rest, 15);
-    assert_all_cells_finite_and_bounded(&s15, "fixed_hull_rest");
+    assert_all_cells_finite_and_bounded(&s1, "fixed_hull_rest_s1");
+    assert_all_cells_finite_and_bounded(&s15, "fixed_hull_rest_s15");
     let v1 = open_water_vol(&s1, dx);
     let v15 = open_water_vol(&s15, dx);
+    assert!(v1.is_finite() && v1 > 0.0 && v15.is_finite() && v15 > 0.0);
     assert!(((v15 - v1) / v1).abs() <= 1.0e-5, "fixed_hull_rest drift");
     let u_rest = s15
         .iter()
         .map(|c| {
             let v = c._1._2._2._1;
-            v.x.abs().max(v.y.abs()).max(v.z.abs())
+            max_or_nan_f32(max_or_nan_f32(v.x.abs(), v.y.abs()), v.z.abs())
         })
-        .fold(0.0_f32, f32::max);
-    assert!(u_rest <= 1.0e-4, "fixed_hull_rest max|u|={u_rest}");
+        .fold(0.0_f32, max_or_nan_f32);
+    assert!(u_rest.is_finite() && u_rest <= 1.0e-4, "fixed_hull_rest max|u|={u_rest}");
 
     // 4b. Fixed-hull dam break (20 steps, drift <= 1e-3)
     let c_dam = eval_sk0_brick(&rt, &sk_k, &make_init_cells(true), &bk, cfg_rest);
     let d1 = step_pcg_pipeline(&rt, &sk_k, &c_dam, dims, cfg_rest, 1);
     let d20 = step_pcg_pipeline(&rt, &sk_k, &c_dam, dims, cfg_rest, 20);
-    assert_all_cells_finite_and_bounded(&d20, "fixed_hull_dam");
+    assert_all_cells_finite_and_bounded(&d1, "fixed_hull_dam_d1");
+    assert_all_cells_finite_and_bounded(&d20, "fixed_hull_dam_d20");
     let vd1 = open_water_vol(&d1, dx);
     let vd20 = open_water_vol(&d20, dx);
+    assert!(vd1.is_finite() && vd1 > 0.0 && vd20.is_finite() && vd20 > 0.0);
     assert!(((vd20 - vd1) / vd1).abs() <= 1.0e-3, "fixed_hull_dam drift");
 
     // 4c. Frozen-geometry piston velocity (vz = -0.25 m/s, 15 steps)
@@ -924,14 +1182,16 @@ fn test_p1_6_cutcell_hull_conservation() {
     let c_pis = eval_sk0_brick(&rt, &sk_k, &make_init_cells(false), &bk, cfg_pis);
     let p1 = step_pcg_pipeline(&rt, &sk_k, &c_pis, dims, cfg_pis, 1);
     let p15 = step_pcg_pipeline(&rt, &sk_k, &c_pis, dims, cfg_pis, 15);
-    assert_all_cells_finite_and_bounded(&p15, "frozen_piston");
+    assert_all_cells_finite_and_bounded(&p1, "frozen_piston_p1");
+    assert_all_cells_finite_and_bounded(&p15, "frozen_piston_p15");
     let vp1 = open_water_vol(&p1, dx);
     let vp15 = open_water_vol(&p15, dx);
+    assert!(vp1.is_finite() && vp1 > 0.0 && vp15.is_finite() && vp15 > 0.0);
     let a_wp_mini = (2.0 / 3.0) * l_h * b_h;
     let expected_rel = (a_wp_mini * 0.25 * 14.0 * dt) / vp1;
     let rel_pis = (vp15 - vp1) / vp1;
     assert!(
-        (rel_pis - expected_rel).abs() <= 1.0e-3,
+        rel_pis.is_finite() && (rel_pis - expected_rel).abs() <= 1.0e-3,
         "frozen_piston rel={rel_pis:+.4e} vs expected={expected_rel:+.4e}"
     );
 
@@ -967,6 +1227,7 @@ fn test_p1_6_cutcell_hull_conservation() {
         hull_z += hull_vz * dt;
     }
     let v_end = open_water_vol(&cur, dx);
+    assert!(v_start.is_finite() && v_start > 0.0 && v_end.is_finite() && v_end > 0.0);
     assert!(
         ((v_end - v_start) / v_start).abs() <= 5.0e-3,
         "moving_pose drift={:+.4e}",
@@ -976,8 +1237,11 @@ fn test_p1_6_cutcell_hull_conservation() {
         .iter()
         .zip(&chi_start)
         .map(|(c, &cs)| (c._1._1._2.im - cs).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(dchi_max >= 0.05, "expected geometry movement, dchi_max={dchi_max}");
+        .fold(0.0_f32, max_or_nan_f32);
+    assert!(
+        dchi_max.is_finite() && dchi_max >= 0.05,
+        "expected geometry movement, dchi_max={dchi_max}"
+    );
 }
 
 // ============================================================================
@@ -998,7 +1262,14 @@ fn test_p3_wave_kinematics() {
     let eval_wave_cell = |wk: f64, depth: f64, amp: f64, psi: f64, z_pt: f64| -> (f64, f64) {
         let mut cells = Vec::with_capacity(nx * ny * nz);
         for _ in 0..(nx * ny * nz) {
-            let mut c = make_sk_scell(0.0, 0.0, 1.0, [0.0, 0.0, z_pt as f32], [0.0; 3], [dx as f32; 3]);
+            let mut c = make_sk_scell(
+                0.0,
+                0.0,
+                1.0,
+                [0.0, 0.0, z_pt as f32],
+                [0.0; 3],
+                [dx as f32; 3],
+            );
             c._1._1._2.re = 1.0;
             cells.push(c);
         }
@@ -1028,20 +1299,26 @@ fn test_p3_wave_kinematics() {
             .expect("sk5")
             .to_vec();
         let id = idx3(1, 1, 1, ny, nz);
-        (out3[id]._1._2._2._2._1.x as f64, out5[id]._1._1._1._1.re as f64)
+        (
+            out3[id]._1._2._2._2._1.x as f64,
+            out5[id]._1._1._1._1.re as f64,
+        )
     };
 
     // Shallow water: kh = 0.001
     let (h_sh, amp_sh) = (0.40_f64, 1.0e-5);
     let k_sh = 0.001 / h_sh;
     let (p_sh, a_sh) = eval_wave_cell(k_sh, h_sh, amp_sh, 0.0, -0.10);
-    assert!((a_sh - 1.0).abs() < 1.0e-6);
+    assert!(a_sh.is_finite() && (a_sh - 1.0).abs() < 1.0e-6);
     let kh = k_sh * h_sh;
     let c2_sh = kh.cosh() * (2.0 + (2.0 * kh).cosh()) / (4.0 * kh.sinh().powi(3));
     let eta_sh = amp_sh + c2_sh * k_sh * amp_sh * amp_sh;
     let ch_pr_got = p_sh / (RHO_W * GRAV * eta_sh);
     let ch_pr_ex = (k_sh * (-0.10 - eta_sh + h_sh)).cosh() / kh.cosh();
-    assert!((ch_pr_got - ch_pr_ex).abs() <= 1.0e-4, "shallow waveChPr mismatch");
+    assert!(
+        ch_pr_got.is_finite() && (ch_pr_got - ch_pr_ex).abs() <= 1.0e-4,
+        "shallow waveChPr mismatch"
+    );
 
     // Intermediate depth: kh = 1.0
     let (h_int, amp_int) = (0.40_f64, 0.03);
@@ -1050,7 +1327,10 @@ fn test_p3_wave_kinematics() {
     let eta_int_ex = amp_int + c2_int * k_int * amp_int * amp_int;
     let (_, a_int) = eval_wave_cell(k_int, h_int, amp_int, 0.0, 0.03);
     let eta_int_got = 0.03 + (a_int - 0.5) * dx;
-    assert!((eta_int_got - eta_int_ex).abs() <= 1.0e-5, "intermediate Stokes 2nd-order mismatch");
+    assert!(
+        eta_int_got.is_finite() && (eta_int_got - eta_int_ex).abs() <= 1.0e-5,
+        "intermediate Stokes 2nd-order mismatch"
+    );
 
     // Deep water: kh = 10.0
     let (h_dp, amp_dp) = (0.40_f64, 0.01);
@@ -1058,7 +1338,10 @@ fn test_p3_wave_kinematics() {
     let eta_dp_ex = amp_dp + 0.5 * k_dp * amp_dp * amp_dp;
     let (_, a_dp) = eval_wave_cell(k_dp, h_dp, amp_dp, 0.0, 0.01);
     let eta_dp_got = 0.01 + (a_dp - 0.5) * dx;
-    assert!((eta_dp_got - eta_dp_ex).abs() <= 1.0e-5, "deep Stokes 2nd-order mismatch");
+    assert!(
+        eta_dp_got.is_finite() && (eta_dp_got - eta_dp_ex).abs() <= 1.0e-5,
+        "deep Stokes 2nd-order mismatch"
+    );
 }
 
 // ============================================================================
@@ -1113,21 +1396,32 @@ fn test_sst_shear_stability_and_sk5_cfl_cap() {
             bkw = kw2;
         }
         let st = bgrid.to_vec();
+        let kw_vec = bkw.to_vec();
         assert_all_cells_finite_and_bounded(&st, "sst_shear");
+        assert!(
+            kw_vec.iter().all(|c| c.re.is_finite() && c.im.is_finite()),
+            "non-finite SST (k, omega) field"
+        );
         let umax = st
             .iter()
             .map(|c| {
                 let v = c._1._2._2._1;
-                v.x.abs().max(v.y.abs()).max(v.z.abs()) as f64
+                max_or_nan_f64(
+                    max_or_nan_f64((v.x as f64).abs(), (v.y as f64).abs()),
+                    (v.z as f64).abs(),
+                )
             })
-            .fold(0.0_f64, f64::max);
+            .fold(0.0_f64, max_or_nan_f64);
         let max_nut = st
             .iter()
             .map(|c| c._1._1._1._1.im as f64)
-            .fold(0.0_f64, f64::max);
+            .fold(0.0_f64, max_or_nan_f64);
         let nu_w_cap = (0.08 * dx * dx / dt - MU_W / RHO_W).max(0.0);
-        assert!(umax <= 1.05, "shear instability max|u|={umax}");
-        assert!(max_nut <= nu_w_cap * 1.001 + 1.0e-6, "nuT={max_nut} > cap={nu_w_cap}");
+        assert!(umax.is_finite() && umax <= 1.05, "shear instability max|u|={umax}");
+        assert!(
+            max_nut.is_finite() && max_nut <= nu_w_cap * 1.001 + 1.0e-6,
+            "nuT={max_nut} > cap={nu_w_cap}"
+        );
     }
 
     // 7. sk5 CFL-derived velocity ceiling uCap = 2.5 * dx / dt
@@ -1147,7 +1441,11 @@ fn test_sst_shear_stability_and_sk5_cfl_cap() {
                         1.0,
                         1.0e-5,
                         0.0,
-                        [((i as f64 + 0.5) * dx) as f32, ((j as f64 + 0.5) * dx) as f32, 0.0],
+                        [
+                            ((i as f64 + 0.5) * dx) as f32,
+                            ((j as f64 + 0.5) * dx) as f32,
+                            0.0,
+                        ],
                         [u_in as f32, 0.0, 0.0],
                         [dx as f32; 3],
                     );
@@ -1161,9 +1459,10 @@ fn test_sst_shear_stability_and_sk5_cfl_cap() {
             .sk5_stretched_vof_vel_step(&bgrid, d5, cfg5, sea)
             .expect("sk5")
             .to_vec();
+        assert_all_cells_finite_and_bounded(&out, "sk5_cfl_cap");
         let u_got = out[idx3(3, 2, 2, 4, 4)]._1._2._2._1.x as f64;
         assert!(
-            (u_got - u_ex).abs() <= 1.0e-4,
+            u_got.is_finite() && (u_got - u_ex).abs() <= 1.0e-4,
             "u_in={u_in}: got {u_got}, expected {u_ex}"
         );
     }
@@ -1178,7 +1477,7 @@ fn test_tank_wall_contact_forces_and_moments() {
     let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
     let sk_k = SeakeepingKernels::new(&rt).expect("SeakeepingKernels");
 
-    // 8a. Submerged box touching every tank wall
+    // 8a. Submerged box touching every tank wall (with exact 5x5 linear-ramp sdf_face_openings)
     let dims = [24usize, 20, 24];
     let [nx, ny, nz] = dims;
     let dx = 0.05_f64;
@@ -1217,6 +1516,7 @@ fn test_tank_wall_contact_forces_and_moments() {
                 };
             }
             let phi_fn = |p: [f64; 3]| box_phi(p, lo, hi);
+            let openings = sdf_face_openings_5x5(&phi_fn, dims, origin, dx);
 
             for p0 in [0.0_f64, 2000.0] {
                 let mut cells = still_water_cells(dims, dx, origin, p0);
@@ -1227,14 +1527,19 @@ fn test_tank_wall_contact_forces_and_moments() {
                         for k in 0..nz {
                             let z = origin[2] + (k as f64 + 0.5) * dx;
                             let id = idx3(i, j, k, ny, nz);
-                            let fl = if cells[id]._1._1._1._2 > -1.125 { 1.0 } else { 0.0 };
+                            let fl = if cells[id]._1._1._1._2 > -1.125 {
+                                1.0
+                            } else {
+                                0.0
+                            };
                             let phi = phi_fn([x, y, z]);
                             cells[id]._1._1._2.re = phi as f32;
                             cells[id]._1._1._2.im = (smoothstep_chi(phi, 0.65 * dx) * fl) as f32;
+                            let op = openings[id];
                             cells[id]._1._2._2._2._2 = sk::Vec3 {
-                                x: face_opening_3x3(&phi_fn, [x, y, z], 0, dx),
-                                y: face_opening_3x3(&phi_fn, [x, y, z], 1, dx),
-                                z: face_opening_3x3(&phi_fn, [x, y, z], 2, dx),
+                                x: op[0],
+                                y: op[1],
+                                z: op[2],
                             };
                             if phi <= -0.45 * dx {
                                 cells[id]._1._2._2._2._1.x = 0.0;
@@ -1253,12 +1558,14 @@ fn test_tank_wall_contact_forces_and_moments() {
                 ];
                 let a = [lo[0].max(w0[0]), lo[1].max(w0[1]), lo[2].max(w0[2])];
                 let b = [hi[0].min(w1[0]), hi[1].min(w1[1]), hi[2].min(w1[2])];
-                let n_s = 1000usize;
+                let n_s = 4000usize;
                 let mut f_ex = [0.0_f64; 3];
                 let mut m_ex = [0.0_f64; 3];
                 for ax in 0..3 {
                     for (side, end, sign) in [(a, lo, 1.0_f64), (b, hi, -1.0_f64)] {
-                        if end[ax].abs() == far || (ax == 2 && sign > 0.0 && end[2] <= w0[2] + 1.0e-9) {
+                        if end[ax].abs() == far
+                            || (ax == 2 && sign > 0.0 && end[2] <= w0[2] + 1.0e-9)
+                        {
                             continue;
                         }
                         let mut face_area = 1.0_f64;
@@ -1275,11 +1582,7 @@ fn test_tank_wall_contact_forces_and_moments() {
                             } else {
                                 a[2] + ((iz as f64 + 0.5) / (n_z as f64)) * (b[2] - a[2])
                             };
-                            let mut pos = [
-                                0.5 * (a[0] + b[0]),
-                                0.5 * (a[1] + b[1]),
-                                zf,
-                            ];
+                            let mut pos = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), zf];
                             pos[ax] = side[ax];
                             let mut df = [0.0_f64; 3];
                             df[ax] = sign * da * (RHO_W * GRAV * (-zf).max(0.0) + p0);
@@ -1296,13 +1599,13 @@ fn test_tank_wall_contact_forces_and_moments() {
                 let tol = f_tol + 0.03 * p0 * (8.0 * dx).powi(2);
                 for c in 0..3 {
                     assert!(
-                        (force[c] - f_ex[c]).abs() < tol,
+                        force[c].is_finite() && (force[c] - f_ex[c]).abs() < tol,
                         "6a {name} shift={shift} p0={p0}: F[{c}]={} vs {}",
                         force[c],
                         f_ex[c]
                     );
                     assert!(
-                        (moment[c] - m_ex[c]).abs() < 0.5 * tol,
+                        moment[c].is_finite() && (moment[c] - m_ex[c]).abs() < 0.5 * tol,
                         "6a {name} shift={shift} p0={p0}: M[{c}]={} vs {}",
                         moment[c],
                         m_ex[c]
@@ -1342,7 +1645,11 @@ fn test_tank_wall_contact_forces_and_moments() {
     let cells0 = still_water_cells(dims_w, dx_w, origin_w, 0.0);
     let hull_dims_w = [l_w as f32, b_w as f32, t_w as f32, f_w as f32, 0.0];
 
-    for (name, z_cg, pitch) in [("level", -0.20_f64, 0.0_f64), ("pitched", -0.20, 0.10), ("clear", -0.12, 0.0)] {
+    for (name, z_cg, pitch) in [
+        ("level", -0.20_f64, 0.0_f64),
+        ("pitched", -0.20, 0.10),
+        ("clear", -0.12, 0.0),
+    ] {
         let cg_w = [0.02_f64, 0.0, z_cg];
         let q = euler_zyx_to_quat(0.0, pitch, 0.0);
         let cfg_w = make_default_cfg(
@@ -1361,6 +1668,7 @@ fn test_tank_wall_contact_forces_and_moments() {
             0.0,
         );
         let out_w = eval_sk0_brick(&rt, &sk_k, &cells0, &bk_w, cfg_w);
+        assert_all_cells_finite_and_bounded(&out_w, "6b_hull");
         let (_, force, moment) = eval_sk6(&rt, &sk_k, &out_w, dims_w, cfg_w);
 
         let h = 0.0125_f64;
@@ -1396,18 +1704,20 @@ fn test_tank_wall_contact_forces_and_moments() {
             x += h;
         }
         assert!(
-            (force[2] - fz_ex).abs() < 10.0 + 0.1 * contact,
+            force[2].is_finite() && (force[2] - fz_ex).abs() < 10.0 + 0.1 * contact,
             "6b {name}: Fz={} vs {fz_ex}",
             force[2]
         );
         assert!(
-            force[0].abs().max(force[1].abs()) < 10.0,
+            force[0].is_finite()
+                && force[1].is_finite()
+                && max_or_nan_f64(force[0].abs(), force[1].abs()) < 10.0,
             "6b {name}: lateral force ({}, {})",
             force[0],
             force[1]
         );
         assert!(
-            (moment[1] - my_ex).abs() < 5.0,
+            moment[1].is_finite() && (moment[1] - my_ex).abs() < 5.0,
             "6b {name}: My={} vs {my_ex}",
             moment[1]
         );
@@ -1505,6 +1815,7 @@ fn test_stretched_curved_bilge_keel_sealing() {
         0.003, dx_ref, 0.0, 0.0, 2.0, 4.4, 0.0, 0.40, hull_dims, 0.85 * dx_ref, [0.0; 3], 0.0, 0.0,
     );
     let out0 = eval_sk0_brick(&rt, &sk_k, &st, &bk, cfg);
+    assert_all_cells_finite_and_bounded(&out0, "bilge_keel_sealing");
 
     let mut crossings = 0usize;
     let mut off_face_crossings = 0usize;
@@ -1562,7 +1873,8 @@ fn test_stretched_curved_bilge_keel_sealing() {
                 let p1 = out0[id1]._1._1._2.re as f64;
                 if p0 > 0.0 && p1 > -0.45 * d_min && p1 <= 0.0 {
                     smooth_crossings += 1;
-                    if out0[id0]._1._2._2._2._2.x <= 1.0e-4 {
+                    let ox = out0[id0]._1._2._2._2._2.x;
+                    if !ox.is_finite() || ox <= 1.0e-4 {
                         false_walls += 1;
                     }
                 }
@@ -1571,4 +1883,215 @@ fn test_stretched_curved_bilge_keel_sealing() {
     }
     assert!(smooth_crossings >= 4, "expected >=4 smooth crossings, got {smooth_crossings}");
     assert_eq!(false_walls, 0, "detected {false_walls} false open=0 staircase walls");
+}
+
+// ============================================================================
+// 10. Host Uniform-Grid Wall-Clearance & Tank-Size Diagnostics
+// ============================================================================
+
+#[test]
+fn test_check_wall_clearance_and_tank_size() {
+    let dx = 0.1_f64;
+    let dims = [14usize, 14, 12];
+    let [nx, ny, nz] = dims;
+
+    for (layout, wall, air, inlet) in [
+        (TankLayout::InterFoam, -1.0_f64, -2.0_f64, -0.4_f64),
+        (TankLayout::Seakeeping, -1.25_f64, -2.0_f64, -1.0_f64),
+    ] {
+        let make_cells = |center: [f64; 3], radius: f64| -> Vec<TankDiagCell> {
+            let mut out = Vec::with_capacity(nx * ny * nz);
+            for i in 0..nx {
+                for j in 0..ny {
+                    for k in 0..nz {
+                        let bc = if k + 1 == nz {
+                            air
+                        } else if j == 0 || j + 1 == ny || k == 0 {
+                            wall
+                        } else if i == 0 {
+                            inlet
+                        } else {
+                            0.0
+                        };
+                        let x = (i as f64) + 0.5;
+                        let y = (j as f64) + 0.5;
+                        let z = (k as f64) + 0.5;
+                        let phi = dx
+                            * (((x - center[0]).powi(2)
+                                + (y - center[1]).powi(2)
+                                + (z - center[2]).powi(2))
+                            .sqrt()
+                                - radius);
+                        out.push(TankDiagCell {
+                            alpha: 1.0,
+                            bc,
+                            phi,
+                            z,
+                        });
+                    }
+                }
+            }
+            out
+        };
+
+        let c_ok = make_cells([6.5, 6.5, 6.5], 2.0);
+        let r_ok = check_wall_clearance(&c_ok, dims, dx, layout, 3.0, &[], false).unwrap();
+        assert_eq!(r_ok.gaps.len(), 3);
+        assert!((r_ok.gaps["floor"] - 3.5).abs() < 1.0e-4);
+        assert!((r_ok.gaps["-y"] - 3.5).abs() < 1.0e-4);
+        assert!((r_ok.gaps["+y"] - 4.5).abs() < 1.0e-4);
+        assert!(r_ok.touching.is_empty() && r_ok.close.is_empty());
+
+        let c_close = make_cells([6.5, 6.5, 4.5], 2.0);
+        let r_close = check_wall_clearance(&c_close, dims, dx, layout, 3.0, &[], false).unwrap();
+        assert!(r_close.touching.is_empty());
+        assert_eq!(r_close.close.len(), 1);
+        assert_eq!(r_close.close[0].0, "floor");
+        assert!((r_close.close[0].1 - 1.5).abs() < 1.0e-4);
+
+        let c_touch = make_cells([6.5, 6.5, 2.5], 2.0);
+        let r_touch = check_wall_clearance(&c_touch, dims, dx, layout, 3.0, &[], false).unwrap();
+        assert!(r_touch.gaps["floor"] < 0.0 && r_touch.touching.len() == 1);
+        let r_allow =
+            check_wall_clearance(&c_touch, dims, dx, layout, 3.0, &["floor"], true).unwrap();
+        assert!(r_allow.touching.is_empty());
+        let err = check_wall_clearance(&c_touch, dims, dx, layout, 3.0, &[], true).unwrap_err();
+        assert!(err.contains("floor"), "{err}");
+    }
+
+    // Tank size confinement checks (Issue #129)
+    #[allow(clippy::too_many_arguments)]
+    let make_box_tank = |nx: usize,
+                         ny: usize,
+                         nz: usize,
+                         dx: f64,
+                         water_cells: usize,
+                         hx: f64,
+                         hy: f64,
+                         hz: f64,
+                         layout: TankLayout,
+                         single_phase: bool|
+     -> Vec<TankDiagCell> {
+        let wall = match layout {
+            TankLayout::InterFoam => -1.0_f64,
+            TankLayout::Seakeeping => -1.25_f64,
+        };
+        let fl_thresh = match layout {
+            TankLayout::InterFoam => -0.5_f64,
+            TankLayout::Seakeeping => -1.125_f64,
+        };
+        let cx = 0.5 * (nx as f64) * dx;
+        let cy = 0.5 * (ny as f64) * dx;
+        let cz = if single_phase {
+            (0.5 * (nz as f64) - (water_cells as f64)) * dx
+        } else {
+            0.0
+        };
+        let mut out = Vec::with_capacity(nx * ny * nz);
+        for i in 0..nx {
+            let x = (i as f64 + 0.5) * dx;
+            for j in 0..ny {
+                let y = (j as f64 + 0.5) * dx;
+                for k in 0..nz {
+                    let z = ((k as f64) - (water_cells as f64) + 0.5) * dx;
+                    let bc = if k + 1 == nz {
+                        if single_phase { wall } else { -2.0 }
+                    } else if j == 0 || j + 1 == ny || k == 0 {
+                        wall
+                    } else {
+                        0.0
+                    };
+                    let fl = bc > fl_thresh;
+                    let alpha = if !fl {
+                        0.0
+                    } else if single_phase || z < 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let phi = ((x - cx).abs() - hx)
+                        .max((y - cy).abs() - hy)
+                        .max((z - cz).abs() - hz);
+                    out.push(TankDiagCell { alpha, bc, phi, z });
+                }
+            }
+        }
+        out
+    };
+
+    for layout in [TankLayout::InterFoam, TankLayout::Seakeeping] {
+        let small = make_box_tank(56, 18, 18, 0.084, 10, 1.25, 0.125, 0.16, layout, false);
+        let cfg_s = TankSizeConfig {
+            layout,
+            u_inf: 1.24,
+            ..TankSizeConfig::default()
+        };
+        let info_s = check_tank_size(&small, [56, 18, 18], 0.084, &cfg_s).unwrap();
+        assert!(info_s.confined);
+        let joined = info_s.issues.join(" ");
+        assert!(joined.contains("W/L=") && joined.contains("h/L=") && joined.contains("blockage="));
+
+        let cfg_opt = TankSizeConfig {
+            allow_confined: Some("narrow towing-tank comparison".to_string()),
+            raise_on_confined: true,
+            ..cfg_s.clone()
+        };
+        let info_opt = check_tank_size(&small, [56, 18, 18], 0.084, &cfg_opt).unwrap();
+        assert!(info_opt.confined);
+        assert_eq!(
+            info_opt.opt_out_reason.as_deref(),
+            Some("narrow towing-tank comparison")
+        );
+
+        let cfg_err = TankSizeConfig {
+            raise_on_confined: true,
+            ..cfg_s.clone()
+        };
+        assert!(check_tank_size(&small, [56, 18, 18], 0.084, &cfg_err).is_err());
+
+        let wide = make_box_tank(60, 50, 26, 0.12, 21, 1.25, 0.125, 0.16, layout, false);
+        let info_w = check_tank_size(&wide, [60, 50, 26], 0.12, &cfg_s).unwrap();
+        assert!(!info_w.confined, "{:?}", info_w.issues);
+
+        let info_fn = check_tank_size(
+            &wide,
+            [60, 50, 26],
+            0.12,
+            &TankSizeConfig {
+                u_inf: 4.0,
+                ..cfg_s.clone()
+            },
+        )
+        .unwrap();
+        assert!(info_fn.confined && info_fn.issues.iter().any(|s| s.contains("Fn_h=")));
+
+        let half = make_box_tank(60, 18, 26, 0.12, 21, 1.25, 0.09, 0.16, layout, false);
+        let info_full = check_tank_size(&half, [60, 18, 26], 0.12, &cfg_s).unwrap();
+        let info_sym = check_tank_size(
+            &half,
+            [60, 18, 26],
+            0.12,
+            &TankSizeConfig {
+                symmetry_wall: Some(SymmetryWall::NegY),
+                ..cfg_s.clone()
+            },
+        )
+        .unwrap();
+        assert!((info_sym.width_over_l - 2.0 * info_full.width_over_l).abs() < 1.0e-9);
+        assert!((info_sym.blockage.unwrap() - info_full.blockage.unwrap()).abs() < 1.0e-9);
+        assert!(info_full.confined && !info_sym.confined);
+
+        let sp = make_box_tank(40, 30, 14, 0.10, 14, 0.50, 0.05, 0.05, layout, true);
+        let info_sp = check_tank_size(
+            &sp,
+            [40, 30, 14],
+            0.10,
+            &TankSizeConfig {
+                u_inf: 6.0,
+                ..cfg_s.clone()
+            },
+        )
+        .unwrap();
+        assert!(!info_sp.has_free_surface && !info_sp.confined);
+    }
 }

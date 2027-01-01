@@ -1613,3 +1613,420 @@ impl SkStretchedFsiRunner {
         })
     }
 }
+
+// ============================================================================
+// Uniform-Grid Tank Wall Clearance & Open-Water Confinement Diagnostics
+// (Native Rust port of `lam_sim.check_wall_clearance` & `lam_sim.check_tank_size`)
+// ============================================================================
+
+/// Default open-water tank-size thresholds (`docs/tank_size_limits.md`).
+pub const TANK_MIN_WIDTH_OVER_L: f64 = 1.0;
+pub const TANK_MIN_DEPTH_OVER_L: f64 = 0.45;
+pub const TANK_MAX_BLOCKAGE: f64 = 0.015;
+pub const TANK_MAX_DEPTH_FROUDE: f64 = 0.55;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TankLayout {
+    InterFoam,
+    Seakeeping,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymmetryWall {
+    NegY,
+    PosY,
+}
+
+/// Minimal per-cell fields required by uniform-grid wall-clearance and tank-size diagnostics.
+#[derive(Clone, Copy, Debug)]
+pub struct TankDiagCell {
+    pub alpha: f64,
+    pub bc: f64,
+    pub phi: f64,
+    pub z: f64,
+}
+
+impl From<&SkSCell> for TankDiagCell {
+    fn from(c: &SkSCell) -> Self {
+        Self {
+            alpha: c._1._1._1._1.re as f64,
+            bc: c._1._1._1._2 as f64,
+            phi: c._1._1._2.re as f64,
+            z: c._1._2._1.z as f64,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TankWallClearance {
+    /// Smallest gap (in cells) between the SDF body and each active solid tank wall (`-x`, `+x`, `-y`, `+y`, `floor`, `lid`).
+    pub gaps: BTreeMap<String, f64>,
+    pub touching: Vec<(String, f64)>,
+    pub close: Vec<(String, f64)>,
+}
+
+/// Computes the smallest SDF gap (in grid cells) between a body and each solid tank wall.
+/// A negative gap means the body passes through the wall; returns `Err` when `raise_on_contact`
+/// is true and any non-allowed wall has `gap < 0.5`.
+pub fn check_wall_clearance(
+    cells: &[TankDiagCell],
+    dims: [usize; 3],
+    dx: f64,
+    layout: TankLayout,
+    min_cells: f64,
+    allow: &[&str],
+    raise_on_contact: bool,
+) -> Result<TankWallClearance, String> {
+    let [nx, ny, nz] = dims;
+    if cells.len() != nx * ny * nz || nx < 2 || ny < 2 || nz < 2 || !dx.is_finite() || dx <= 0.0 {
+        return Err("invalid grid dimensions or dx for check_wall_clearance".to_string());
+    }
+    let (lo, hi) = match layout {
+        TankLayout::InterFoam => (-1.125_f64, -0.5_f64),
+        TankLayout::Seakeeping => (-1.75_f64, -1.125_f64),
+    };
+    let idx = |i: usize, j: usize, k: usize| (i * ny + j) * nz + k;
+    let mut gaps = BTreeMap::new();
+
+    let mut check_face = |name: &str, axis: usize, edge: usize, inner: usize| {
+        let mut min_phi = f64::INFINITY;
+        let mut any_wall = false;
+        match axis {
+            0 => {
+                for j in 0..ny {
+                    for k in 0..nz {
+                        let ce = &cells[idx(edge, j, k)];
+                        let ci = &cells[idx(inner, j, k)];
+                        if ce.bc > lo && ce.bc <= hi && ci.bc > hi {
+                            any_wall = true;
+                            if ce.phi < min_phi {
+                                min_phi = ce.phi;
+                            }
+                        }
+                    }
+                }
+            }
+            1 => {
+                for i in 0..nx {
+                    for k in 0..nz {
+                        let ce = &cells[idx(i, edge, k)];
+                        let ci = &cells[idx(i, inner, k)];
+                        if ce.bc > lo && ce.bc <= hi && ci.bc > hi {
+                            any_wall = true;
+                            if ce.phi < min_phi {
+                                min_phi = ce.phi;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                for i in 0..nx {
+                    for j in 0..ny {
+                        let ce = &cells[idx(i, j, edge)];
+                        let ci = &cells[idx(i, j, inner)];
+                        if ce.bc > lo && ce.bc <= hi && ci.bc > hi {
+                            any_wall = true;
+                            if ce.phi < min_phi {
+                                min_phi = ce.phi;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if any_wall {
+            gaps.insert(name.to_string(), min_phi / dx - 0.5);
+        }
+    };
+
+    check_face("-x", 0, 0, 1);
+    check_face("+x", 0, nx - 1, nx - 2);
+    check_face("-y", 1, 0, 1);
+    check_face("+y", 1, ny - 1, ny - 2);
+    check_face("floor", 2, 0, 1);
+    check_face("lid", 2, nz - 1, nz - 2);
+
+    let mut touching = Vec::new();
+    let mut close = Vec::new();
+    for (k, &g) in &gaps {
+        if allow.contains(&k.as_str()) {
+            continue;
+        }
+        if !g.is_finite() || g < 0.5 {
+            touching.push((k.clone(), g));
+        } else if g < min_cells {
+            close.push((k.clone(), g));
+        }
+    }
+    if !touching.is_empty() && raise_on_contact {
+        let where_s: Vec<String> = touching
+            .iter()
+            .map(|(k, g)| format!("{k} (gap {g:.2} cells)"))
+            .collect();
+        return Err(format!(
+            "body touches the tank: {}; use a larger tank, or allow it if intended",
+            where_s.join(", ")
+        ));
+    }
+    Ok(TankWallClearance {
+        gaps,
+        touching,
+        close,
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct TankSizeConfig {
+    pub layout: TankLayout,
+    pub u_inf: f64,
+    pub symmetry_wall: Option<SymmetryWall>,
+    pub body_length_m: Option<f64>,
+    pub hull_area_m2: Option<f64>,
+    pub min_width_over_l: f64,
+    pub min_depth_over_l: f64,
+    pub max_blockage: f64,
+    pub max_depth_froude: f64,
+    pub allow_confined: Option<String>,
+    pub raise_on_confined: bool,
+}
+
+impl Default for TankSizeConfig {
+    fn default() -> Self {
+        Self {
+            layout: TankLayout::Seakeeping,
+            u_inf: 0.0,
+            symmetry_wall: None,
+            body_length_m: None,
+            hull_area_m2: None,
+            min_width_over_l: TANK_MIN_WIDTH_OVER_L,
+            min_depth_over_l: TANK_MIN_DEPTH_OVER_L,
+            max_blockage: TANK_MAX_BLOCKAGE,
+            max_depth_froude: TANK_MAX_DEPTH_FROUDE,
+            allow_confined: None,
+            raise_on_confined: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TankSizeReport {
+    pub has_free_surface: bool,
+    pub width_m: f64,
+    pub effective_width_m: f64,
+    pub water_depth_m: f64,
+    pub body_length_m: f64,
+    pub hull_area_m2: Option<f64>,
+    pub tank_area_m2: f64,
+    pub width_over_l: f64,
+    pub depth_over_l: f64,
+    pub blockage: Option<f64>,
+    pub depth_froude: f64,
+    pub confined: bool,
+    pub issues: Vec<String>,
+    pub opt_out_reason: Option<String>,
+}
+
+/// Checks whether a uniform-grid numerical towing tank satisfies the four open-water confinement
+/// criteria (`W_eff/L >= 1.0`, `h/L >= 0.45`, `blockage <= 1.5%`, `Fn_h <= 0.55`; `docs/tank_size_limits.md`).
+pub fn check_tank_size(
+    cells: &[TankDiagCell],
+    dims: [usize; 3],
+    dx: f64,
+    cfg: &TankSizeConfig,
+) -> Result<TankSizeReport, String> {
+    let [nx, ny, nz] = dims;
+    if cells.len() != nx * ny * nz || nx == 0 || ny == 0 || nz == 0 || !dx.is_finite() || dx <= 0.0 {
+        return Err("invalid grid dimensions or dx for check_tank_size".to_string());
+    }
+    let fl_thresh = match cfg.layout {
+        TankLayout::InterFoam => -0.5_f64,
+        TankLayout::Seakeeping => -1.125_f64,
+    };
+    let idx = |i: usize, j: usize, k: usize| (i * ny + j) * nz + k;
+    let is_fl = |c: &TankDiagCell| c.bc > fl_thresh;
+
+    let mut any_air = false;
+    let mut any_water = false;
+    for c in cells {
+        if is_fl(c) {
+            if c.alpha < 0.5 {
+                any_air = true;
+            }
+            if c.alpha > 0.5 {
+                any_water = true;
+            }
+        }
+    }
+    let has_fs = any_air && any_water;
+
+    let mut ny_fluid = 0usize;
+    for j in 0..ny {
+        let mut active = false;
+        'y_loop: for i in 0..nx {
+            for k in 0..nz {
+                if is_fl(&cells[idx(i, j, k)]) {
+                    active = true;
+                    break 'y_loop;
+                }
+            }
+        }
+        if active {
+            ny_fluid += 1;
+        }
+    }
+
+    let mut nz_wet = 0usize;
+    for k in 0..nz {
+        let mut active = false;
+        'z_loop: for i in 0..nx {
+            for j in 0..ny {
+                let c = &cells[idx(i, j, k)];
+                if is_fl(c) && (!has_fs || c.z < 0.0) {
+                    active = true;
+                    break 'z_loop;
+                }
+            }
+        }
+        if active {
+            nz_wet += 1;
+        }
+    }
+
+    let w_fluid = (ny_fluid as f64) * dx;
+    let h_water = (nz_wet as f64) * dx;
+    let w_eff = if cfg.symmetry_wall.is_some() {
+        2.0 * w_fluid
+    } else {
+        w_fluid
+    };
+
+    let mut any_body_sub = false;
+    for c in cells {
+        if is_fl(c) && c.phi <= 0.0 && (!has_fs || c.z < 0.0) {
+            any_body_sub = true;
+            break;
+        }
+    }
+    let is_body_sel = |c: &TankDiagCell| {
+        if any_body_sub {
+            is_fl(c) && c.phi <= 0.0 && (!has_fs || c.z < 0.0)
+        } else {
+            is_fl(c) && c.phi <= 0.0
+        }
+    };
+
+    let mut ix_min = usize::MAX;
+    let mut ix_max = 0usize;
+    let mut max_yz_count = 0usize;
+    for i in 0..nx {
+        let mut cnt = 0usize;
+        for j in 0..ny {
+            for k in 0..nz {
+                if is_body_sel(&cells[idx(i, j, k)]) {
+                    cnt += 1;
+                }
+            }
+        }
+        if cnt > 0 {
+            ix_min = ix_min.min(i);
+            ix_max = ix_max.max(i);
+            max_yz_count = max_yz_count.max(cnt);
+        }
+    }
+
+    let length_m = match cfg.body_length_m {
+        Some(l) => l,
+        None if ix_min <= ix_max => ((ix_max - ix_min + 1) as f64) * dx,
+        None => 0.0,
+    };
+    let a_hull = match cfg.hull_area_m2 {
+        Some(a) => Some(a),
+        None if max_yz_count > 0 => Some((max_yz_count as f64) * dx * dx),
+        None => None,
+    };
+    let a_tank = w_fluid * h_water;
+    let width_over_l = if length_m > 0.0 {
+        w_eff / length_m
+    } else {
+        f64::INFINITY
+    };
+    let depth_over_l = if has_fs && length_m > 0.0 {
+        h_water / length_m
+    } else {
+        f64::INFINITY
+    };
+    let blockage = a_hull.and_then(|ah| (a_tank > 0.0).then_some(ah / a_tank));
+    let depth_froude = if has_fs && cfg.u_inf != 0.0 && h_water > 0.0 {
+        cfg.u_inf.abs() / (9.81 * h_water).sqrt()
+    } else {
+        0.0
+    };
+
+    let mut issues = Vec::new();
+    if length_m > 0.0 {
+        if width_over_l < cfg.min_width_over_l {
+            let sym_note = if cfg.symmetry_wall.is_some() {
+                " (reflected half-tank)"
+            } else {
+                ""
+            };
+            issues.push(format!(
+                "W/L={width_over_l:.2}{sym_note} < {} (W={w_eff:.2} m, L={length_m:.2} m)",
+                cfg.min_width_over_l
+            ));
+        }
+        if has_fs && depth_over_l < cfg.min_depth_over_l {
+            issues.push(format!(
+                "h/L={depth_over_l:.2} < {} (h={h_water:.2} m, L={length_m:.2} m)",
+                cfg.min_depth_over_l
+            ));
+        }
+        if let Some(blk) = blockage
+            && blk > cfg.max_blockage
+        {
+            issues.push(format!(
+                "blockage={:.2}% > {}% (A_hull={:.4} m^2, A_tank={a_tank:.2} m^2)",
+                100.0 * blk,
+                100.0 * cfg.max_blockage,
+                a_hull.unwrap_or(0.0),
+            ));
+        }
+        if has_fs && depth_froude > cfg.max_depth_froude {
+            let regime = if depth_froude > 1.2 {
+                "supercritical"
+            } else {
+                "transcritical/shallow"
+            };
+            issues.push(format!(
+                "Fn_h={depth_froude:.2} > {} ({regime}, U={:.2} m/s, h={h_water:.2} m)",
+                cfg.max_depth_froude, cfg.u_inf
+            ));
+        }
+    }
+
+    let confined = !issues.is_empty();
+    if confined && cfg.allow_confined.is_none() && cfg.raise_on_confined {
+        return Err(format!(
+            "tank may be too small for open-water forces: {}",
+            issues.join("; ")
+        ));
+    }
+
+    Ok(TankSizeReport {
+        has_free_surface: has_fs,
+        width_m: w_fluid,
+        effective_width_m: w_eff,
+        water_depth_m: h_water,
+        body_length_m: length_m,
+        hull_area_m2: a_hull,
+        tank_area_m2: a_tank,
+        width_over_l,
+        depth_over_l,
+        blockage,
+        depth_froude,
+        confined,
+        issues,
+        opt_out_reason: cfg.allow_confined.clone(),
+    })
+}

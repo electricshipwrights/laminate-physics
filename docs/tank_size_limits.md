@@ -1,8 +1,8 @@
 # Open-Water Numerical Tank Size Limits (`check_tank_size`)
 
-`check_wall_clearance` in [`scripts/lam_sim.py`](../scripts/lam_sim.py) catches bodies that touch a tank wall or sit within 3 grid cells of one, but a tank can still distort open-water resistance by `10–40%` even when every wall is dozens of cells away (Issue `#129`).
+`check_wall_clearance` in [`crates/lam-seakeeping/src/tank_common.rs`](../crates/lam-seakeeping/src/tank_common.rs) catches bodies that touch a tank wall or sit within 3 grid cells of one, but a tank can still distort open-water resistance by `10–40%` even when every wall is dozens of cells away (Issue `#129`).
 
-`check_tank_size` in [`scripts/lam_sim.py`](../scripts/lam_sim.py) checks four hull-relative confinement metrics directly from an initialized **uniform-grid** (scalar `dx`) `interfoam` (15-float) or `seakeeping` (17-float) state:
+`check_tank_size` in [`crates/lam-seakeeping/src/tank_common.rs`](../crates/lam-seakeeping/src/tank_common.rs) checks four hull-relative confinement metrics directly from an initialized **uniform-grid** (scalar `dx`) `interfoam` or `seakeeping` state:
 
 | Metric | Default Limit | Meaning |
 |---|---|---|
