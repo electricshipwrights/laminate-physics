@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_library(
     name = "lam_sdf",
@@ -12,5 +12,29 @@ rust_library(
         "//lam_sdf_brick:sdf_mesh_bake_rust",
         "@crates//:schemars",
         "@crates//:serde",
+    ],
+)
+
+rust_test(
+    name = "h105_foil_sdf_test",
+    size = "medium",
+    srcs = ["tests/h105_foil_sdf_tests.rs"],
+    data = [
+        "//lam_sdf_foil:h105_sdf2_f64",
+        "//lam_sdf_foil:h105_section_ref.json",
+    ],
+    edition = "2024",
+    env = {
+        "H105_REF_JSON": "$(rootpath //lam_sdf_foil:h105_section_ref.json)",
+        "H105_SDF2_F64_DIR": "$(rootpath //lam_sdf_foil:h105_sdf2_f64)",
+    },
+    tags = [
+        "c99",
+        "fast",
+        "rust",
+        "validation",
+    ],
+    deps = [
+        "@crates//:serde_json",
     ],
 )

@@ -10,6 +10,7 @@ rust_library(
         "src/build_sync.rs",
         "src/check_fixtures.rs",
         "src/fetch_remote_sources.rs",
+        "src/grad_primal_guard.rs",
         "src/lib.rs",
         "src/parse.rs",
         "src/tar_util.rs",

@@ -590,6 +590,22 @@ pub struct MeshAudit {
     pub is_watertight: bool,
 }
 
+/// Detailed pre-bake watertight manifold & submerged-crack diagnostic (port of
+/// `scripts/bake_cad_bricks.py:check_mesh_manifold`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct MeshManifoldAudit {
+    pub triangles: usize,
+    pub degenerate_triangles: usize,
+    pub unique_edges: usize,
+    pub open_edges: usize,
+    pub nonmanifold_edges: usize,
+    pub inconsistent_winding_edges: usize,
+    pub submerged_open_edges: usize,
+    pub submerged_open_length_m: f64,
+    pub signed_volume_m3: f64,
+    pub is_watertight_manifold: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct MeshArtifact {
     pub name: String,
@@ -845,6 +861,210 @@ impl MeshArtifact {
             non_manifold_edges,
             is_watertight: !undirected.is_empty() && open_edges == 0 && non_manifold_edges == 0,
         }
+    }
+
+    /// Transform a raw `f64` triangle list into body frame (`scale`, `bow_at_plus_x`, `x_fp`,
+    /// `z_wl`, `z_down`), preserving outward right-handed triangle winding under odd reflections.
+    pub fn to_body_frame_f64(
+        tris: &[[f64; 9]],
+        scale: f64,
+        bow_at_plus_x: bool,
+        x_fp: f64,
+        z_wl: f64,
+        z_down: bool,
+    ) -> Vec<[f64; 9]> {
+        let sx = if bow_at_plus_x { -scale } else { scale };
+        let sz = if z_down { -1.0 } else { 1.0 };
+        let flip = (sx * sz) < 0.0;
+        let xform = |x: f64, y: f64, z: f64| [sx * (x - x_fp), scale * y, scale * (sz * z - z_wl)];
+        tris.iter()
+            .map(|t| {
+                let p0 = xform(t[0], t[1], t[2]);
+                let p1 = xform(t[3], t[4], t[5]);
+                let p2 = xform(t[6], t[7], t[8]);
+                if flip {
+                    [p0[0], p0[1], p0[2], p2[0], p2[1], p2[2], p1[0], p1[1], p1[2]]
+                } else {
+                    [p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]]
+                }
+            })
+            .collect()
+    }
+
+    /// Pre-bake topological manifoldness & submerged-open-edge check over `f64` triangles
+    /// (welding vertices within Euclidean distance `<= weld_tol`, dropping zero-area collinear
+    /// triangles, and classifying open / non-manifold / inconsistent-winding / submerged edges).
+    pub fn audit_manifold_f64(
+        tris: &[[f64; 9]],
+        z_wl: f64,
+        submerged_tol: f64,
+        weld_tol: f64,
+    ) -> Result<MeshManifoldAudit, String> {
+        if tris.is_empty() {
+            return Err("expected non-empty triangle list".to_string());
+        }
+        let n_tri = tris.len();
+        let n_pts = n_tri * 3;
+        let mut pts = Vec::with_capacity(n_pts);
+        for t in tris {
+            pts.push([t[0], t[1], t[2]]);
+            pts.push([t[3], t[4], t[5]]);
+            pts.push([t[6], t[7], t[8]]);
+        }
+
+        // Exact Euclidean vertex welding via 27-cell spatial grid hash + union-find
+        let mut parent: Vec<usize> = (0..n_pts).collect();
+        fn find_root(parent: &mut [usize], mut x: usize) -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        }
+        let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+        let inv_h = if weld_tol > 0.0 { 1.0 / weld_tol } else { 0.0 };
+        let tol2 = weld_tol * weld_tol;
+        for (idx, p) in pts.iter().enumerate() {
+            let cell = if weld_tol > 0.0 {
+                (
+                    (p[0] * inv_h).floor() as i64,
+                    (p[1] * inv_h).floor() as i64,
+                    (p[2] * inv_h).floor() as i64,
+                )
+            } else {
+                (p[0].to_bits() as i64, p[1].to_bits() as i64, p[2].to_bits() as i64)
+            };
+            if weld_tol > 0.0 {
+                for di in -1..=1 {
+                    for dj in -1..=1 {
+                        for dk in -1..=1 {
+                            if let Some(bucket) = grid.get(&(cell.0 + di, cell.1 + dj, cell.2 + dk)) {
+                                for &other in bucket {
+                                    let q = pts[other];
+                                    let d2 = (p[0] - q[0]).powi(2)
+                                        + (p[1] - q[1]).powi(2)
+                                        + (p[2] - q[2]).powi(2);
+                                    if d2 <= tol2 {
+                                        let ra = find_root(&mut parent, idx);
+                                        let rb = find_root(&mut parent, other);
+                                        if ra != rb {
+                                            parent[ra.max(rb)] = ra.min(rb);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let Some(bucket) = grid.get(&cell) {
+                for &other in bucket {
+                    if pts[other] == *p {
+                        let ra = find_root(&mut parent, idx);
+                        let rb = find_root(&mut parent, other);
+                        if ra != rb {
+                            parent[ra.max(rb)] = ra.min(rb);
+                        }
+                    }
+                }
+            }
+            grid.entry(cell).or_default().push(idx);
+        }
+        let mut vid = vec![0usize; n_pts];
+        for i in 0..n_pts {
+            vid[i] = find_root(&mut parent, i);
+        }
+
+        let mut degenerate_triangles = 0usize;
+        let mut vol6 = 0.0_f64;
+        let mut edge_dirs: HashMap<(usize, usize), Vec<i32>> = HashMap::new();
+        let mut edge_pts: HashMap<(usize, usize), ([f64; 3], [f64; 3])> = HashMap::new();
+
+        for (ti, t) in tris.iter().enumerate() {
+            let v0 = [t[0], t[1], t[2]];
+            let v1 = [t[3], t[4], t[5]];
+            let v2 = [t[6], t[7], t[8]];
+            let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
+            let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+            let cr = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            let area2 = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
+            let v1xv2 = [
+                v1[1] * v2[2] - v1[2] * v2[1],
+                v1[2] * v2[0] - v1[0] * v2[2],
+                v1[0] * v2[1] - v1[1] * v2[0],
+            ];
+            vol6 += v0[0] * v1xv2[0] + v0[1] * v1xv2[1] + v0[2] * v1xv2[2];
+            if !(area2 > 1.0e-16) {
+                degenerate_triangles += 1;
+                continue;
+            }
+            let a = vid[3 * ti];
+            let b = vid[3 * ti + 1];
+            let c = vid[3 * ti + 2];
+            if a == b || b == c || c == a {
+                continue;
+            }
+            let tv = [v0, v1, v2];
+            for (u, v, pi, pj) in [(a, b, 0, 1), (b, c, 1, 2), (c, a, 2, 0)] {
+                let (key, sgn) = if u < v { ((u, v), 1) } else { ((v, u), -1) };
+                edge_dirs.entry(key).or_default().push(sgn);
+                edge_pts.entry(key).or_insert((tv[pi], tv[pj]));
+            }
+        }
+
+        let signed_volume_m3 = vol6 / 6.0;
+        let z_cut = z_wl - submerged_tol;
+        let mut open_edges = 0usize;
+        let mut nonmanifold_edges = 0usize;
+        let mut inconsistent_winding_edges = 0usize;
+        let mut submerged_open_edges = 0usize;
+        let mut submerged_open_length_m = 0.0_f64;
+
+        for (key, dirs) in &edge_dirs {
+            match dirs.len() {
+                1 => {
+                    open_edges += 1;
+                    let (p0, p1) = edge_pts[key];
+                    if p0[2].min(p1[2]) < z_cut {
+                        submerged_open_edges += 1;
+                        submerged_open_length_m += ((p1[0] - p0[0]).powi(2)
+                            + (p1[1] - p0[1]).powi(2)
+                            + (p1[2] - p0[2]).powi(2))
+                        .sqrt();
+                    }
+                }
+                2 => {
+                    if dirs[0] + dirs[1] != 0 {
+                        inconsistent_winding_edges += 1;
+                    }
+                }
+                _ => {
+                    nonmanifold_edges += 1;
+                }
+            }
+        }
+
+        let is_watertight_manifold = !edge_dirs.is_empty()
+            && open_edges == 0
+            && nonmanifold_edges == 0
+            && inconsistent_winding_edges == 0
+            && signed_volume_m3 > 0.0;
+
+        Ok(MeshManifoldAudit {
+            triangles: n_tri,
+            degenerate_triangles,
+            unique_edges: edge_dirs.len(),
+            open_edges,
+            nonmanifold_edges,
+            inconsistent_winding_edges,
+            submerged_open_edges,
+            submerged_open_length_m,
+            signed_volume_m3,
+            is_watertight_manifold,
+        })
     }
 
     pub fn write_binary_stl(&self, path: &Path) -> Result<(), String> {

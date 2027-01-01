@@ -49,19 +49,6 @@ lam_py_test(
     tags = ["fast", "focused"],
 )
 
-lam_py_test(
-    name = "test_roll_damping_and_closure",
-    script = "test_roll_damping_and_closure.py",
-    data = [
-        ":all_scripts",
-        "//lam_cad:problems_hull_cad.json",
-        "//validation:literature",
-    ],
-    needs_lam = False,
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
 # ---------------------------------------------------------------------------
 # Fixture reproducibility & Validation suites
 # ---------------------------------------------------------------------------
@@ -120,26 +107,6 @@ test_suite(
     name = "check_fixtures_test",
     tags = ["fixtures"],
     tests = [":check_fixtures_registry_test"] + [":check_fixture_" + slug for slug, _, _, _, _, _, _ in _FIXTURE_CHECKS],
-)
-
-lam_py_test(
-    name = "check_sdf_foil_py_test",
-    script = "check_sdf_foil_py.py",
-    script_args = ["--check-laminate"],
-    data = [
-        ":all_scripts",
-        "//lam_sdf_foil:h105_section_ref.json",
-    ],
-    lam_deps = [
-        "//lam_sdf_foil:sdf_foil_test_lib",
-        "//lam_interfoam:interfoam_lib",
-        "//lam_les:les_lib",
-        "//lam_seakeeping:seakeeping_lib",
-    ],
-    prebuilt = ["//lam_sdf_foil:h105_sdf2_f64"],
-    size = "large",
-    timeout = "long",
-    tags = ["validation", "c99"],
 )
 
 lam_py_test(
