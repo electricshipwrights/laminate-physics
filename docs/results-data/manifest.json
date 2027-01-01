@@ -82,6 +82,14 @@
       "tankWidthM": 11.0,
       "compareWith": "heavy-seas-hullborne",
       "compareLabel": "Compare: Hull-Borne in Same Storm \u21c4",
+      "cameraAnchor": {
+        "center": [
+          0.012,
+          0.0,
+          -0.05
+        ],
+        "scale": 3.924
+      },
       "defaultCamera": {
         "azimuthDeg": -128,
         "elevationDeg": 18,
@@ -142,6 +150,14 @@
       "tankWidthM": 11.0,
       "compareWith": "heavy-seas-foiling",
       "compareLabel": "Compare: Tandem T-Foil in Same Storm \u21c4",
+      "cameraAnchor": {
+        "center": [
+          0.012,
+          0.0,
+          -0.05
+        ],
+        "scale": 3.924
+      },
       "defaultCamera": {
         "azimuthDeg": -128,
         "elevationDeg": 18,
@@ -281,6 +297,14 @@
       "tankWidthM": 17.1,
       "compareWith": "wigley-hullwave-regular",
       "compareLabel": "Compare: HullWave Time-Domain \u21c4",
+      "cameraAnchor": {
+        "center": [
+          0.012,
+          0.0,
+          0.04
+        ],
+        "scale": 3.924
+      },
       "defaultCamera": {
         "azimuthDeg": -125,
         "elevationDeg": 18,
@@ -341,6 +365,14 @@
       "tankWidthM": 11.0,
       "compareWith": "wigley-seakeeping-regular",
       "compareLabel": "Compare: Two-Phase VOF CFD \u21c4",
+      "cameraAnchor": {
+        "center": [
+          0.012,
+          0.0,
+          0.04
+        ],
+        "scale": 3.924
+      },
       "defaultCamera": {
         "azimuthDeg": -125,
         "elevationDeg": 18,

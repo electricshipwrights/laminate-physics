@@ -360,11 +360,16 @@ export class WebGLSdfRaymarcher {
     //   'follow-cg' -> follow full 3D CG translation
     //   'body'      -> orbit in body frame (tracks full rotated bbox)
     const camMode = opts.cameraMode ?? (opts.lockCameraToRestPose ? 'rest' : 'follow-xy');
-    const restCenter = [
-      0.5 * (localMin[0] + localMax[0]),
-      0.5 * (localMin[1] + localMax[1]),
-      0.5 * (localMin[2] + localMax[2]),
-    ];
+    const anchor = opts.cameraAnchor;
+    const hasAnchorCenter = anchor && Array.isArray(anchor.center) && anchor.center.length === 3;
+    const hasAnchorScale = anchor && Number.isFinite(anchor.scale) && anchor.scale > 0;
+    const restCenter = hasAnchorCenter
+      ? [anchor.center[0], anchor.center[1], anchor.center[2]]
+      : [
+          0.5 * (localMin[0] + localMax[0]),
+          0.5 * (localMin[1] + localMax[1]),
+          0.5 * (localMin[2] + localMax[2]),
+        ];
     let center;
     let camMin = localMin;
     let camMax = localMax;
@@ -394,12 +399,14 @@ export class WebGLSdfRaymarcher {
 
     const panOffset = opts.panOffset ?? [0, 0, 0];
     const lookAt = v3Add(center, panOffset);
-    const hullScale = Math.max(
-      camMax[0] - camMin[0],
-      camMax[1] - camMin[1],
-      camMax[2] - camMin[2],
-      1e-3,
-    );
+    const hullScale = (camMode !== 'body' && hasAnchorScale)
+      ? anchor.scale
+      : Math.max(
+          camMax[0] - camMin[0],
+          camMax[1] - camMin[1],
+          camMax[2] - camMin[2],
+          1e-3,
+        );
 
     const az = ((opts.azimuthDeg ?? -130.0) * Math.PI) / 180.0;
     const el = (Math.max(-85.0, Math.min(85.0, opts.elevationDeg ?? 22.0)) * Math.PI) / 180.0;

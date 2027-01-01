@@ -185,6 +185,7 @@ function currentRenderOptions(override = {}) {
       distanceScale: state.distanceScale,
       panOffset: state.panOffset,
       cameraMode: state.cameraMode,
+      cameraAnchor: state.activeCase?.cameraAnchor ?? null,
       cg: sample ? sample.cg : [0, 0, 0],
       pivot: sample ? sample.pivot : [0, 0, 0],
       quat: sample ? sample.quat : [1, 0, 0, 0],
@@ -479,13 +480,21 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
   const c = state.manifest.cases.find((x) => x.id === caseId) ?? state.manifest.cases[0];
   if (!c) return;
 
-  const savedCam = preserveViewAndTime
+  const isPairedFlip = Boolean(
+    state.activeCase &&
+    state.activeCase.id !== c.id &&
+    (state.activeCase.compareWith === c.id || c.compareWith === state.activeCase.id),
+  );
+  const keepView = preserveViewAndTime || isPairedFlip;
+
+  const savedCam = keepView
     ? {
         azimuthDeg: state.azimuthDeg,
         elevationDeg: state.elevationDeg,
         distanceScale: state.distanceScale,
         cameraMode: state.cameraMode,
         panOffset: [...state.panOffset],
+        waveAmpScale: state.waveAmpScale,
         simTime: state.simTime,
         playing: state.playing,
       }
@@ -539,7 +548,7 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
       state.cameraMode = cam.cameraMode ?? 'rest';
       state.panOffset = Array.isArray(cam.panOffset) ? [...cam.panOffset] : [0, 0, 0];
     }
-    state.waveAmpScale = c.defaultWaveScale ?? 1.0;
+    state.waveAmpScale = savedCam ? savedCam.waveAmpScale : (c.defaultWaveScale ?? 1.0);
     $('waveAmpSlider').value = String(state.waveAmpScale);
     $('waveAmpVal').textContent = `${state.waveAmpScale.toFixed(2)}×`;
 
@@ -703,8 +712,11 @@ function bindUI() {
       state.azimuthDeg -= dx * 0.45;
       state.elevationDeg = Math.max(-84, Math.min(84, state.elevationDeg + dy * 0.35));
     } else {
+      const anchorScale = state.activeCase?.cameraAnchor?.scale;
       const m = state.brick?.meta;
-      const scale = m ? Math.max((m.dims[0] - 1) * m.spacing[0], 1.0) : 2.0;
+      const scale = (Number.isFinite(anchorScale) && anchorScale > 0)
+        ? anchorScale
+        : (m ? Math.max((m.dims[0] - 1) * m.spacing[0], 1.0) : 2.0);
       const panRate = 0.002 * scale * state.distanceScale;
       const az = (state.azimuthDeg * Math.PI) / 180.0;
       const rx = -Math.sin(az), ry = Math.cos(az);
@@ -736,7 +748,7 @@ function bindUI() {
     state.azimuthDeg = cam.azimuthDeg ?? -132;
     state.elevationDeg = cam.elevationDeg ?? 24;
     state.distanceScale = cam.distanceScale ?? 1.65;
-    state.panOffset = [0, 0, 0];
+    state.panOffset = Array.isArray(cam.panOffset) ? [...cam.panOffset] : [0, 0, 0];
     requestRender(false);
   });
 
@@ -756,18 +768,19 @@ function bindUI() {
   // Camera presets
   for (const btn of document.querySelectorAll('[data-cam]')) {
     btn.addEventListener('click', () => {
+      const cam = state.activeCase?.defaultCamera ?? {};
       if (btn.dataset.cam === 'reset') {
-        const cam = state.activeCase?.defaultCamera ?? {};
         state.azimuthDeg = cam.azimuthDeg ?? -132;
         state.elevationDeg = cam.elevationDeg ?? 24;
         state.distanceScale = cam.distanceScale ?? 1.65;
+        state.panOffset = Array.isArray(cam.panOffset) ? [...cam.panOffset] : [0, 0, 0];
       } else {
         const [az, el, dist] = btn.dataset.cam.split(',').map(Number);
         state.azimuthDeg = az;
         state.elevationDeg = el;
         state.distanceScale = dist;
+        state.panOffset = [0, 0, 0];
       }
-      state.panOffset = [0, 0, 0];
       requestRender(false);
     });
   }
