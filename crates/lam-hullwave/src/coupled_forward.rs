@@ -159,6 +159,81 @@ impl CoupledVlmFoilSpec {
         }
     }
 
+    /// Concatenates multiple body-frame VLM foils (e.g. tandem main + aft stabilizer) into a
+    /// single lattice, shifting `foilId`, `upIdx`, `spanIdx`, and `te_idx_map` offsets.
+    pub fn concat(foils: &[Self]) -> Result<Self, String> {
+        if foils.is_empty() {
+            return Err("CoupledVlmFoilSpec::concat requires at least one foil".to_string());
+        }
+        let mut out_panels = Vec::new();
+        let mut out_te = Vec::new();
+        let mut nb_off = 0usize;
+        let mut ns_off = 0usize;
+        let mut foil_id_off = 0i32;
+        let mut max_wake_rows = 0usize;
+        let mut max_vlm_iters = 0usize;
+        let mut max_wake_eps = 0.0_f64;
+        for f in foils {
+            f.validate()?;
+            let nb_off_i32 = i32::try_from(nb_off).map_err(|_| "panel offset overflow")?;
+            let ns_off_i32 = i32::try_from(ns_off).map_err(|_| "span offset overflow")?;
+            let mut local_max_fid = 0i32;
+            for p in &f.panels {
+                if p.foilId < 0 {
+                    return Err(format!(
+                        "CoupledVlmFoilSpec::concat requires non-negative foilId (got {})",
+                        p.foilId
+                    ));
+                }
+                local_max_fid = local_max_fid.max(p.foilId);
+                let mut q = *p;
+                q.foilId = foil_id_off
+                    .checked_add(p.foilId)
+                    .ok_or_else(|| "foilId overflow".to_string())?;
+                if q.upIdx >= 0 {
+                    q.upIdx = q
+                        .upIdx
+                        .checked_add(nb_off_i32)
+                        .ok_or_else(|| "upIdx overflow".to_string())?;
+                }
+                q.spanIdx = q
+                    .spanIdx
+                    .checked_add(ns_off_i32)
+                    .ok_or_else(|| "spanIdx overflow".to_string())?;
+                out_panels.push(q);
+            }
+            for &ti in &f.te_idx_map {
+                out_te.push(
+                    ti.checked_add(nb_off_i32)
+                        .ok_or_else(|| "te_idx_map overflow".to_string())?,
+                );
+            }
+            nb_off = nb_off
+                .checked_add(f.panels.len())
+                .ok_or_else(|| "total panel count overflow".to_string())?;
+            ns_off = ns_off
+                .checked_add(f.n_span)
+                .ok_or_else(|| "total span count overflow".to_string())?;
+            foil_id_off = foil_id_off
+                .checked_add(local_max_fid)
+                .and_then(|v| v.checked_add(1))
+                .ok_or_else(|| "foilId offset overflow".to_string())?;
+            max_wake_rows = max_wake_rows.max(f.n_wake_rows);
+            max_vlm_iters = max_vlm_iters.max(f.vlm_iters);
+            max_wake_eps = max_wake_eps.max(f.wake_eps);
+        }
+        let out = Self {
+            panels: out_panels,
+            te_idx_map: out_te,
+            n_span: ns_off,
+            n_wake_rows: max_wake_rows,
+            wake_eps: max_wake_eps,
+            vlm_iters: max_vlm_iters,
+        };
+        out.validate()?;
+        Ok(out)
+    }
+
     /// Validates all panel geometry, topology indices, and wake parameters before GPU/CPU dispatch.
     pub fn validate(&self) -> Result<(), String> {
         if self.panels.is_empty() {
@@ -224,6 +299,12 @@ impl CoupledVlmFoilSpec {
                     p.upIdx
                 ));
             }
+            if p.spanIdx < 0 || (p.spanIdx as usize) >= self.n_span {
+                return Err(format!(
+                    "CoupledVlmFoilSpec.panels[{i}].spanIdx={} out of bounds [0, {})",
+                    p.spanIdx, self.n_span
+                ));
+            }
         }
         Ok(())
     }
@@ -277,6 +358,9 @@ pub struct CoupledSeakeepingConfig {
     /// Stern-transom ventilation BC (`auto`, `wet`, or `dry`; active when a hull mesh is supplied).
     #[serde(default)]
     pub transom_mode: TransomMode,
+    /// Optional explicit `[dry_frac, sep_frac]` override in `[0, 1]` bypassing `transom_mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transom_bc_override: Option<[f64; 2]>,
     /// Inner 5-level GMG-PCG relative tolerance (clamped to `>= 2e-6` in `f32`).
     #[serde(default = "default_gmg_rtol")]
     pub rtol: f64,
@@ -354,6 +438,7 @@ impl Default for CoupledSeakeepingConfig {
             avg_start_step: 0,
             superpose_waves: true,
             transom_mode: TransomMode::Auto,
+            transom_bc_override: None,
             rtol: default_gmg_rtol(),
             max_pcg_it: default_gmg_max_it(),
             use_cross: true,
@@ -646,6 +731,13 @@ impl HullwaveCoupledSolver {
             return Err(format!(
                 "transom_nx_thresh must be in (0, 1], got {}",
                 cfg.transom_nx_thresh
+            ));
+        }
+        if let Some([dry_f, sep_f]) = cfg.transom_bc_override
+            && (!(0.0..=1.0).contains(&dry_f) || !(0.0..=1.0).contains(&sep_f))
+        {
+            return Err(format!(
+                "transom_bc_override entries must be finite in [0, 1], got [{dry_f}, {sep_f}]"
             ));
         }
         if !cfg.rtol.is_finite() || cfg.rtol <= 0.0 {
@@ -1000,6 +1092,7 @@ struct CoupledWorkspace<'a> {
     roll_damp_lin: f64,
     roll_damp_quad: f64,
     transom_mode: TransomMode,
+    transom_bc_override: Option<[f64; 2]>,
     fade_dur: f64,
     superpose_waves: bool,
     yaw180: bool,
@@ -1289,6 +1382,7 @@ impl<'a> CoupledWorkspace<'a> {
             roll_damp_lin: cfg.roll_damp_lin,
             roll_damp_quad: cfg.roll_damp_quad,
             transom_mode: cfg.transom_mode,
+            transom_bc_override: cfg.transom_bc_override,
             fade_dur: cfg.t_fade,
             superpose_waves: cfg.superpose_waves,
             yaw180: cfg.yaw180,
@@ -2452,35 +2546,39 @@ impl<'a> CoupledWorkspace<'a> {
 
         // 8. Acceleration-independent hull forces F_0 (M6 WLS + live Doctors transom BC, or cut-cell)
         if let Some(bwet) = &bwet_opt {
-            let (dry_f, sep_f) = match self.transom_mode {
-                TransomMode::Dry => (1.0, 1.0),
-                TransomMode::Wet => (0.0, 0.0),
-                TransomMode::Auto => {
-                    if self.surf.has_transom {
-                        let hyd = self
-                            .solver
-                            .surf_k
-                            .hw_surf_hydrostatics_f32(
-                                bwet,
-                                surf_v3(s.x_g),
-                                self.rho as f32,
-                                self.grav as f32,
-                            )
-                            .map_err(|e| e.to_string())?;
-                        if hyd.transomDepth > 1.0e-6 {
-                            (
-                                transom_dry_frac_doctors(
-                                    u_spd + s.v_g[0],
-                                    hyd.transomDepth as f64,
-                                    self.grav,
-                                ),
-                                1.0,
-                            )
+            let (dry_f, sep_f) = if let Some([df, sf]) = self.transom_bc_override {
+                (df, sf)
+            } else {
+                match self.transom_mode {
+                    TransomMode::Dry => (1.0, 1.0),
+                    TransomMode::Wet => (0.0, 0.0),
+                    TransomMode::Auto => {
+                        if self.surf.has_transom {
+                            let hyd = self
+                                .solver
+                                .surf_k
+                                .hw_surf_hydrostatics_f32(
+                                    bwet,
+                                    surf_v3(s.x_g),
+                                    self.rho as f32,
+                                    self.grav as f32,
+                                )
+                                .map_err(|e| e.to_string())?;
+                            if hyd.transomDepth > 1.0e-6 {
+                                (
+                                    transom_dry_frac_doctors(
+                                        u_spd + s.v_g[0],
+                                        hyd.transomDepth as f64,
+                                        self.grav,
+                                    ),
+                                    1.0,
+                                )
+                            } else {
+                                (0.0, 0.0)
+                            }
                         } else {
                             (0.0, 0.0)
                         }
-                    } else {
-                        (0.0, 0.0)
                     }
                 }
             };

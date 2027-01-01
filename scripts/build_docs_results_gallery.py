@@ -492,6 +492,79 @@ def resample_stretched_eta_canonical(eta_hw: np.ndarray, x_hw: np.ndarray, y_hw:
     return out, origin, spacing
 
 
+def _quat_to_rpy(q) -> tuple[float, float, float]:
+    w, x, y, z = [float(v) for v in q]
+    roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
+    pitch = math.asin(max(-1.0, min(1.0, 2.0 * (w * y - z * x))))
+    yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+    return roll, pitch, yaw
+
+
+def _make_hullwave_foil_panels_f32(
+    chord: float, span: float, nc: int, ns: int,
+    z0: float = -0.35, alpha_rad: float = math.radians(4.0),
+    x_center: float = 0.0, core_eps: float = 1e-3,
+):
+    ca, sa = math.cos(alpha_rad), math.sin(alpha_rad)
+    y_edges = np.linspace(-0.5 * span, 0.5 * span, ns + 1)
+    s_edges = np.linspace(0.0, 1.0, nc + 1)
+    ds = np.diff(s_edges)
+    s_v = np.zeros(nc + 1)
+    s_v[:nc] = s_edges[:nc] + 0.25 * ds
+    s_v[nc] = 1.0 + 0.25 * ds[-1]
+    s_c = s_edges[:nc] + 0.75 * ds
+
+    def pt(s_f, y):
+        xi = (0.5 - s_f) * chord
+        return np.array([x_center + xi * ca, y, z0 + xi * sa], dtype=np.float64)
+
+    n_vec = np.array([-sa, 0.0, ca], dtype=np.float64)
+    buf = np.zeros((nc * ns, 24), dtype=np.float32)
+    te_idx = np.zeros(ns, dtype=np.int32)
+    s_ref = 0.0
+    for ic in range(nc):
+        for isp in range(ns):
+            y0, y1 = float(y_edges[isp]), float(y_edges[isp + 1])
+            ym = 0.5 * (y0 + y1)
+            idx = ic * ns + isp
+            buf[idx, 0:3] = pt(s_v[ic], y0)
+            buf[idx, 3:6] = pt(s_v[ic], y1)
+            buf[idx, 6:9] = pt(s_v[ic + 1], y1)
+            buf[idx, 9:12] = pt(s_v[ic + 1], y0)
+            buf[idx, 12:15] = pt(s_c[ic], ym)
+            buf[idx, 15:18] = n_vec
+            area = chord * float(ds[ic]) * abs(y1 - y0)
+            s_ref += area
+            buf[idx, 18] = area
+            buf[idx, 19] = core_eps
+            i4 = np.array([0, (ic - 1) * ns + isp if ic > 0 else -1, 1 if ic == nc - 1 else 0, isp], dtype=np.int32)
+            buf[idx, 20:24] = i4.view(np.float32)
+            if ic == nc - 1:
+                te_idx[isp] = idx
+    return np.ascontiguousarray(buf), te_idx, s_ref
+
+
+def _concat_vlm_foils(foils):
+    out_panels, out_te, total_s, nb_off, ns_off = [], [], 0.0, 0, 0
+    for fi, (panels, te_idx, s_ref) in enumerate(foils):
+        p = np.array(panels, dtype=np.float32, copy=True)
+        i4 = p[:, 20:24].view(np.int32)
+        i4[:, 0] = fi
+        has_up = i4[:, 1] >= 0
+        i4[has_up, 1] += nb_off
+        i4[:, 3] += ns_off
+        out_panels.append(p)
+        out_te.append(np.asarray(te_idx, dtype=np.int32) + nb_off)
+        nb_off += len(p)
+        ns_off += len(te_idx)
+        total_s += float(s_ref)
+    return (
+        np.ascontiguousarray(np.vstack(out_panels), dtype=np.float32),
+        np.ascontiguousarray(np.concatenate(out_te), dtype=np.int32),
+        total_s,
+    )
+
+
 def run_paired_heavy_seas_ab(work: Path, skip_sim: bool) -> dict:
     """Runs paired A/B 3-DOF heavy oblique JONSWAP seas (bare hull-borne vs tandem T-foil) on Metal GPU."""
     rep_path = work / "heavy_seas_ab.report.json"
@@ -502,8 +575,10 @@ def run_paired_heavy_seas_ab(work: Path, skip_sim: bool) -> dict:
     from validate_hullwave_m1 import bake_wigley_brick, sigma_nodes_stretched, stretched_nodes
     from validate_hullwave_rk4 import RHO, relaxation_coeff
     from validate_hullwave_surface import MetalSurfaceCoupledSolver, build_metal_surface_lib, make_wigley_tris
-    from validate_hullwave_seakeeping import make_hullwave_foil_panels_f32, concat_vlm_foils, quat_to_rpy
     import irregular_sea
+    make_hullwave_foil_panels_f32 = _make_hullwave_foil_panels_f32
+    concat_vlm_foils = _concat_vlm_foils
+    quat_to_rpy = _quat_to_rpy
 
     cache_dir = work / "hw_surface_lib_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -922,7 +997,7 @@ def main() -> None:
             "defaultWaveScale": 1.0,
             "defaultPlotSeries": "attitude",
             "summary": f"2.0 m Wigley hull fitted with visible twin struts, a 0.76 m submerged main T-foil, and a 0.52 m aft stabilizer advancing at U = {r_ab['speed_mps']:.1f} m/s through heavy 24-component oblique JONSWAP seas (Hs = {r_ab['hs_m']*1000:.0f} mm, β = {r_ab['beta_deg']:.0f}°) with live two-way M7 VLM coupling. Compared to the bare hull-borne boat in the exact same waves, the foils lift the hull {dz_lift:+.1f} mm and cut heave by {heave_red:.0f}%, pitch by {pitch_red:.0f}%, and roll by {roll_red:.0f}%.",
-            "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
+            "reproCommand": "LAM_HW_SEAKEEPING_TESTS=9 lamx validate run hullwave_seakeeping --bench-gpu",
             "metrics": [
                 {"label": "Heavy sea state", "value": f"JONSWAP Hs = {r_ab['hs_m']*1000:.0f} mm, Tp = {r_ab['tp_s']:.2f} s, β = {r_ab['beta_deg']:.0f}°"},
                 {"label": "Foil lift & ride height", "value": f"{ab_f['mean_fz_foil_n']:+.1f} N lift · {dz_lift:+.1f} mm vs hull-borne"},
@@ -959,7 +1034,7 @@ def main() -> None:
             "defaultWaveScale": 1.0,
             "defaultPlotSeries": "attitude",
             "summary": f"Identical bare 2.0 m Wigley monohull (no foils) advancing at U = {r_ab['speed_mps']:.1f} m/s through the exact same heavy 24-component oblique JONSWAP wave realization (Hs = {r_ab['hs_m']*1000:.0f} mm, β = {r_ab['beta_deg']:.0f}°). Use the Compare button above to flip directly to the Tandem T-Foil Craft at the exact same timestamp and camera angle.",
-            "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
+            "reproCommand": "LAM_HW_SEAKEEPING_TESTS=9 lamx validate run hullwave_seakeeping --bench-gpu",
             "metrics": [
                 {"label": "Heavy sea state", "value": f"JONSWAP Hs = {r_ab['hs_m']*1000:.0f} mm, Tp = {r_ab['tp_s']:.2f} s, β = {r_ab['beta_deg']:.0f}°"},
                 {"label": "Mean heave", "value": f"{ab_h['mean_z_mm']:+.1f} mm (range {ab_h['z_min_mm']:+.1f}..{ab_h['z_max_mm']:+.1f} mm)"},

@@ -9,6 +9,7 @@ pub mod hull_cad;
 pub mod hullwave_coupled;
 pub mod hullwave_grad;
 pub mod hullwave_grad_td;
+pub mod hullwave_seakeeping;
 pub mod hullwave_vlm;
 pub mod hullwave_vlm_grad;
 pub mod hummingbird;
@@ -67,6 +68,7 @@ lamx validate run self_propulsion --bench-gpu --json-out /tmp/self_prop.json
 lamx validate run hullwave_grad
 lamx validate run hullwave_grad_td
 lamx validate run hullwave_coupled --bench-gpu
+lamx validate run hullwave_seakeeping --bench-gpu
 lamx validate run hullwave_vlm
 lamx validate run hullwave_vlm_grad
 lamx validate run hull_cad --bench-gpu
@@ -407,6 +409,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "hullwave_seakeeping",
+        title: "M8 seakeeping: GZ, roll decay, oblique/irregular JONSWAP seas, VLM foiling & catamaran 6-DOF",
+        solver: "hullwave",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -591,6 +601,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "lit_viscous" => lit_viscous::run(opts)?,
         "hullwave_coupled" => hullwave_coupled::run(opts)?,
         "hummingbird" => hummingbird::run(opts)?,
+        "hullwave_seakeeping" => hullwave_seakeeping::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

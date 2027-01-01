@@ -3033,4 +3033,117 @@ fn steady_grid_builders_form_factor_and_offset_hull_baker() {
     assert!(gs_bad.h_depth.is_finite() && gs_bad.h_depth > 0.0);
     let gc_bad = build_catamaran_grid(0.0, f64::NAN, -1.0, 0.0, 0.0, None);
     assert!(gc_bad.y.windows(2).all(|w| w[1] > w[0]));
+
+    // 8. CoupledVlmFoilSpec::concat and CoupledSeakeepingConfig::transom_bc_override validation
+    let mut f_main = CoupledVlmFoilSpec::rectangular_wing(0.70, 0.14, 0.10, -0.28, 3.0, 3, 4, 16);
+    f_main.wake_eps = 1.0e-3;
+    f_main.vlm_iters = 2;
+    let mut f_aft = CoupledVlmFoilSpec::rectangular_wing(0.50, 0.10, -0.75, -0.28, 1.0, 2, 3, 20);
+    f_aft.wake_eps = 2.5e-3;
+    f_aft.vlm_iters = 4;
+    let tandem = CoupledVlmFoilSpec::concat(&[f_main.clone(), f_aft.clone()]).expect("concat foils");
+    let n1 = f_main.panels.len();
+    assert_eq!(tandem.panels.len(), n1 + f_aft.panels.len());
+    assert_eq!(tandem.n_span, f_main.n_span + f_aft.n_span);
+    assert_eq!(tandem.te_idx_map.len(), tandem.n_span);
+    assert_eq!(tandem.n_wake_rows, 20);
+    assert_eq!(tandem.vlm_iters, 4);
+    assert!((tandem.wake_eps - 2.5e-3).abs() < 1.0e-12);
+    assert!(tandem.panels[..n1].iter().all(|p| p.foilId == 0));
+    assert!(tandem.panels[n1..].iter().all(|p| p.foilId == 1));
+    // Verify shifted upIdx (with -1 LE preservation), spanIdx, and te_idx_map
+    for (i, p) in f_aft.panels.iter().enumerate() {
+        let q = tandem.panels[n1 + i];
+        let expected_up = if p.upIdx < 0 { -1 } else { p.upIdx + (n1 as i32) };
+        assert_eq!(q.upIdx, expected_up);
+        assert_eq!(q.spanIdx, p.spanIdx + (f_main.n_span as i32));
+    }
+    for (i, &ti) in f_aft.te_idx_map.iter().enumerate() {
+        assert_eq!(tandem.te_idx_map[f_main.n_span + i], ti + (n1 as i32));
+    }
+    // Nested concat preserves distinct foilIds associatively
+    let f_third = CoupledVlmFoilSpec::rectangular_wing(0.40, 0.08, -1.0, -0.25, 0.0, 2, 2, 12);
+    let triple = CoupledVlmFoilSpec::concat(&[tandem.clone(), f_third]).expect("nested concat");
+    assert!(triple.panels[..n1].iter().all(|p| p.foilId == 0));
+    assert!(triple.panels[n1..tandem.panels.len()].iter().all(|p| p.foilId == 1));
+    assert!(triple.panels[tandem.panels.len()..].iter().all(|p| p.foilId == 2));
+    assert!(CoupledVlmFoilSpec::concat(&[]).is_err());
+    let mut bad_span = f_main.clone();
+    bad_span.panels[0].spanIdx = 99;
+    assert!(bad_span.validate().is_err());
+    assert!(CoupledVlmFoilSpec::concat(&[bad_span, f_aft.clone()]).is_err());
+
+    let cpl = HullwaveCoupledSolver::new(&rt).expect("coupled solver");
+    for bad_ov in [
+        [1.5, 1.0],
+        [-0.1, 1.0],
+        [f64::NAN, 1.0],
+        [0.5, 1.2],
+        [0.5, -0.01],
+        [0.5, f64::INFINITY],
+    ] {
+        let bad_override = CoupledSeakeepingConfig {
+            steps: 1,
+            transom_bc_override: Some(bad_ov),
+            ..CoupledSeakeepingConfig::default()
+        };
+        assert!(
+            cpl.rollout(&tank_small, &brick, Some(&mesh), None, &TdRigidSpec::default(), &[], &bad_override)
+                .is_err(),
+            "expected invalid transom_bc_override={bad_ov:?} to be rejected"
+        );
+    }
+    // Verify transom_bc_override changes actual hydrodynamic drag on a transom box barge
+    let barge_mesh = MeshArtifact::unit_box(1.6, 0.32, 0.20);
+    let barge_brick = build_box_brick(1.6, 0.32, 0.10, 0.10);
+    let barge_tank = TankGridSpec::auto_for_brick(&barge_brick, 10, 6, Some(1.0));
+    let barge_rigid = TdRigidSpec {
+        mass_kg: 50.0,
+        dof_mask: 0,
+        ..TdRigidSpec::default()
+    };
+    let (rep_wet_ov, _) = cpl
+        .rollout(
+            &barge_tank,
+            &barge_brick,
+            Some(&barge_mesh),
+            None,
+            &barge_rigid,
+            &[],
+            &CoupledSeakeepingConfig {
+                steps: 1,
+                dt: 0.01,
+                speed: 1.8,
+                max_pcg_it: 20,
+                transom_bc_override: Some([0.0, 0.0]),
+                ..CoupledSeakeepingConfig::default()
+            },
+        )
+        .expect("wet transom override");
+    let (rep_dry_ov, _) = cpl
+        .rollout(
+            &barge_tank,
+            &barge_brick,
+            Some(&barge_mesh),
+            None,
+            &barge_rigid,
+            &[],
+            &CoupledSeakeepingConfig {
+                steps: 1,
+                dt: 0.01,
+                speed: 1.8,
+                max_pcg_it: 20,
+                transom_bc_override: Some([0.5, 1.0]),
+                ..CoupledSeakeepingConfig::default()
+            },
+        )
+        .expect("sep-dry transom override");
+    assert_eq!(rep_wet_ov.diagnostics.last_dry_frac, 0.0);
+    assert!((rep_dry_ov.diagnostics.last_dry_frac - 0.5).abs() < 1.0e-12);
+    assert!(
+        (-rep_dry_ov.result.mean_force_n[0]) > (-rep_wet_ov.result.mean_force_n[0]) + 1.0e-2,
+        "expected dry transom override drag ({:.3} N) > wet ({:.3} N)",
+        -rep_dry_ov.result.mean_force_n[0],
+        -rep_wet_ov.result.mean_force_n[0]
+    );
 }

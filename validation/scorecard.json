@@ -3634,7 +3634,7 @@
     "status": "ok",
     "wall_s": 14949.2
    },
-   "script": "scripts/validate_hullwave_seakeeping.py",
+   "script": "lamx validate run hullwave_seakeeping",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,
