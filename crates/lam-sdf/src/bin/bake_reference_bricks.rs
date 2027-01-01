@@ -19,10 +19,21 @@ fn resolve_default_root() -> PathBuf {
     env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn resolve_cli_path(raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        return p;
+    }
+    if let Some(wd) = env::var_os("BUILD_WORKING_DIRECTORY") {
+        return PathBuf::from(wd).join(p);
+    }
+    p
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let root = resolve_default_root();
-    let mut only = String::new();
+    let mut only: Option<String> = None;
     let mut out_dir = root.join("validation").join("bricks");
     let mut lit_dir = root.join("validation").join("literature");
     let mut spacing_scale = 1.0_f64;
@@ -31,7 +42,10 @@ fn main() -> ExitCode {
     let mut no_check = false;
 
     let mut i = 0usize;
-    let next_val = |flag: &str, idx: &mut usize, args: &[String]| -> Result<String, ExitCode> {
+    let next_val = |flag: &str, inline: Option<&str>, idx: &mut usize, args: &[String]| -> Result<String, ExitCode> {
+        if let Some(v) = inline {
+            return Ok(v.to_string());
+        }
         *idx += 1;
         args.get(*idx).cloned().ok_or_else(|| {
             eprintln!("missing value for {flag}");
@@ -39,20 +53,25 @@ fn main() -> ExitCode {
         })
     };
     while i < args.len() {
-        match args[i].as_str() {
-            "--only" => match next_val("--only", &mut i, &args) {
-                Ok(v) => only = v,
+        let arg = args[i].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (arg, None),
+        };
+        match flag {
+            "--only" => match next_val("--only", inline, &mut i, &args) {
+                Ok(v) => only = Some(v),
                 Err(code) => return code,
             },
-            "--out" => match next_val("--out", &mut i, &args) {
-                Ok(v) => out_dir = PathBuf::from(v),
+            "--out" => match next_val("--out", inline, &mut i, &args) {
+                Ok(v) => out_dir = resolve_cli_path(&v),
                 Err(code) => return code,
             },
-            "--lit-dir" => match next_val("--lit-dir", &mut i, &args) {
-                Ok(v) => lit_dir = PathBuf::from(v),
+            "--lit-dir" => match next_val("--lit-dir", inline, &mut i, &args) {
+                Ok(v) => lit_dir = resolve_cli_path(&v),
                 Err(code) => return code,
             },
-            "--spacing-scale" => match next_val("--spacing-scale", &mut i, &args) {
+            "--spacing-scale" => match next_val("--spacing-scale", inline, &mut i, &args) {
                 Ok(v) => match v.parse::<f64>() {
                     Ok(s) if s.is_finite() && s > 0.0 => spacing_scale = s,
                     _ => {
@@ -62,7 +81,7 @@ fn main() -> ExitCode {
                 },
                 Err(code) => return code,
             },
-            "--coarse-factor" => match next_val("--coarse-factor", &mut i, &args) {
+            "--coarse-factor" => match next_val("--coarse-factor", inline, &mut i, &args) {
                 Ok(v) => match v.parse::<usize>() {
                     Ok(k) if k >= 1 => coarse_factor = k,
                     _ => {
@@ -72,9 +91,9 @@ fn main() -> ExitCode {
                 },
                 Err(code) => return code,
             },
-            "--check-only" => check_only = true,
-            "--no-check" => no_check = true,
-            "-h" | "--help" => {
+            "--check-only" if inline.is_none() => check_only = true,
+            "--no-check" if inline.is_none() => no_check = true,
+            "-h" | "--help" if inline.is_none() => {
                 println!(
                     "Usage: bake_reference_bricks [--only h1,h2] [--out DIR] [--lit-dir DIR] \
                      [--spacing-scale S] [--coarse-factor K] [--check-only] [--no-check]\n\
@@ -83,18 +102,31 @@ fn main() -> ExitCode {
                 );
                 return ExitCode::SUCCESS;
             }
-            other => {
-                eprintln!("unknown argument: {other}");
+            _ => {
+                eprintln!("unknown argument: {arg}");
                 return ExitCode::from(2);
             }
         }
         i += 1;
     }
 
-    let names: Vec<String> = if only.is_empty() {
-        REFERENCE_HULL_NAMES.iter().map(|s| (*s).to_string()).collect()
-    } else {
-        only.split(',').filter(|s| !s.is_empty()).map(ToString::to_string).collect()
+    let names: Vec<String> = match only {
+        None => REFERENCE_HULL_NAMES.iter().map(|s| (*s).to_string()).collect(),
+        Some(raw) => {
+            let parsed: Vec<String> = raw
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            if parsed.is_empty() {
+                eprintln!(
+                    "--only must name at least one hull; choose from {}",
+                    REFERENCE_HULL_NAMES.join(", ")
+                );
+                return ExitCode::from(2);
+            }
+            parsed
+        }
     };
     let unknown: Vec<&str> = names
         .iter()
@@ -129,11 +161,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let mut ref_meta = def.info_json.clone();
-            if let Some(obj) = ref_meta.as_object_mut() {
-                obj.insert("triangles".into(), serde_json::json!(def.hull.tris.len()));
-            }
-            if let Err(e) = write_reference_brick_bundle(&baked, &base, ref_meta) {
+            if let Err(e) = write_reference_brick_bundle(&baked, &base, def.info_json.clone()) {
                 eprintln!("[{name}] write failed: {e}");
                 return ExitCode::FAILURE;
             }

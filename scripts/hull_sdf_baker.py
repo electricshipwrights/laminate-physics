@@ -31,7 +31,7 @@ import time
 
 import numpy as np
 
-from sdf_brick_py import pad_3d_quadratic_linear
+from sdf_brick_py import pad_3d_quadratic_linear, read_two_level_brick_laminate
 
 # Chine's frame for bricks: -X bow, +Y starboard, +Z up, metres.
 CHINE_FRAME = {"forward": "-x", "starboard": "+y", "up": "+z", "units": "m"}

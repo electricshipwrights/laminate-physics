@@ -76,7 +76,8 @@ fn point_tri_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
 
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
+        let denom = d1 - d3;
+        let v = if denom != 0.0 { d1 / denom } else { 0.0 };
         let q = [a[0] + v * ab[0] - p[0], a[1] + v * ab[1] - p[1], a[2] + v * ab[2] - p[2]];
         return q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
     }
@@ -90,14 +91,16 @@ fn point_tri_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
 
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
+        let denom = d2 - d6;
+        let w = if denom != 0.0 { d2 / denom } else { 0.0 };
         let q = [a[0] + w * ac[0] - p[0], a[1] + w * ac[1] - p[1], a[2] + w * ac[2] - p[2]];
         return q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
     }
 
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let denom = (d4 - d3) + (d5 - d6);
+        let w = if denom != 0.0 { (d4 - d3) / denom } else { 0.0 };
         let q = [
             b[0] + w * (c[0] - b[0]) - p[0],
             b[1] + w * (c[1] - b[1]) - p[1],
@@ -106,7 +109,8 @@ fn point_tri_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
         return q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
     }
 
-    let denom = 1.0 / (va + vb + vc);
+    let denom_sum = va + vb + vc;
+    let denom = if denom_sum != 0.0 { 1.0 / denom_sum } else { 0.0 };
     let v = vb * denom;
     let w = vc * denom;
     let q = [
@@ -272,7 +276,7 @@ impl OffsetHull {
     pub fn half_breadth(&self, x: f64, z: f64) -> f64 {
         let nx = self.xs.len();
         let nz = self.zs.len();
-        if x < self.xs[0] || x > self.xs[nx - 1] || z < self.zs[0] || z > self.zs[nz - 1] {
+        if !(x >= self.xs[0] && x <= self.xs[nx - 1] && z >= self.zs[0] && z <= self.zs[nz - 1]) {
             return 0.0;
         }
         let i = self.xs.partition_point(|&v| v <= x).saturating_sub(1).min(nx - 2);
@@ -864,6 +868,7 @@ pub fn check_brick(
     let mut in_band_points = 0usize;
     let mut in_band_not_in_stored_block = 0usize;
     let mut sign_wrong_beyond_h = 0usize;
+    let mut non_finite_samples = 0usize;
     let mut err_band = Vec::new();
     let mut out_rel_max = 0.0_f64;
     let mut in_rel_max = 0.0_f64;
@@ -871,8 +876,15 @@ pub fn check_brick(
     for &p in &pts {
         let phi_x = hull.signed_distance(p);
         let phi_b = br.sample_phi(p);
+        if !phi_x.is_finite() || !phi_b.is_finite() {
+            non_finite_samples += 1;
+        }
         let a = phi_x.abs();
-        let err = (phi_b - phi_x).abs();
+        let err = if phi_x.is_finite() && phi_b.is_finite() {
+            (phi_b - phi_x).abs()
+        } else {
+            f64::INFINITY
+        };
         if a < band {
             in_band_points += 1;
             if fine_slot_for_point(&br, p) < 0 {
@@ -880,13 +892,19 @@ pub fn check_brick(
             }
             err_band.push(err);
         }
-        if a > h && ((phi_b > 0.0) != (phi_x > 0.0) || (phi_b == 0.0)) {
+        if a > h && (!phi_b.is_finite() || (phi_b > 0.0) != (phi_x > 0.0) || (phi_b == 0.0)) {
             sign_wrong_beyond_h += 1;
         }
         if phi_x > band {
-            out_rel_max = out_rel_max.max(err / phi_x);
+            let rel = err / phi_x;
+            if !rel.is_finite() || rel > out_rel_max {
+                out_rel_max = rel;
+            }
         } else if phi_x < -band {
-            in_rel_max = in_rel_max.max(err / (-phi_x));
+            let rel = err / (-phi_x);
+            if !rel.is_finite() || rel > in_rel_max {
+                in_rel_max = rel;
+            }
         }
     }
 
@@ -911,7 +929,10 @@ pub fn check_brick(
     for &x in &xm {
         for &y in &ym {
             for &z in &zm {
-                if br.sample_phi([x, y, z]) < 0.0 {
+                let phi = br.sample_phi([x, y, z]);
+                if !phi.is_finite() {
+                    non_finite_samples += 1;
+                } else if phi < 0.0 {
                     inside_cnt += 1;
                 }
             }
@@ -919,35 +940,42 @@ pub fn check_brick(
     }
     let vol_brick = 2.0 * (inside_cnt as f64) * cell;
     let vol_table = hull.volume_below(0.0);
-    let vol_brick_vs_table_rel = vol_brick / vol_table - 1.0;
+    let vol_brick_vs_table_rel = if vol_table > 0.0 && vol_table.is_finite() {
+        vol_brick / vol_table - 1.0
+    } else {
+        f64::INFINITY
+    };
     let vol_table_vs_ref_rel = volume_ref_m3.map(|vr| vol_table / vr - 1.0);
 
     let mut failures = Vec::new();
+    if non_finite_samples != 0 {
+        failures.push(format!("non_finite_samples={non_finite_samples} > 0"));
+    }
     if in_band_points == 0 {
         failures.push("in_band_points == 0".to_string());
     }
     if in_band_not_in_stored_block != 0 {
         failures.push(format!("in_band_not_in_stored_block={in_band_not_in_stored_block} > 0"));
     }
-    if p50 > gates.max_band_p50_over_h {
+    if !(p50 <= gates.max_band_p50_over_h) {
         failures.push(format!("in_band_abs_err_p50_over_h={p50:.4} > {}", gates.max_band_p50_over_h));
     }
-    if p99 > gates.max_band_p99_over_h {
+    if !(p99 <= gates.max_band_p99_over_h) {
         failures.push(format!("in_band_abs_err_p99_over_h={p99:.4} > {}", gates.max_band_p99_over_h));
     }
-    if max_e > gates.max_band_max_over_h {
+    if !(max_e <= gates.max_band_max_over_h) {
         failures.push(format!("in_band_abs_err_max_over_h={max_e:.4} > {}", gates.max_band_max_over_h));
     }
     if sign_wrong_beyond_h != 0 {
         failures.push(format!("sign_wrong_beyond_h={sign_wrong_beyond_h} > 0"));
     }
-    if out_rel_max > gates.max_outside_far_rel {
+    if !(out_rel_max <= gates.max_outside_far_rel) {
         failures.push(format!(
             "outside_beyond_band_rel_err_max={out_rel_max:.4} > {}",
             gates.max_outside_far_rel
         ));
     }
-    if vol_brick_vs_table_rel.abs() > gates.max_vol_rel {
+    if !(vol_brick_vs_table_rel.abs() <= gates.max_vol_rel) {
         failures.push(format!(
             "|volume_brick_vs_table_rel|={:.4} > {}",
             vol_brick_vs_table_rel.abs(),
@@ -1176,6 +1204,14 @@ fn build_glasgow_swath(lit_dir: &Path, name: &'static str, model_key: &str) -> R
 
 /// Builds one of the 13 reference validation hulls from `lit_dir` (`validation/literature/`).
 pub fn build_reference_hull(name: &str, lit_dir: &Path) -> Result<ReferenceHullDef, String> {
+    let mut def = build_reference_hull_inner(name, lit_dir)?;
+    if let Some(obj) = def.info_json.as_object_mut() {
+        obj.insert("triangles".into(), json!(def.hull.tris.len()));
+    }
+    Ok(def)
+}
+
+fn build_reference_hull_inner(name: &str, lit_dir: &Path) -> Result<ReferenceHullDef, String> {
     match name {
         "athena_5365" => {
             let d = load_lit_json(lit_dir, "athena_5365.json")?;
@@ -1342,6 +1378,9 @@ pub fn build_reference_hull(name: &str, lit_dir: &Path) -> Result<ReferenceHullD
                 .map(|v| v * scale)
                 .collect();
             let p = &d["particulars"];
+            let lpp_m = p["Lpp_m"].as_f64().ok_or("missing Lpp_m")?;
+            let b_m = p["B_m"].as_f64().ok_or("missing B_m")?;
+            let t_m = p["T_m"].as_f64().ok_or("missing T_m")?;
             let vol_ref = p["volume_capytaine_m3"].as_f64().ok_or("missing volume_capytaine_m3")? * scale.powi(3);
             Ok(ReferenceHullDef {
                 name: "s175",
@@ -1351,9 +1390,9 @@ pub fn build_reference_hull(name: &str, lit_dir: &Path) -> Result<ReferenceHullD
                 info_json: json!({
                     "name": "s175",
                     "citation": d["citation"],
-                    "L_m": p["Lpp_m"].as_f64().unwrap_or(0.0) * scale,
-                    "B_m": p["B_m"].as_f64().unwrap_or(0.0) * scale,
-                    "T_m": p["T_m"].as_f64().unwrap_or(0.0) * scale,
+                    "L_m": lpp_m * scale,
+                    "B_m": b_m * scale,
+                    "T_m": t_m * scale,
                     "volume_ref_m3": vol_ref,
                     "volume_ref_source": "ITTC S-175 ShipX MGF displacement scaled 1:50 (Lpp = 3.50 m)",
                     "origin": "FP (x = 0, bow), centreplane, design waterline",
@@ -1410,9 +1449,19 @@ pub fn build_reference_hull(name: &str, lit_dir: &Path) -> Result<ReferenceHullD
                 ("WL10", 0.10),
                 ("WL12", 0.12),
             ];
+            let n_st = st_x.len();
+            if z_keel.len() != n_st
+                || z_chine.len() != n_st
+                || z_sheer.len() != n_st
+                || y_chine.len() != n_st
+                || y_sheer.len() != n_st
+            {
+                return Err(format!(
+                    "dtmb_series62_4667 offset arrays length mismatch against {n_st} stations"
+                ));
+            }
             let z_max = z_sheer.iter().copied().fold(0.0_f64, f64::max);
             let zs_raw = linspace(0.0, z_max, 91);
-            let n_st = st_x.len();
             let n_z = zs_raw.len();
             let mut hb_st = vec![0.0; n_st * n_z];
             for i in 0..n_st {

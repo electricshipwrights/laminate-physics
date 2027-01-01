@@ -138,4 +138,21 @@ fn check_brick_enforces_tightened_band_and_volume_gates() {
         "expected volume_brick_vs_table_rel failure, got {:?}",
         fail_vol.failures
     );
+
+    // Corrupted non-finite pool sample must fail closed (never silently pass NaN comparisons)
+    let pool_path = tmp.0.join("wigley_catamaran.pool.bin");
+    let mut pool_bytes = std::fs::read(&pool_path).expect("read pool.bin");
+    let nan_bits = f32::NAN.to_le_bytes();
+    for chunk in pool_bytes.chunks_exact_mut(4).take(4096) {
+        chunk.copy_from_slice(&nan_bits);
+    }
+    std::fs::write(&pool_path, &pool_bytes).expect("write corrupted pool.bin");
+    let fail_nan = check_brick(&def.hull, def.volume_ref_m3, &base, 4_000, 0, BrickCheckGates::default())
+        .expect("nan brick check");
+    assert!(!fail_nan.ok, "brick with NaN pool entries must fail quality gates");
+    assert!(
+        fail_nan.failures.iter().any(|f| f.contains("non_finite_samples")),
+        "expected non_finite_samples failure, got {:?}",
+        fail_nan.failures
+    );
 }

@@ -24,10 +24,7 @@ rust_binary(
     srcs = ["src/bin/bake_reference_bricks.rs"],
     edition = "2024",
     visibility = ["//visibility:public"],
-    deps = [
-        ":lam_sdf",
-        "@crates//:serde_json",
-    ],
+    deps = [":lam_sdf"],
 )
 
 rust_test(
@@ -36,10 +33,7 @@ rust_test(
     srcs = ["tests/reference_bricks_tests.rs"],
     data = ["//validation:literature"],
     edition = "2024",
-    tags = [
-        "rust",
-        "validation",
-    ],
+    tags = ["validation"],
     deps = [":lam_sdf"],
 )
 
