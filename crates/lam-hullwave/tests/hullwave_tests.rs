@@ -3199,7 +3199,25 @@ fn steady_vlm_session_parity_warmstart_wave_making_and_hull_coupling() {
             .eval_and_precond(&vec![0.0; nf], &vec![0.0; nf], f64::NAN, 0.0, false, false, false)
             .is_err()
     );
+    let mut bad_eta = vec![0.0_f64; nf];
+    bad_eta[0] = f64::NAN;
+    assert!(
+        sess_bare
+            .eval_and_precond(&bad_eta, &vec![0.0; nf], 0.0, 0.0, false, false, false)
+            .is_err()
+    );
+    let mut bad_phi = vec![0.0_f64; nf];
+    bad_phi[0] = f64::INFINITY;
+    assert!(
+        sess_bare
+            .eval_and_precond(&vec![0.0; nf], &bad_phi, 0.0, 0.0, false, false, false)
+            .is_err()
+    );
     assert!(sess_bare.set_vlm_wake_len(-1.0).is_err());
+    assert!(sess_bare.set_transom_bc(f64::NAN, 0.0).is_err());
+    assert!(sess_bare.set_transom_bc(f64::INFINITY, 0.0).is_err());
+    assert!(sess_bare.set_transom_bc(0.5, 1.5).is_err());
+    assert!(sess_bare.set_transom_bc(0.5, 1.0).is_ok());
     assert!(anderson_step(&[0.0], &[0.0], &[], &[], &[1.0], 0.5).is_none());
     assert!(anderson_step(&[0.0], &[0.0], &[vec![0.0, 1.0]], &[vec![0.0]], &[1.0], 0.5).is_none());
 
@@ -3352,6 +3370,21 @@ fn steady_vlm_session_parity_warmstart_wave_making_and_hull_coupling() {
         }
         let q_s = 0.5 * 1000.0 * u_spd * u_spd * span * chord;
         let eta_max = u[..nf].iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        let (eta_ex, phi_s_ex, phi_3d_ex) = sess.extract_fields();
+        let (nx_s, ny_s, nz_s) = sess.dims();
+        assert_eq!(eta_ex.len(), nf);
+        assert_eq!(phi_s_ex.len(), nf);
+        assert_eq!(phi_3d_ex.len(), nf * nz_s);
+        assert!(eta_ex.iter().all(|v| v.is_finite()));
+        assert!(phi_s_ex.iter().all(|v| v.is_finite()));
+        assert!(phi_3d_ex.iter().all(|v| v.is_finite()));
+        let mut top_jump = 0.0_f64;
+        for ij in 0..(nx_s * ny_s) {
+            let a = phi_3d_ex[ij * nz_s + (nz_s - 1)];
+            let b = phi_3d_ex[ij * nz_s + (nz_s - 2)];
+            top_jump = top_jump.max((a - b).abs());
+        }
+        assert!(top_jump.is_finite() && top_jump < 1.0, "expected continuous phi_3d top layer, got top_jump={top_jump}");
         (rms, last_foil_f[2] / q_s, -last_foil_f[0] / q_s, eta_max)
     };
 
@@ -3418,4 +3451,18 @@ fn steady_vlm_session_parity_warmstart_wave_making_and_hull_coupling() {
         ev_coup.foil_force[2],
         ev_coup.foil_mean_upwash
     );
+    // Verify `do_forces == false` zeros all force/moment/hydrostatic fields (no stale values)
+    let ev_noforce = sess_h_coup
+        .eval_and_precond(&z0, &z0, 0.0, 0.0, false, false, false)
+        .expect("hull+foil no-force eval");
+    assert_eq!(ev_noforce.force, [0.0; 3]);
+    assert_eq!(ev_noforce.hull_force, [0.0; 3]);
+    assert_eq!(ev_noforce.foil_force, [0.0; 3]);
+    assert_eq!(ev_noforce.foil_moment, [0.0; 3]);
+    assert_eq!(ev_noforce.foil_mean_upwash, 0.0);
+    assert_eq!(ev_noforce.hyd_force, [0.0; 3]);
+    assert_eq!(ev_noforce.hyd_moment, [0.0; 3]);
+    assert_eq!(ev_noforce.volume_m3, 0.0);
+    assert_eq!(ev_noforce.wetted_area_m2, 0.0);
+    assert_eq!(ev_noforce.transom_depth_m, 0.0);
 }

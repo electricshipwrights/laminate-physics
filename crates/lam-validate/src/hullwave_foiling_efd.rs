@@ -556,30 +556,31 @@ impl SigmaGridSteadyKelvinFS {
             }
         }
 
-        // mid[i, ky, iz] = sum_kx Cx[kx, i] * top_hat[kx, ky] * G_prof[kx, ky, iz]
+        // mid[i, ky, iz] = sum_kx (Cx[kx, i] * top_hat[kx, ky]) * G_prof[kx, ky, iz]
+        // Keep `iz` innermost so `mid`, `g_prof`, and `phi_r_3d` are traversed contiguously.
         let mut mid = vec![0.0_f64; nx * ny * nz];
         for i in 0..nx {
             for ky in 0..ny {
-                for iz in 0..nz {
-                    let mut acc = 0.0;
-                    for kx in 0..nx {
-                        acc += self.cx[kx * nx + i]
-                            * top_hat[kx * ny + ky]
-                            * self.g_prof[(kx * ny + ky) * nz + iz];
+                let dst = &mut mid[(i * ny + ky) * nz..(i * ny + ky + 1) * nz];
+                for kx in 0..nx {
+                    let scale = self.cx[kx * nx + i] * top_hat[kx * ny + ky];
+                    let gp = &self.g_prof[(kx * ny + ky) * nz..(kx * ny + ky + 1) * nz];
+                    for iz in 0..nz {
+                        dst[iz] += scale * gp[iz];
                     }
-                    mid[(i * ny + ky) * nz + iz] = acc;
                 }
             }
         }
         let mut phi_r_3d = vec![0.0_f64; nx * ny * nz];
         for i in 0..nx {
             for j in 0..ny {
-                for iz in 0..nz {
-                    let mut acc = 0.0;
-                    for ky in 0..ny {
-                        acc += mid[(i * ny + ky) * nz + iz] * self.cy[ky * ny + j];
+                let dst = &mut phi_r_3d[(i * ny + j) * nz..(i * ny + j + 1) * nz];
+                for ky in 0..ny {
+                    let cy_v = self.cy[ky * ny + j];
+                    let src = &mid[(i * ny + ky) * nz..(i * ny + ky + 1) * nz];
+                    for iz in 0..nz {
+                        dst[iz] += cy_v * src[iz];
                     }
-                    phi_r_3d[(i * ny + j) * nz + iz] = acc;
                 }
             }
         }
@@ -950,7 +951,11 @@ fn run_wadlin_1955_suite(
         }));
     }
 
-    let wall_gate_s = if cfg!(target_os = "macos") { 0.50 } else { 5.00 };
+    let wall_gate_s = if cfg!(target_os = "macos") && !cfg!(debug_assertions) {
+        0.50
+    } else {
+        5.00
+    };
     let monotonic = ratios.len() == 4
         && ratios.iter().all(|v| v.is_finite())
         && ratios[0] > ratios[1]
@@ -1394,7 +1399,7 @@ fn solve_coupled_catamaran_2dof(
     let z_0 = vec![0.0_f64; nf];
     let probe0 = sess.eval_and_precond(&z_0, &z_0, 0.0, 0.0, true, false, false)?;
     let mut dry_frac = transom_dry_frac_doctors(u_spd, probe0.transom_depth_m, GRAV);
-    sess.set_transom_bc(dry_frac, 1.0);
+    sess.set_transom_bc(dry_frac, 1.0)?;
 
     let (dz, dth) = (0.0015_f64, 0.0015_f64);
     let dr0 = 1.0 / (rho_g * a_wp.sqrt());
@@ -1602,7 +1607,7 @@ fn solve_coupled_catamaran_2dof(
         let new_dry = transom_dry_frac_doctors(u_spd, st_live.transom_depth_m, GRAV);
         if (new_dry - dry_frac).abs() > 1.0e-3 {
             dry_frac = new_dry;
-            sess.set_transom_bc(dry_frac, 1.0);
+            sess.set_transom_bc(dry_frac, 1.0)?;
         }
         let phi_s_cur: Vec<f64> = u[nf..2 * nf].iter().map(|&v| v * u_spd).collect();
         c_inv = update_c_inv(sess, &u[..nf], &phi_s_cur, u[2 * nf], u[2 * nf + 1] / l_th, true)?;
@@ -1688,16 +1693,29 @@ fn solve_coupled_catamaran_2dof(
             xprev = u;
             fprev = st.f;
             u = unew;
-            st = eval_u(sess, &u, &c_inv, true, false)?;
+            st = match eval_u(sess, &u, &c_inv, true, false) {
+                Ok(next) => next,
+                Err(_) => {
+                    u = best.1.clone();
+                    beta = (beta * 0.5).max(0.15);
+                    x_hist.clear();
+                    f_hist.clear();
+                    sess.reset_warm();
+                    fresh = true;
+                    st = eval_u(sess, &u, &c_inv, true, false)?;
+                    continue;
+                }
+            };
             let rms = l2_norm(&st.r) / area_sqrt;
             if rms.is_finite() && rms < best.0 {
                 best = (rms, u.clone());
             }
             if !rms.is_finite() || rms > 8.0 * best.0 {
                 u = best.1.clone();
-                beta *= 0.5;
+                beta = (beta * 0.5).max(0.15);
                 x_hist.clear();
                 f_hist.clear();
+                sess.reset_warm();
                 fresh = true;
                 st = eval_u(sess, &u, &c_inv, true, false)?;
                 continue;
@@ -1725,7 +1743,7 @@ fn solve_coupled_catamaran_2dof(
     let new_dry = transom_dry_frac_doctors(u_spd, final_st.transom_depth_m, GRAV);
     if (new_dry - dry_frac).abs() > 1.0e-3 {
         dry_frac = new_dry;
-        sess.set_transom_bc(dry_frac, 1.0);
+        sess.set_transom_bc(dry_frac, 1.0)?;
         final_st = eval_u(sess, &u_b, &c_inv, true, false)?;
     }
 

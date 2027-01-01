@@ -194,6 +194,11 @@ pub struct ForwardSteadyDiagnostics {
 }
 
 /// Output of a single [`ForwardSteadySession::eval_and_precond`] evaluation.
+///
+/// Note: when `do_forces == false`, force/moment/hydrostatic/upwash diagnostic fields
+/// (`force`, `moment`, `hull_force`, `hull_moment`, `foil_force`, `foil_moment`,
+/// `foil_mean_upwash`, `hyd_force`, `hyd_moment`, `volume_m3`, `wetted_area_m2`,
+/// `transom_depth_m`) are zeroed rather than returning stale values from prior calls.
 #[derive(Clone, Debug)]
 pub struct ForwardSteadyEval {
     /// Area-weighted kinematic free-surface residual `r_eta` (length `nx * ny`).
@@ -266,18 +271,19 @@ impl<'a> ForwardSteadySession<'a> {
     }
 
     /// Sets Doctors (2003) stern-transom ventilation fractions `(dry_frac, sep_frac)` in `[0, 1]`.
-    pub fn set_transom_bc(&mut self, dry_frac: f64, sep_frac: f64) {
-        let d = if dry_frac.is_finite() {
-            dry_frac.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let s = if sep_frac.is_finite() {
-            sep_frac.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        self.0.set_transom_bc(d, s);
+    pub fn set_transom_bc(&mut self, dry_frac: f64, sep_frac: f64) -> Result<(), String> {
+        if !dry_frac.is_finite() || !(0.0..=1.0).contains(&dry_frac) {
+            return Err(format!(
+                "transom dry_frac must be finite and in [0, 1], got {dry_frac}"
+            ));
+        }
+        if !sep_frac.is_finite() || !(0.0..=1.0).contains(&sep_frac) {
+            return Err(format!(
+                "transom sep_frac must be finite and in [0, 1], got {sep_frac}"
+            ));
+        }
+        self.0.set_transom_bc(dry_frac, sep_frac);
+        Ok(())
     }
 
     /// Overrides the steady trailing horseshoe wake length [m] when VLM coupling is active.
@@ -319,6 +325,9 @@ impl<'a> ForwardSteadySession<'a> {
             return Err(format!(
                 "non-finite attitude offset: z_off={z_off}, pitch_delta_rad={pitch_delta_rad}"
             ));
+        }
+        if eta_in.iter().any(|v| !v.is_finite()) || phi_s_in.iter().any(|v| !v.is_finite()) {
+            return Err("eta_in and phi_s_in must contain only finite values".to_string());
         }
         self.0.eval_and_precond(
             eta_in,
@@ -569,6 +578,18 @@ impl HullwaveForwardSolver {
 
     /// Creates a reusable low-level [`ForwardSteadySession`] for custom steady outer loops
     /// (e.g. coupled towing-arm / viscous-foil 2-DOF solvers or open-water VLM steady checks).
+    ///
+    /// Notes:
+    /// - Unlike [`Self::eval_steady_with_foil_and_fields`], this low-level session permits
+    ///   `foil.is_some()` without a surface mesh or `use_surface_forces == true` so isolated
+    ///   open-water foil solves can run directly; for coupled hull+foil solves, callers should
+    ///   provide `mesh.is_some()` and `cfg.use_surface_forces = true` so M6 split WLS includes
+    ///   the foil perturbation velocity `u_v` in hull Bernoulli pressure.
+    /// - When a surface mesh is present and `cfg.transom_mode == TransomMode::Dry`, the session
+    ///   initializes `(dry_frac, sep_frac) = (1.0, 1.0)`; for `TransomMode::Wet` or
+    ///   `TransomMode::Auto`, it starts at `(0.0, 0.0)` and callers using `Auto` should update
+    ///   the ventilation fraction via [`ForwardSteadySession::set_transom_bc`] after probing
+    ///   `transom_depth_m`.
     pub fn create_steady_session(
         &self,
         tank: &TankGridSpec,
@@ -582,7 +603,11 @@ impl HullwaveForwardSolver {
         if let Some(f) = foil {
             f.validate()?;
         }
-        let ws = ForwardSteadyWorkspace::new(self, tank, brick, mesh, foil, cfg, cfg.steady.speed)?;
+        let mut ws =
+            ForwardSteadyWorkspace::new(self, tank, brick, mesh, foil, cfg, cfg.steady.speed)?;
+        if ws.surf.nt > 0 && cfg.transom_mode == TransomMode::Dry {
+            ws.set_transom_bc(1.0, 1.0);
+        }
         Ok(ForwardSteadySession(ws))
     }
 
@@ -2346,27 +2371,30 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             }
 
             // Refresh diagnostic `u_r = grad(phi_r)` at foil collocation points for `hw_vlm_forces_f32`
-            let bphi_r = rt
-                .buffer_from_slice(&self.phi_warm)
-                .map_err(|e| e.to_string())?;
-            let bps_r_ref = bphi_s_r_opt.as_ref().unwrap();
-            let buext_final = self.g.vlm_interp_grid_vel_cut_f32(
-                &self.solver.vlm_k,
-                &bpts,
-                &bphi_r,
-                bps_r_ref,
-                &bcut_vlm,
-                &beta,
-                self.h_depth,
-            )?;
-            let uext_vec = buext_final.to_vec();
-            self.last_foil_upwash = if !uext_vec.is_empty() {
-                uext_vec.iter().map(|v| v.z as f64).sum::<f64>() / (uext_vec.len() as f64)
-            } else {
-                0.0
-            };
-            bwpanels_vlm = Some(bwp);
-            buext_vlm = Some(buext_final);
+            // (skipped when `!do_forces` to avoid a redundant GPU dispatch & readback).
+            if do_forces {
+                let bphi_r = rt
+                    .buffer_from_slice(&self.phi_warm)
+                    .map_err(|e| e.to_string())?;
+                let bps_r_ref = bphi_s_r_opt.as_ref().unwrap();
+                let buext_final = self.g.vlm_interp_grid_vel_cut_f32(
+                    &self.solver.vlm_k,
+                    &bpts,
+                    &bphi_r,
+                    bps_r_ref,
+                    &bcut_vlm,
+                    &beta,
+                    self.h_depth,
+                )?;
+                let uext_vec = buext_final.to_vec();
+                self.last_foil_upwash = if !uext_vec.is_empty() {
+                    uext_vec.iter().map(|v| v.z as f64).sum::<f64>() / (uext_vec.len() as f64)
+                } else {
+                    0.0
+                };
+                bwpanels_vlm = Some(bwp);
+                buext_vlm = Some(buext_final);
+            }
         } else {
             let brhs = self
                 .solver
@@ -2706,22 +2734,22 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             moment: moment_out,
             hull_force: hull_force_out,
             hull_moment: hull_moment_out,
-            foil_force: if self.has_vlm {
+            foil_force: if do_forces && self.has_vlm {
                 self.last_foil_force
             } else {
                 [0.0; 3]
             },
-            foil_moment: if self.has_vlm {
+            foil_moment: if do_forces && self.has_vlm {
                 self.last_foil_moment
             } else {
                 [0.0; 3]
             },
-            foil_mean_upwash: if self.has_vlm {
+            foil_mean_upwash: if do_forces && self.has_vlm {
                 self.last_foil_upwash
             } else {
                 0.0
             },
-            hyd_force: if self.surf.nt > 0 {
+            hyd_force: if do_forces && self.surf.nt > 0 {
                 [
                     self.last_hyd.force.x as f64,
                     self.last_hyd.force.y as f64,
@@ -2730,7 +2758,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             } else {
                 [0.0; 3]
             },
-            hyd_moment: if self.surf.nt > 0 {
+            hyd_moment: if do_forces && self.surf.nt > 0 {
                 [
                     self.last_hyd.moment.x as f64,
                     self.last_hyd.moment.y as f64,
@@ -2739,17 +2767,17 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             } else {
                 [0.0; 3]
             },
-            volume_m3: if self.surf.nt > 0 {
+            volume_m3: if do_forces && self.surf.nt > 0 {
                 self.last_hyd.volume as f64
             } else {
                 0.0
             },
-            wetted_area_m2: if self.surf.nt > 0 {
+            wetted_area_m2: if do_forces && self.surf.nt > 0 {
                 self.last_hyd.wettedArea as f64
             } else {
                 0.0
             },
-            transom_depth_m: if self.surf.nt > 0 {
+            transom_depth_m: if do_forces && self.surf.nt > 0 {
                 self.last_hyd.transomDepth as f64
             } else {
                 0.0
