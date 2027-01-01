@@ -1376,7 +1376,7 @@ def _bilinear_resample_2d(xs: np.ndarray, ys: np.ndarray, Z: np.ndarray, xu: np.
 def render_hullwave_dtmb5415_video(lam_bin: str, rm_bin: str):
     """Render steady nonlinear M6 dry-transom Kelvin wake around DTMB 5415 (Fn=0.41) with smooth orbital camera."""
     print("\n=== Rendering hullwave_dtmb5415 (DTMB 5415 Fn=0.41 nonlinear M6 dry-transom Kelvin wake) ===")
-    import validate_hullwave_surface as vhs
+    import hullwave_surface_py as vhs
     import bake_cad_bricks as bcb
     from hull_sdf_baker import OffsetHull, bake_two_level_brick, write_two_level_brick_laminate
 

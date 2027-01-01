@@ -80,7 +80,7 @@ All suites combined: 33 ran clean.
 | [hullwave_rk4](#hullwave_rk4) | Code verif. | `lamx validate run hullwave_rk4` | ran | 55 s |  |  |  | 2026-12-31 at `1623d91`+ |
 | [hullwave_coupled](#hullwave_coupled) | Code verif. | `lamx validate run hullwave_coupled` | ran | 4 s |  |  |  | 2026-12-31 at `1623d91`+ |
 | [hullwave_steady](#hullwave_steady) | Code verif. | `lamx validate run hullwave_steady` | ran | 0 s | 1 / 0 |  |  | 2026-12-31 at `1623d91`+ |
-| [hullwave_surface](#hullwave_surface) | Empirical val. | `scripts/validate_hullwave_surface.py` | ran | 1344 s | 6 / 0 | 17 / 18 | 0.853 | 2026-12-31 at `1623d91`+ |
+| [hullwave_surface](#hullwave_surface) | Empirical val. | `lamx validate run hullwave_surface` | ran | 1344 s | 6 / 0 | 17 / 18 | 0.853 | 2026-12-31 at `1623d91`+ |
 | [hullwave_vlm](#hullwave_vlm) | Code verif. | `lamx validate run hullwave_vlm` | ran | 1 s | 7 / 0 |  |  | 2026-12-31 at `1623d91` |
 | [hullwave_seakeeping](#hullwave_seakeeping) | Empirical val. | `lamx validate run hullwave_seakeeping` | ran | 14949 s | 9 / 0 |  |  | 2026-12-27 at `7c46fb1` |
 | [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | Empirical val. | `lamx validate run hullwave_cad_seakeeping` | ran | 5252 s | 3 / 0 | 5 / 16 | 0.563 | 2026-12-27 at `7c46fb1` |

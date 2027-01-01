@@ -197,7 +197,7 @@ def build_morphed_wigley_tris(c_prism: float, c_lcb: float, L: float = 2.0, B: f
     """Builds exact watertight surface triangle mesh for the SDF-morphed Wigley hull `phi_W + c0*m0 + c1*m1 == 0`
     so M6 `MetalSurfaceSteadySolver` cross-checks the exact optimized hull surface."""
     from sdf_brick_py import analytic_wigley_phi_body
-    from validate_hullwave_surface import make_offset_hull_tris
+    from hullwave_surface_py import make_offset_hull_tris
 
     xs = np.linspace(-0.5 * L, 0.5 * L, 81, dtype=np.float64)
     zs = np.concatenate([np.linspace(-T - 0.02, 0.0, 22), np.linspace(0.0, F, 7)[1:]])
@@ -352,7 +352,7 @@ def run_forward_metal_foiling_crosscheck(
         form_fac = 1.0 + 2.0 * t_over_c + 60.0 * (t_over_c ** 4)
         return 2.0 * cf_turb * form_fac + 0.0025 * (cl_local ** 2)
 
-    from validate_hullwave_surface import (
+    from hullwave_surface_py import (
         MetalSurfaceSteadySolver,
         build_metal_surface_lib,
         build_wigley_grid_face_aligned,

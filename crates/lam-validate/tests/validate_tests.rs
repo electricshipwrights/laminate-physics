@@ -644,7 +644,7 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
     );
 
     let (_backend, hwst_checks, _res) = lam_validate::hullwave_steady::run_smoke(&ValidateOptions {
-        repo_root: root,
+        repo_root: root.clone(),
         backend: if has_metal { Backend::Metal } else { Backend::Cpu },
         bench_gpu: has_metal,
         json_out: None,
@@ -654,4 +654,18 @@ fn validate_vlm_unsteady_and_les_tgv_smoke() {
         hwst_checks.iter().all(|c| c.status == "pass"),
         "hullwave_steady smoke failed checks: {hwst_checks:#?}"
     );
+
+    let (_backend, hwsurf_checks, hwsurf_res) =
+        lam_validate::hullwave_surface::run_smoke(&ValidateOptions {
+            repo_root: root,
+            backend: if has_metal { Backend::Metal } else { Backend::Cpu },
+            bench_gpu: has_metal,
+            json_out: None,
+        })
+        .expect("hullwave_surface smoke run");
+    assert!(
+        hwsurf_checks.iter().all(|c| c.status == "pass"),
+        "hullwave_surface smoke failed checks: {hwsurf_checks:#?}"
+    );
+    assert_eq!(hwsurf_res["test_6_2_wls"]["n_ok"].as_u64(), hwsurf_res["test_6_2_wls"]["nq"].as_u64());
 }

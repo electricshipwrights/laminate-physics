@@ -14,6 +14,7 @@ pub mod hullwave_m1;
 pub mod hullwave_rk4;
 pub mod hullwave_seakeeping;
 pub mod hullwave_steady;
+pub mod hullwave_surface;
 pub mod hullwave_vlm;
 pub mod hullwave_vlm_grad;
 pub mod hummingbird;
@@ -75,6 +76,7 @@ lamx validate run hullwave_m1 --bench-gpu
 lamx validate run hullwave_rk4 --bench-gpu
 lamx validate run hullwave_coupled --bench-gpu
 lamx validate run hullwave_steady --bench-gpu
+lamx validate run hullwave_surface --bench-gpu
 lamx validate run hullwave_foiling_efd --bench-gpu
 lamx validate run hullwave_seakeeping --bench-gpu
 lamx validate run hullwave_vlm
@@ -457,6 +459,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "hullwave_surface",
+        title: "M6 clipped-surface hydrostatics, degree-3 harmonic WLS, sphere added mass, Kajitani Wigley, Wigley IV RAOs & NPL 4b transom",
+        solver: "hullwave",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -646,6 +656,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "hullwave_m1" => hullwave_m1::run(opts)?,
         "hullwave_rk4" => hullwave_rk4::run(opts)?,
         "hullwave_steady" => hullwave_steady::run(opts)?,
+        "hullwave_surface" => hullwave_surface::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

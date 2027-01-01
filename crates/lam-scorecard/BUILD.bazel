@@ -52,6 +52,7 @@ rust_test(
         "//:docs/scorecard.html",
         "//:laminate.toml",
         "//bazel:verification_coverage_data",
+        "//crates/lam-hullwave:hullwave_srcs",
         "//lam_interfoam:les_validation_results.json",
         "//lam_interfoam:marin_spheric_test2_exp.json",
         "//lam_les:tandem_wake_results.json",

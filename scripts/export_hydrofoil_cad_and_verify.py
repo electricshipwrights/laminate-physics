@@ -503,7 +503,7 @@ def cross_check_metal_nonlinear_fs(
     Metal GPU (`MetalSurfaceCoupledSolver`, `has_hull = False`, `rho = 1000 kg/m^3` fresh water
     vs `1025 kg/m^3` seawater in `@grad`) on submerged `main_foil + aft_stabilizer`.
     """
-    from validate_hullwave_surface import (
+    from hullwave_surface_py import (
         MetalSurfaceCoupledSolver,
         build_metal_surface_lib,
         stretched_nodes,

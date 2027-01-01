@@ -1315,7 +1315,7 @@ def _vbs_tris_to_m6_surface_tris(tris_m: np.ndarray) -> np.ndarray:
     `(NT, 13)` float32 `HwSurfTri` buffer via `pack_surf_tris` (tagging `z = +F` deck triangles
     with `flag = 1` and wetted hull-skin triangles with `flag = 0`).
     """
-    from validate_hullwave_surface import pack_surf_tris
+    from hullwave_surface_py import pack_surf_tris
 
     v0s, v1s, v2s, ns, flags = [], [], [], [], []
     for tri in tris_m:
