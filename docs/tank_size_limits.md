@@ -78,9 +78,9 @@ Because `check_tank_size` currently targets uniform-grid (`scalar dx`) states, s
 | `study_sdf_position.py wigley` (`SETTLED_CASES["wigley"]`) | `4.7 × 1.5 × 1.5 m` (`h = 0.80 m`) | **WARNS** as intended (`W/L = 0.57, h/L = 0.32, blk = 2.2%`) |
 | `validate_interfoam_sdf.py` Test 3 & Study C (`wigley`) | `4.7 × 1.5 × 1.5 m` (`1.3 s` regression) | **Opt-out** (legacy start-up regression; Study F covers settled wide-tank drag) |
 | `validate_interfoam_sdf.py` Test 2 & Studies D/E (`h105`) | `3.84 × 1.92 × 1.92 m` (`h = 1.00 m`) | **Opt-out** (lifting foil + strut benchmark: projected foil blockage & `Fn_h = 0.62`) |
-| `validate_hummingbird.py` HB-5 (`interfoam`) | `11.2 × 2.88 × 2.40 m` (`h = 1.44 m`) | **Opt-out** (compact cross-code check, supercritical `Fn_h = 1.64`; `-5.7%` drag shift in `W = 1.5 L, h = 0.75 L`) |
-| `validate_hummingbird.py` HB-7 / HB-8 (`seakeeping`, half-tank) | `17.6 × 3.2 × 3.6 m`, `symmetry_wall="-y"` | **Opt-out** (`W_eff/L = 1.09, blk < 1%` pass; supercritical `Fn_h = 1.24` at `6 m/s`) |
-| `validate_hummingbird.py` HB-9 (`interfoam`, half-span foil) | `0.90 × 1.08 × 0.72 m`, `symmetry_wall="-y"` | **Opt-out** (single-phase isolated foil box; projected-foil blockage) |
+| `lamx validate run hummingbird --bench-gpu` HB-5 (`interfoam`) | `11.2 × 2.88 × 2.40 m` (`h = 1.44 m`) | **Opt-out** (compact cross-code check, supercritical `Fn_h = 1.64`; `-5.7%` drag shift in `W = 1.5 L, h = 0.75 L`) |
+| `lamx validate run hummingbird --bench-gpu` HB-7 / HB-8 (`seakeeping`, half-tank) | `17.6 × 3.2 × 3.6 m`, `symmetry_wall="-y"` | **Opt-out** (`W_eff/L = 1.09, blk < 1%` pass; supercritical `Fn_h = 1.24` at `6 m/s`) |
+| `lamx validate run hummingbird --bench-gpu` HB-9 (`interfoam`, half-span foil) | `0.90 × 1.08 × 0.72 m`, `symmetry_wall="-y"` | **Opt-out** (single-phase isolated foil box; projected-foil blockage) |
 | `run_seakeeping_waves.py --calm-delft` (`delft553k`) | `8.0 × 4.8 × 1.8 m` (`h = 1.40 m`) | **PASS** (`W/L = 1.60, h/L = 0.47, blk = 1.1%, Fn_h = 0.29`) |
 | `run_seakeeping_waves.py` / `run_seakeeping_irregular.py` (`basin164k`) | `6.4 × 3.2 × 1.0 m` (`h = 0.55 m`) | **Opt-out** (shallow `0.55 m` 4-wall wave basin; see `--calm-delft` for open-water calm drag) |
 | `lamx validate run stretched_grid --bench-gpu` (SUBOFF `92×50×50`, Series 62 `144×32×44`, DTMB 5415 drift `120×48×36`) | Stretched open-water (`h = 4.0–6.0 m`, `blk ~ 1.6%` SUBOFF, `Fn_h < 0.50`) | **PASS** (rectilinear stretched open-water domains; confinement verified via `(fx, fy, fz)`) |

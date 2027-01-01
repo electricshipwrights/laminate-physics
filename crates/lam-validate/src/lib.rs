@@ -11,6 +11,7 @@ pub mod hullwave_grad;
 pub mod hullwave_grad_td;
 pub mod hullwave_vlm;
 pub mod hullwave_vlm_grad;
+pub mod hummingbird;
 pub mod hydro_m1;
 pub mod lbm_sdf;
 pub mod les_tandem;
@@ -86,6 +87,7 @@ lamx validate run lit_potential --bench-gpu
 lamx validate run lit_viscous --bench-gpu
 lamx validate run lit_pass2 --bench-gpu
 lamx validate run stretched_grid --bench-gpu
+lamx validate run hummingbird --bench-gpu
 lamx validate run solution_verification --json-out /tmp/soln_verif.json
 lamx validate run mms_consistency --json-out /tmp/mms.json
 lamx validate run hydro_m1
@@ -397,6 +399,14 @@ pub const SUITES: &[SuiteInfo] = &[
         supports_gpu_bench: true,
         default_result_path: None,
     },
+    SuiteInfo {
+        id: "hummingbird",
+        title: "Hummingbird (NACRA F18) vs OpenFOAM v2512 (HB-1 hydro, HB-3b hullwave, HB-5 interfoam, HB-7/8 seakeeping, HB-9 foil polar)",
+        solver: "multi",
+        tier: "full",
+        supports_gpu_bench: true,
+        default_result_path: None,
+    },
 ];
 
 pub fn list_suites() -> &'static [SuiteInfo] {
@@ -580,6 +590,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "stretched_grid" => stretched_grid::run(opts)?,
         "lit_viscous" => lit_viscous::run(opts)?,
         "hullwave_coupled" => hullwave_coupled::run(opts)?,
+        "hummingbird" => hummingbird::run(opts)?,
         _ => unreachable!(),
     };
     let wall_s = t0.elapsed().as_secs_f64();

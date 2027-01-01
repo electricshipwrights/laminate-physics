@@ -187,10 +187,10 @@ LAM_LIT_VISCOUS_ONLY=interfoam lamx validate run lit_viscous --bench-gpu
 LAM_LIT_PASS2_ONLY=swath,drift_roll lamx validate run lit_pass2 --bench-gpu
 
 # Hummingbird (NACRA F18) OpenFOAM v2512 cross-code benchmark (active suites: `HB-1`, `HB-3b`, `HB-5`, `HB-7`, `HB-8`, `HB-9`)
-# Requires baked brick `validation/bricks/hummingbird` (`python3 scripts/bake_reference_bricks.py --only hummingbird`) for HB-3b..HB-8
-python3 scripts/validate_hummingbird.py                        # HB-1 only (C99 `hydro_mesh_eval`, default subset)
-python3 scripts/validate_hummingbird.py --all --backend metal  # all active suites: hydro, hullwave, interfoam, seakeeping, parametric, foil_polar
-python3 scripts/validate_hummingbird.py --only parametric --backend metal  # HB-8 only (~46 s cached GPU)
+# Requires baked brick `validation/bricks/hummingbird` (`python3 scripts/bake_reference_bricks.py --only hummingbird`) for HB-5..HB-8
+LAM_HUMMINGBIRD_ONLY=hydro lamx validate run hummingbird                  # HB-1 only (`hydro_mesh_eval`)
+lamx validate run hummingbird --bench-gpu                                 # all active suites: hydro, hullwave, interfoam, seakeeping, parametric, foil_polar
+LAM_HUMMINGBIRD_ONLY=parametric lamx validate run hummingbird --bench-gpu # HB-8 only (~46 s GPU)
 
 # Regenerate the 5 fixed-grid validation meshes deterministically
 python3 scripts/gen_validation_meshes.py
@@ -210,7 +210,7 @@ Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/
 
 ---
 
-## Hummingbird (NACRA F18) OpenFOAM v2512 Cross-Code Verification Benchmark (`scripts/validate_hummingbird.py`, [web](https://electricshipwrights.github.io/laminate-physics/validation.html#cross-code))
+## Hummingbird (NACRA F18) OpenFOAM v2512 Cross-Code Verification Benchmark (`lamx validate run hummingbird --bench-gpu`, [web](https://electricshipwrights.github.io/laminate-physics/validation.html#cross-code))
 
 Cross-code CFD verification benchmark (classified under `code_verification` in `SCORECARD.md`, not empirical validation) extracted from Electric Shipwrights' open Hummingbird (NACRA F18) catamaran study (`validation/literature/hummingbird_openfoam.json`: $L=5.488\text{ m}$, $B_{\text{demi}}=0.370\text{ m}$, $T=0.241\text{ m}$, spacing $S=2.211\text{ m}$, mass $520.2\text{ kg}$ at $\rho=1025\text{ kg/m}^3$, $U=6.0\text{ m/s}$, $F_n=0.818$). Primary calm-water bare-hull reference: OpenFOAM v2512 `interFoam` (`kOmegaSST`, 2.83M cells, 3 inflation layers, $y^+\approx 26$), `w6_m2` fixed attitude (`Fx = 374.79 N` = `145.51 N` pressure + `229.28 N` viscous, `Fz_dyn = -565.2 N`), plus free 2-DOF calm trim (`w6_free`, `w6_lcg2589`, `w6_fwd_T400`), meshed foil+strut calm (`wv_aft_z12_T630`), regular head-wave seakeeping ($H=0.36\text{ m}, T=2.4\text{ s}$, bare `wv_fwd_waves` + foil-stabilized + Ventus meshed cross-check + parametric foil/inertia/speed matrix), and isolated T-foil+strut `simpleFoam` RANS polars.
 

@@ -122,7 +122,7 @@
     </div>
 
     <h3 id="cross-code" style="margin-top: 28px; scroll-margin-top: 24px;">Cross-code verification spotlight: Hummingbird (NACRA F18) vs. OpenFOAM v2512 &amp; Ventus</h3>
-    <p class="mut">Cross-code comparison against Electric Shipwrights&rsquo; open NACRA F18 catamaran CFD dataset (<code>L = 5.488 m</code>, <code>S = 2.211 m</code>, <code>520.2 kg</code>, <code>U = 6.0 m/s</code>, <code>Fn = 0.818</code>; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/hummingbird_openfoam.json"><code>hummingbird_openfoam.json</code></a>, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/validate_hummingbird.py"><code>validate_hummingbird.py</code></a>). Counted strictly under Code Verification (E<sub>3</sub>), not empirical towing-tank validation. Latest scorecard run meets <strong>20 / 30</strong> scored targets (Mean V = 0.893, 27/27 regression checks pass); the misses are bare-hull wave added resistance and 9/16 tight &plusmn;10% foiling wave motion checks.</p>
+    <p class="mut">Cross-code comparison against Electric Shipwrights&rsquo; open NACRA F18 catamaran CFD dataset (<code>L = 5.488 m</code>, <code>S = 2.211 m</code>, <code>520.2 kg</code>, <code>U = 6.0 m/s</code>, <code>Fn = 0.818</code>; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/hummingbird_openfoam.json"><code>hummingbird_openfoam.json</code></a>, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/crates/lam-validate/src/hummingbird.rs"><code>hummingbird.rs</code></a>). Counted strictly under Code Verification (E<sub>3</sub>), not empirical towing-tank validation. Latest scorecard run meets <strong>20 / 30</strong> scored targets (Mean V = 0.893, 27/27 regression checks pass); the misses are bare-hull wave added resistance and 9/16 tight &plusmn;10% foiling wave motion checks.</p>
     <div class="table-wrap" style="margin-top: 10px;">
       <table class="stack">
         <thead>
@@ -138,7 +138,7 @@
         </tbody>
       </table>
     </div>
-    <p class="mut" style="margin-top: 8px;">Wall-clock context for 8 s regular head seas: <strong>5.2&ndash;5.5 s</strong> on 1&times; Apple Metal GPU (202k cells) vs. ~3.3 h coarse / ~11.2 h fine on 96 OpenFOAM CPU ranks and 13.6 h on 1&times; NVIDIA H100 in Ventus (5.36M meshed foil). Reproduce with <code>python3 scripts/validate_hummingbird.py --all --backend metal</code>.</p>
+    <p class="mut" style="margin-top: 8px;">Wall-clock context for 8 s regular head seas: <strong>5.2&ndash;5.5 s</strong> on 1&times; Apple Metal GPU (202k cells) vs. ~3.3 h coarse / ~11.2 h fine on 96 OpenFOAM CPU ranks and 13.6 h on 1&times; NVIDIA H100 in Ventus (5.36M meshed foil). Reproduce with <code>lamx validate run hummingbird --bench-gpu</code>.</p>
 
     <h3 style="margin-top: 28px;">Seven frozen strong-sense verification specs (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/verification/specs.json"><code>specs.json</code></a> v1.3.0)</h3>
     <p class="mut">Every strong-sense benchmark freezes the governing problem, exact inputs, error norm, quantitative acceptance threshold, and backend parity gates.</p>
@@ -498,7 +498,7 @@
   <div class="wrap two">
     <div>
       <h2>7. Running V&amp;V suites locally</h2>
-      <p>Twenty-nine core suites (15 fast + 14 full) run natively in Rust with zero Python/clang overhead via <code>lamx validate</code>. The automated scorecard orchestrator (<code>crates/lam-scorecard</code>) manages all 33 verification and empirical suites, detects stale inputs by content hash, generates <a href="scorecard.html"><code>docs/scorecard.html</code></a>, and enforces blind-validation manifest integrity.</p>
+      <p>Thirty core suites (15 fast + 15 full) run natively in Rust with zero Python/clang overhead via <code>lamx validate</code>. The automated scorecard orchestrator (<code>crates/lam-scorecard</code>) manages all 33 verification and empirical suites, detects stale inputs by content hash, generates <a href="scorecard.html"><code>docs/scorecard.html</code></a>, and enforces blind-validation manifest integrity.</p>
       <p style="margin-top:12px;"><strong>Ledger &amp; archives:</strong> <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/SCORECARD.md"><code>SCORECARD.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/VV_HIERARCHY.md"><code>VV_HIERARCHY.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/CALIBRATION_MANIFEST.md"><code>CALIBRATION_MANIFEST.md</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/verification/specs.json"><code>specs.json</code></a> &middot; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/sources/LICENSE_AUDIT.md">61 source archives</a>.</p>
     </div>
     <div>

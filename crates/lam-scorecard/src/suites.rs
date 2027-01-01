@@ -758,8 +758,8 @@ pub const SUITES: &[Suite] = &[
         id: "hummingbird",
         title: "Hummingbird (NACRA F18) vs OpenFOAM v2512 (cross-code verification)",
         solver: "multi",
-        script: Some("validate_hummingbird.py"),
-        args: &["--all", "--backend", "metal"],
+        script: None,
+        args: &["--bench-gpu"],
         no_metal_args: None,
         json_flag: "--json-out",
         result_path: "",
@@ -774,7 +774,7 @@ pub const SUITES: &[Suite] = &[
         applications: &[],
         role: "",
         extra_sources: &[],
-        rust_suite: None,
+        rust_suite: Some("hummingbird"),
     },
     // --- Rung 2: nonlinear potential flow ---
     Suite {

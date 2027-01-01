@@ -75,7 +75,7 @@ All suites combined: 33 ran clean.
 |---|---|---|---|---:|---:|---:|---:|---|
 | [m1](#m1) | Code verif. | `lamx validate run m1` | ran | 6 s | 4 / 0 |  |  | 2026-12-31 at `1623d91` |
 | [lit_potential](#lit_potential) | Empirical val. | `lamx validate run lit_potential` | ran | 1193 s |  | 50 / 50 | 0.827 | 2026-12-31 at `1623d91`+ |
-| [hummingbird](#hummingbird) | Code verif. | `scripts/validate_hummingbird.py` | ran | 587 s | 27 / 0 | 20 / 30 | 0.893 | 2026-12-31 at `1623d91`+ |
+| [hummingbird](#hummingbird) | Code verif. | `lamx validate run hummingbird` | ran | 587 s | 27 / 0 | 20 / 30 | 0.893 | 2026-12-31 at `1623d91`+ |
 | [hullwave_m1](#hullwave_m1) | Code verif. | `scripts/validate_hullwave_m1.py` | ran | 31 s |  |  |  | 2026-12-31 at `1623d91`+ |
 | [hullwave_rk4](#hullwave_rk4) | Code verif. | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  |  | 2026-12-31 at `1623d91`+ |
 | [hullwave_coupled](#hullwave_coupled) | Code verif. | `lamx validate run hullwave_coupled` | ran | 4 s |  |  |  | 2026-12-31 at `1623d91`+ |
