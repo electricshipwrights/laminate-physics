@@ -48,6 +48,6 @@ Run via `lamx validate run m1`, `lamx validate run hydro_m1`, `lamx validate run
 
 `lam_hydro/hull_roll_opt.lay` (`1` `@grad` entrypoint: `hull_vbs_roll_hydro_f64`, `2` test cases in `lam_hydro/problems_hull_roll_opt.json`) composes the thin-plate-fair variational bicubic B-spline solver (`Solver.luSolve`) directly with `stdlib/roll_damping.lam` (Kato skin friction, Ikeda 1977 sectional eddy shedding, forward-speed hull lift $B_L$, and bilge-keel normal/hull/lift terms $B_{\text{BKN0}}, B_{\text{BKH0}}, B_{\text{BKL}}$; wave-making $B_W$ strictly excluded under the Force-Ownership Ledger to avoid double-counting when coupled with `lam_hullwave`).
 
-- **Exact Reverse-Mode `@grad` Verification (`scripts/gen_hull_roll_opt.py` & `scripts/test_roll_damping_and_closure.py`)**:
+- **Exact Reverse-Mode `@grad` Verification (`crates/lam-seakeeping/tests/seakeeping_tests.rs` & `crates/lam-hullwave/tests/roll_damping_and_closure_tests.rs`)**:
   - Live C99 `.vjp` matches central finite differences across B-spline curve-network targets `(x, y, z)` and bilge-keel dimensions `(bBk, lBk)` to **`3.35 × 10⁻¹⁰`**, passing full multi-backend parity (`VM`, `C99`, `c-emu`, `Metal`) and exact geometric scale invariance checks.
   - Coupled with `lam_hullwave` M8 on IIHR DTMB 5512 (`Fr = 0.069`), bilge-keel damping increment $\zeta_{\text{BK}} - \zeta_{\text{BH}} = 0.0431$ matches IIHR EFD `0.0429` (`+0.5%`), and ACE Southern Ocean equal-energy JONSWAP 6-DOF roll RMS drops `-8.8%` (bare hull) / `-15.0%` (bilge keels).

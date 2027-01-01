@@ -44,11 +44,21 @@ pub use grid::{
 };
 pub use roll_damping::{
     HullSection, JonswapDiscretization, JonswapSeaResult, JonswapSeaSpec, RollDampingBreakdown,
-    RollDampingParams, RollForceLedger, VerticalForceLedger, bake_analytic_sphere_brick,
-    bake_offset_hull_brick, compute_hull_roll_damping, dispersion_wavenumber,
+    RollDampingParams, RollForceLedger, StationSection, VerticalDampingBreakdown,
+    VerticalForceLedger, bake_analytic_sphere_brick, bake_offset_hull_brick,
+    bare_hull_visc_roll_torque, compute_hull_roll_damping, dispersion_wavenumber,
     extract_offset_mesh_from_brick, extract_offset_table_from_brick, extract_sections_from_mesh,
-    jonswap_spectrum, make_sphere_mesh, offset_table_to_mesh, resample_two_level_brick,
-    scale_recenter_flip_x_brick, synthesize_ace_preset_td_waves, synthesize_jonswap_td_waves,
+    extract_sections_from_wigley, extract_station_sections_from_tris,
+    heave_pitch_section_force_moment, heave_section_eddy_cd, heave_section_visc_coeffs,
+    hull_vertical_damping_stations, ikeda_bilge_keel_arm, ikeda_bilge_keel_hull_coeffs,
+    ikeda_bilge_keel_lift_coeff, ikeda_bilge_keel_normal_coeffs, ikeda_bilge_keel_vel_factor,
+    ikeda_eddy_speed_factor, ikeda_f1, ikeda_hull_eddy_quad_coeff, ikeda_hull_lift_coeff,
+    ikeda_section_cr, jonswap_spectrum, kato_friction_coeff, kato_friction_speed_factor,
+    kato_roll_radius, kato_wetted_area_approx, kawahara_eddy_quad_coeff,
+    kawahara_methodical_hull_sections, make_sphere_mesh, offset_table_to_mesh,
+    resample_two_level_brick, scale_recenter_flip_x_brick, synthesize_ace_preset_td_waves,
+    synthesize_empirical_equal_energy_td_waves, synthesize_jonswap_td_waves,
+    synthesize_s175_preset_td_waves,
 };
 pub use propeller::{
     PropCurveFit, PropEvalConfig, PropMetrics, PropOptConfig, PropOptReport, PropPolarConfig,

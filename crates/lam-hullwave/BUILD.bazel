@@ -53,3 +53,20 @@ rust_test(
         "//crates/lam-opt:lam_opt",
     ],
 )
+
+rust_test(
+    name = "roll_damping_and_closure_test",
+    size = "small",
+    srcs = ["tests/roll_damping_and_closure_tests.rs"],
+    data = ["//validation:literature"],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [
+        ":lam_hullwave",
+        "//crates/lam-artifacts:lam_artifacts",
+        "@crates//:serde_json",
+    ],
+)

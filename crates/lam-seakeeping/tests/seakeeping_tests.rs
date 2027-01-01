@@ -177,6 +177,88 @@ fn strip_rao_limits_jonswap_grad_fd_and_lbfgs_opt() {
 }
 
 #[test]
+fn hull_roll_opt_scale_invariance_and_x_sensitivity() {
+    let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let solver = HullRollOptSolver::new(&rt).expect("roll opt solver");
+    let hull1 = VbsHullSpec::wigley(4.0, 1.0, 0.48, 0.24);
+    let phys1 = RollPhysConfig {
+        rho: 1000.0,
+        nu_water: 1.0e-3,
+        omega_rad_s: 0.0,
+        u_fwd_mps: 0.85,
+        zwl_m: 0.0,
+        og_m: 0.05,
+        b_bk_m: 0.035,
+        l_bk_m: 1.20,
+        phi_ref_deg: 10.0,
+        kxx_over_b: 0.36,
+    };
+    let m1 = solver.eval(&hull1, &phys1, 25, 25).expect("eval scale=1");
+
+    // Froude-similar 10x geometric scaling (L = 40 m): Vol ~ lam^3, Swet ~ lam^2, BM_T ~ lam, zeta ~ 1
+    let lam = 10.0_f64;
+    let mut hull10 = hull1.clone();
+    for c in &mut hull10.constraints {
+        c.target[0] *= lam;
+        c.target[1] *= lam;
+        c.target[2] *= lam;
+    }
+    let phys10 = RollPhysConfig {
+        rho: 1000.0,
+        nu_water: 1.0e-3 * lam.powf(1.5),
+        omega_rad_s: 0.0,
+        u_fwd_mps: 0.85 * lam.sqrt(),
+        zwl_m: 0.0,
+        og_m: 0.05 * lam,
+        b_bk_m: 0.035 * lam,
+        l_bk_m: 1.20 * lam,
+        phi_ref_deg: 10.0,
+        kxx_over_b: 0.36,
+    };
+    let m10 = solver.eval(&hull10, &phys10, 25, 25).expect("eval scale=10");
+
+    assert!(
+        (m10.volume_m3 / m1.volume_m3 - lam.powi(3)).abs() < 1.0e-4 * lam.powi(3),
+        "Vol scaling mismatch: {} vs {}",
+        m10.volume_m3 / m1.volume_m3,
+        lam.powi(3)
+    );
+    assert!(
+        (m10.wetted_area_m2 / m1.wetted_area_m2 - lam.powi(2)).abs() < 1.0e-4 * lam.powi(2),
+        "Swet scaling mismatch: {} vs {}",
+        m10.wetted_area_m2 / m1.wetted_area_m2,
+        lam.powi(2)
+    );
+    assert!(
+        (m10.bm_t_m / m1.bm_t_m - lam).abs() < 1.0e-4 * lam,
+        "BM_T scaling mismatch: {} vs {lam}",
+        m10.bm_t_m / m1.bm_t_m
+    );
+    assert!(
+        (m10.zeta_roll - m1.zeta_roll).abs() < 1.0e-4,
+        "zeta_roll Froude invariance mismatch: {} vs {}",
+        m10.zeta_roll,
+        m1.zeta_roll
+    );
+    // Exact analytic Wigley BM_T = (3/35) * B^2 / T = 0.1786 m (B-spline fit ~0.172 m;
+    // must NOT regress to a -21% Gaussian-smeared ~0.14 m value).
+    assert!(m1.bm_t_m.is_finite() && m1.bm_t_m > 0.165, "unexpected BM_T={}", m1.bm_t_m);
+
+    // Stretching x-targets must strictly increase displaced volume (dxS derived from controls.x)
+    let mut hull_stretch = hull1.clone();
+    for c in &mut hull_stretch.constraints {
+        c.target[0] *= 1.15;
+    }
+    let m_stretch = solver.eval(&hull_stretch, &phys1, 25, 25).expect("eval x-stretch");
+    assert!(
+        m_stretch.volume_m3 > m1.volume_m3 * 1.10,
+        "x-stretch failed to increase volume: {} -> {}",
+        m1.volume_m3,
+        m_stretch.volume_m3
+    );
+}
+
+#[test]
 fn hull_roll_opt_grad_fd_and_codesign() {
     let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
     let solver = HullRollOptSolver::new(&rt).expect("roll opt solver");

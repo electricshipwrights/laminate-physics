@@ -705,6 +705,313 @@ pub fn heave_section_eddy_cd(beam: f64, draft: f64, sigma: f64) -> f64 {
     (1.2 * f1 * sharp * sharp).max(0.0)
 }
 
+/// Sectional linear & quadratic vertical cross-flow damping per unit length `(b'_lin, b'_quad)`.
+pub fn heave_section_visc_coeffs(
+    rho: f64,
+    beam: f64,
+    draft: f64,
+    sigma: f64,
+    u_fwd: f64,
+    c_speed: f64,
+) -> (f64, f64) {
+    let cd = heave_section_eddy_cd(beam, draft, sigma);
+    let q_base = 0.5 * rho * beam.max(0.0) * cd;
+    (q_base * c_speed.max(0.0) * u_fwd.max(0.0), q_base)
+}
+
+/// Time-domain sectional vertical force and pitch moment `(fz, my)` at station lever arm `r_x`.
+pub fn heave_pitch_section_force_moment(
+    w_body: f64,
+    q_body: f64,
+    r_x: f64,
+    b_lin: f64,
+    b_quad: f64,
+) -> (f64, f64) {
+    let w_loc = w_body - r_x * q_body;
+    let fz = -(b_lin * w_loc + b_quad * w_loc.abs() * w_loc);
+    (fz, -r_x * fz)
+}
+
+/// Construct Kawahara et al. (2009) methodical hull sections with parallel middle body `pmb`
+/// and fullness-matched sectional area (`Cb = Cp * Cm`) and waterplane (`Cw`) curves.
+pub fn kawahara_methodical_hull_sections(
+    lpp: f64,
+    b_over_d: f64,
+    cb: f64,
+    cm: f64,
+    n_stations: usize,
+) -> (f64, f64, Vec<HullSection>) {
+    let cp = cb / cm;
+    let d = lpp / (6.0 * b_over_d);
+    let beam = b_over_d * d;
+    let pmb = (2.0 * (cb - 0.525)).clamp(0.0, 0.6);
+    let cw = (cb + 0.14).min(0.95);
+    let f_end = ((cp - pmb) / (1.0 - pmb).max(1.0e-3)).clamp(0.1, 0.95);
+    let p_s = f_end / (1.0 - f_end).max(1.0e-3);
+    let f_w = ((cw - pmb) / (1.0 - pmb).max(1.0e-3)).clamp(0.1, 0.95);
+    let p_w = f_w / (1.0 - f_w).max(1.0e-3);
+    let dx = lpp / (n_stations as f64);
+    let mut sections = Vec::with_capacity(n_stations);
+    for i in 0..n_stations {
+        let u = (i as f64 + 0.5) / (n_stations as f64);
+        let s = 2.0 * u.min(1.0 - u);
+        let (y1, y2) = if s >= 1.0 - pmb {
+            (1.0, 1.0)
+        } else {
+            let t = s / (1.0 - pmb).max(1.0e-6);
+            (1.0 - (1.0 - t).powf(p_s), 1.0 - (1.0 - t).powf(p_w))
+        };
+        let b_s = beam * y2;
+        let area_s = (cm * beam * d) * y1;
+        if b_s > 1.0e-6 {
+            let sig_s = (area_s / (b_s * d)).clamp(0.1, 0.999);
+            sections.push(HullSection {
+                x_m: -0.5 * lpp + (i as f64 + 0.5) * dx,
+                beam: b_s,
+                draft: d,
+                sigma: sig_s,
+                dx,
+            });
+        }
+    }
+    (beam, d, sections)
+}
+
+/// Analytic parabolic Wigley hull cross-sections `(beam, draft, sigma = 2/3, dx)`.
+pub fn extract_sections_from_wigley(
+    lpp: f64,
+    beam: f64,
+    draft: f64,
+    n_stations: usize,
+) -> Vec<HullSection> {
+    let dx = lpp / (n_stations as f64);
+    let mut sections = Vec::with_capacity(n_stations);
+    for i in 0..n_stations {
+        let x = -0.5 * lpp + (i as f64 + 0.5) * dx;
+        let xi = 2.0 * x / lpp;
+        let b_s = beam * (1.0 - xi * xi).max(0.0);
+        if b_s > 1.0e-6 {
+            sections.push(HullSection {
+                x_m: x,
+                beam: b_s,
+                draft,
+                sigma: 2.0 / 3.0,
+                dx,
+            });
+        }
+    }
+    sections
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct StationSection {
+    pub x_m: f64,
+    pub beam: f64,
+    pub draft: f64,
+    pub sigma: f64,
+    pub dx: f64,
+}
+
+/// Extract immersed midpoint cross-sections `(x_m, beam, draft, sigma, dx)` from `f64` triangles
+/// (`roll_damping.py:extract_station_sections_from_tris`), bridging interior seam gaps without
+/// extrapolating above fully submerged bulbs or below keels.
+pub fn extract_station_sections_from_tris(
+    tris: &[[f64; 9]],
+    n_stations: usize,
+    z_wl: f64,
+) -> Vec<StationSection> {
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    let mut any_wet = false;
+    for t in tris {
+        let zmin = t[2].min(t[5]).min(t[8]);
+        if zmin < z_wl {
+            any_wet = true;
+            for x in [t[0], t[3], t[6]] {
+                x_min = x_min.min(x);
+                x_max = x_max.max(x);
+            }
+        }
+    }
+    if !any_wet || n_stations == 0 || !(x_max > x_min) {
+        return Vec::new();
+    }
+    let dx = (x_max - x_min) / (n_stations as f64);
+    let mut sections = Vec::with_capacity(n_stations);
+    for i in 0..n_stations {
+        let xm = x_min + (i as f64 + 0.5) * dx;
+        let mut segs: Vec<(f64, f64, f64, f64)> = Vec::new();
+        for t in tris {
+            let zmin = t[2].min(t[5]).min(t[8]);
+            if zmin >= z_wl {
+                continue;
+            }
+            let tx_min = t[0].min(t[3]).min(t[6]);
+            let tx_max = t[0].max(t[3]).max(t[6]);
+            if tx_min > xm || tx_max < xm {
+                continue;
+            }
+            let v = [[t[0], t[1], t[2]], [t[3], t[4], t[5]], [t[6], t[7], t[8]]];
+            let mut hits = Vec::with_capacity(3);
+            for (e0, e1) in [(0, 1), (1, 2), (2, 0)] {
+                let (x0, x1) = (v[e0][0], v[e1][0]);
+                if (x0 - xm) * (x1 - xm) <= 0.0 && (x1 - x0).abs() > 1.0e-12 {
+                    let s = (xm - x0) / (x1 - x0);
+                    let y = v[e0][1] + s * (v[e1][1] - v[e0][1]);
+                    let z = v[e0][2] + s * (v[e1][2] - v[e0][2]);
+                    hits.push((y, z));
+                }
+            }
+            if hits.len() < 2 {
+                continue;
+            }
+            let mut best_d2 = -1.0_f64;
+            let mut p0 = hits[0];
+            let mut p1 = hits[1];
+            for a in 0..hits.len() {
+                for b in (a + 1)..hits.len() {
+                    let d2 = (hits[a].0 - hits[b].0).powi(2) + (hits[a].1 - hits[b].1).powi(2);
+                    if d2 > best_d2 {
+                        best_d2 = d2;
+                        p0 = hits[a];
+                        p1 = hits[b];
+                    }
+                }
+            }
+            if best_d2 <= 1.0e-24 {
+                continue;
+            }
+            let (mut y0, mut z0) = p0;
+            let (mut y1, mut z1) = p1;
+            if z0 > z_wl && z1 > z_wl {
+                continue;
+            }
+            if z0 > z_wl {
+                let s = (z_wl - z1) / (z0 - z1).max(1.0e-12);
+                y0 = y1 + s * (y0 - y1);
+                z0 = z_wl;
+            } else if z1 > z_wl {
+                let s = (z_wl - z0) / (z1 - z0).max(1.0e-12);
+                y1 = y0 + s * (y1 - y0);
+                z1 = z_wl;
+            }
+            segs.push((y0, z0, y1, z1));
+        }
+        if segs.is_empty() {
+            continue;
+        }
+        let z_bot = segs
+            .iter()
+            .fold(f64::INFINITY, |acc, s| acc.min(s.1).min(s.3));
+        let d_s = z_wl - z_bot;
+        if d_s <= 1.0e-6 {
+            continue;
+        }
+        let n_z = 64usize;
+        let dz = d_s / (n_z as f64);
+        let mut y_env = vec![0.0_f64; n_z];
+        for &(y0, z0, y1, z1) in &segs {
+            let (zlo, zhi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
+            if zhi - zlo <= 1.0e-12 {
+                let k = (((z0 - z_bot) / dz).floor() as isize).clamp(0, (n_z - 1) as isize) as usize;
+                y_env[k] = y_env[k].max(y0.abs()).max(y1.abs());
+            } else {
+                for (k, slot) in y_env.iter_mut().enumerate() {
+                    let zm = z_bot + (k as f64 + 0.5) * dz;
+                    if zm >= zlo - 1.0e-9 && zm <= zhi + 1.0e-9 {
+                        let t = (zm - z0) / (z1 - z0);
+                        *slot = slot.max((y0 + t * (y1 - y0)).abs());
+                    }
+                }
+            }
+        }
+        let nz_idx: Vec<usize> = y_env
+            .iter()
+            .enumerate()
+            .filter_map(|(k, &v)| (v > 0.0).then_some(k))
+            .collect();
+        if nz_idx.is_empty() {
+            continue;
+        }
+        if nz_idx.len() < n_z {
+            // Bridge interior seam gaps only; leave regions outside [nz_idx[0], nz_idx.last()] at 0.
+            let mut filled = vec![0.0_f64; n_z];
+            for w in nz_idx.windows(2) {
+                let (k0, k1) = (w[0], w[1]);
+                let (v0, v1) = (y_env[k0], y_env[k1]);
+                for k in k0..=k1 {
+                    let frac = (k - k0) as f64 / (k1 - k0) as f64;
+                    filled[k] = v0 + frac * (v1 - v0);
+                }
+            }
+            if nz_idx.len() == 1 {
+                filled[nz_idx[0]] = y_env[nz_idx[0]];
+            }
+            y_env = filled;
+        }
+        let y_max = y_env.iter().copied().fold(0.0_f64, f64::max);
+        let b_s = 2.0 * y_max;
+        let area_s = 2.0 * y_env.iter().sum::<f64>() * dz;
+        let sig_s = (area_s / (b_s * d_s).max(1.0e-12)).clamp(0.05, 0.999);
+        sections.push(StationSection {
+            x_m: xm,
+            beam: b_s,
+            draft: d_s,
+            sigma: sig_s,
+            dx,
+        });
+    }
+    sections
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VerticalDampingBreakdown {
+    pub n_stations: usize,
+    pub b33_lin: f64,
+    pub b35_lin: f64,
+    pub b55_lin: f64,
+    pub b33_quad: f64,
+    pub b55_quad: f64,
+}
+
+/// Assemble sectional `(r_x, b_lin_s, b_quad_s)` stations & vertical damping matrix totals,
+/// enforcing [`VerticalForceLedger`].
+pub fn hull_vertical_damping_stations(
+    rho: f64,
+    station_sections: &[StationSection],
+    x_cg: f64,
+    u_fwd: f64,
+    c_speed: f64,
+    ledger: &VerticalForceLedger,
+) -> Result<(Vec<[f64; 3]>, VerticalDampingBreakdown), String> {
+    ledger.validate()?;
+    let mut rows = Vec::with_capacity(station_sections.len());
+    let (mut b33_l, mut b35_l, mut b55_l, mut b33_q, mut b55_q) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for s in station_sections {
+        let (bl_p, bq_p) = heave_section_visc_coeffs(rho, s.beam, s.draft, s.sigma, u_fwd, c_speed);
+        let bl = bl_p * s.dx;
+        let bq = bq_p * s.dx;
+        let rx = s.x_m - x_cg;
+        rows.push([rx, bl, bq]);
+        b33_l += bl;
+        b35_l += -rx * bl;
+        b55_l += rx * rx * bl;
+        b33_q += bq;
+        b55_q += rx.abs().powi(3) * bq;
+    }
+    Ok((
+        rows,
+        VerticalDampingBreakdown {
+            n_stations: station_sections.len(),
+            b33_lin: b33_l,
+            b35_lin: b35_l,
+            b55_lin: b55_l,
+            b33_quad: b33_q,
+            b55_quad: b55_q,
+        },
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // Finite-depth JONSWAP & ACE Southern Ocean irregular-sea wave synthesis
 // ---------------------------------------------------------------------------
@@ -1058,6 +1365,176 @@ pub fn synthesize_ace_preset_td_waves(
         seed,
         discretization: JonswapDiscretization::EqualEnergy,
         spread_s: None,
+    })
+}
+
+/// Synthesizes one of the TU Delft S175 extreme-wave campaign JONSWAP sea states
+/// (`H0016`, `H0020`, `H0024`) from `validation/literature/s175_modern_extreme_waves.json`.
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_s175_preset_td_waves(
+    repo_root: &Path,
+    sea_state_id: &str,
+    h_depth: f64,
+    beta_deg: f64,
+    froude_scale: f64,
+    k_comp: usize,
+    gamma: f64,
+    seed: u64,
+) -> Result<(JonswapSeaResult, f64), String> {
+    if !froude_scale.is_finite() || froude_scale <= 0.0 {
+        return Err(format!("froude_scale must be > 0 (got {froude_scale})"));
+    }
+    let path = repo_root.join("validation/literature/s175_modern_extreme_waves.json");
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let states = &val["campaign_summary"]["sea_states"];
+    let st_info = states
+        .get(sea_state_id)
+        .ok_or_else(|| format!("unknown S175 sea_state_id {sea_state_id}"))?;
+    let hs_digits = sea_state_id
+        .strip_prefix('H')
+        .ok_or_else(|| format!("invalid S175 sea_state_id {sea_state_id}"))?;
+    let hs_tank = hs_digits
+        .parse::<f64>()
+        .map_err(|_| format!("cannot parse Hs from {sea_state_id}"))?
+        * 1.0e-3;
+    let s_op = st_info["spectral_steepness_s_op"]
+        .as_f64()
+        .ok_or("missing spectral_steepness_s_op")?;
+    let tp_tank = if let Some(tp) = st_info.get("tp_tank_s").and_then(|v| v.as_f64()) {
+        tp
+    } else {
+        let hs_tag = format!("hs{hs_tank:.3}");
+        let mut tp_vals = Vec::new();
+        if let Some(sheets) = val["logbook_sheets"].as_object() {
+            for sheet in sheets.values() {
+                if let Some(rows) = sheet["rows"].as_array() {
+                    for row in rows.iter().skip(1) {
+                        if let Some(wf) = row.get(3).and_then(|v| v.as_str())
+                            && wf.contains(&hs_tag)
+                            && let Some(after) = wf.split("tpk").nth(1)
+                        {
+                            let num: String = after
+                                .chars()
+                                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                                .collect();
+                            if let Ok(v) = num.parse::<f64>() {
+                                tp_vals.push(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if tp_vals.is_empty() {
+            0.80
+        } else {
+            tp_vals.sort_by(f64::total_cmp);
+            let m = tp_vals.len();
+            if m % 2 == 1 {
+                tp_vals[m / 2]
+            } else {
+                0.5 * (tp_vals[m / 2 - 1] + tp_vals[m / 2])
+            }
+        }
+    };
+    let sea = synthesize_jonswap_td_waves(&JonswapSeaSpec {
+        hs: hs_tank / froude_scale,
+        tp: tp_tank / froude_scale.sqrt(),
+        gamma,
+        beta_deg,
+        h_depth,
+        k_comp,
+        w_lo_over_wp: 0.65,
+        w_hi_over_wp: 2.6,
+        seed,
+        discretization: JonswapDiscretization::EqualEnergy,
+        spread_s: None,
+    })?;
+    Ok((sea, s_op))
+}
+
+/// Synthesize equal-energy components directly from an empirical `(freq_hz, s_f)` buoy spectrum.
+pub fn synthesize_empirical_equal_energy_td_waves(
+    freq_hz: &[f64],
+    s_f: &[f64],
+    h_depth: f64,
+    beta_deg: f64,
+    k_comp: usize,
+    seed: u64,
+) -> Result<JonswapSeaResult, String> {
+    if freq_hz.len() < 2 || freq_hz.len() != s_f.len() || k_comp == 0 {
+        return Err("invalid empirical spectrum inputs".to_string());
+    }
+    if !h_depth.is_finite() || h_depth <= 0.0 {
+        return Err(format!("invalid water depth h_depth={h_depth}"));
+    }
+    if !beta_deg.is_finite() {
+        return Err(format!("invalid wave heading beta_deg={beta_deg}"));
+    }
+    for i in 0..freq_hz.len() {
+        if !freq_hz[i].is_finite() || freq_hz[i] < 0.0 {
+            return Err(format!("invalid freq_hz[{i}]={}", freq_hz[i]));
+        }
+        if !s_f[i].is_finite() || s_f[i] < 0.0 {
+            return Err(format!("invalid s_f[{i}]={}", s_f[i]));
+        }
+        if i > 0 && !(freq_hz[i] > freq_hz[i - 1]) {
+            return Err(format!(
+                "freq_hz must be strictly increasing at index {i}: {} <= {}",
+                freq_hz[i],
+                freq_hz[i - 1]
+            ));
+        }
+    }
+    let mut cdf = vec![0.0_f64; freq_hz.len()];
+    for i in 0..(freq_hz.len() - 1) {
+        let df = freq_hz[i + 1] - freq_hz[i];
+        cdf[i + 1] = cdf[i] + 0.5 * (s_f[i] + s_f[i + 1]) * df;
+    }
+    let m0 = *cdf.last().unwrap();
+    if m0 <= 0.0 || !m0.is_finite() {
+        return Err("empirical spectrum has zero energy".to_string());
+    }
+    let hs = 4.0 * m0.sqrt();
+    let amp_eq = hs / (8.0 * (k_comp as f64)).sqrt();
+    for c in &mut cdf {
+        *c /= m0;
+    }
+    let mut peak_i = 0usize;
+    for i in 1..s_f.len() {
+        if s_f[i] > s_f[peak_i] {
+            peak_i = i;
+        }
+    }
+    let tp = 1.0 / freq_hz[peak_i].max(1.0e-6);
+    let mut rng = SplitMix64::new(seed);
+    let mut waves = Vec::with_capacity(k_comp);
+    let mut j = 0usize;
+    for i in 0..k_comp {
+        let q = (i as f64 + 0.5) / (k_comp as f64);
+        while j + 2 < cdf.len() && cdf[j + 1] < q {
+            j += 1;
+        }
+        let denom = (cdf[j + 1] - cdf[j]).max(1.0e-18);
+        let frac = ((q - cdf[j]) / denom).clamp(0.0, 1.0);
+        let f = freq_hz[j] + frac * (freq_hz[j + 1] - freq_hz[j]);
+        let w = 2.0 * PI * f.max(1.0e-6);
+        let k = dispersion_wavenumber(w, h_depth);
+        waves.push(TdWaveSpec {
+            amp_m: amp_eq,
+            wavelength_m: 2.0 * PI / k,
+            heading_deg: beta_deg,
+            phase_rad: rng.uniform(0.0, 2.0 * PI),
+        });
+    }
+    let m0_disc: f64 = 0.5 * waves.iter().map(|w| w.amp_m * w.amp_m).sum::<f64>();
+    Ok(JonswapSeaResult {
+        hs,
+        hs_discrete: 4.0 * m0_disc.sqrt(),
+        tp,
+        peak_dw_over_fwhm: None,
+        waves,
     })
 }
 

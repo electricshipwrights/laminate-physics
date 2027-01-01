@@ -5,6 +5,7 @@
 pub mod build_sync;
 pub mod check_fixtures;
 pub mod fetch_remote_sources;
+pub mod grad_primal_guard;
 pub mod parse;
 pub mod tar_util;
 pub mod verification_coverage;

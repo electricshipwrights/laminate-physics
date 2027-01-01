@@ -12,7 +12,7 @@ Two distance routines:
                     2 of 4 cell-centre samples start 10 trust-region Newton steps; the
                     nearest foot or trailing-edge corner wins, then the open-TE segment
 
-Convergence study (`scripts/check_sdf_foil_py.py`: ten sections including zero/positive TE
+Convergence study (`crates/lam-sdf/tests/h105_foil_sdf_tests.rs`: ten sections including zero/positive TE
 camber and reflex camber, points out to 50 chords and around each section's evolute): the
 worst normalised foot residual is ~1e-7, with no sign errors. Plain clamped Newton 2-cycles
 on far-field points below the TE; Gauss-Newton in non-convex stretches crawls; one start per
