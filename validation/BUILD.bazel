@@ -21,6 +21,16 @@ filegroup(
 )
 
 filegroup(
+    name = "cad_brick_test_sources",
+    srcs = [
+        "sources/dsyhs/dsyhs_geometries_igs.zip",
+        "sources/dtc/DTC-scaled.stl.gz",
+        "sources/onrt_5613/onrt_wo_gap.zip",
+        "sources/usna_n15/N15_model.stl",
+    ],
+)
+
+filegroup(
     name = "remote_manifest_and_sources",
     srcs = glob(
         [

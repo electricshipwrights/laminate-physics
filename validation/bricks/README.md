@@ -74,13 +74,13 @@ volume), which checks the source data rather than the brick.
 
 ## CAD-baked hulls (11 bricks: KCS, JBC, DTMB 5415, KVLCC2, DTC, DSYHS Sysser 1/16/19/20, USNA N15, ONRT 5613)
 
-All 11 upstream CAD archives are preserved directly in [`../sources/`](../sources/LICENSE_AUDIT.md) under verified open licenses or open workshop terms (see [`../sources/LICENSE_AUDIT.md`](../sources/LICENSE_AUDIT.md)). [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py) resolves each archive from `validation/sources/` first (offline-reproducible, falling back to `~/.cache/laminate-physics/cad` or `$LAMINATE_CAD_CACHE`), verifies its pinned SHA-256, tessellates IGES files with OpenCASCADE's `DRAWEXE` (`brew install opencascade`, or set `$DRAWEXE`) or reads `.stl`/`.stl.gz` directly, and bakes it into a verified two-level SDF brick:
+All 11 upstream CAD archives are preserved directly in [`../sources/`](../sources/LICENSE_AUDIT.md) under verified open licenses or open workshop terms (see [`../sources/LICENSE_AUDIT.md`](../sources/LICENSE_AUDIT.md)). [`crates/lam-sdf/src/bin/bake_cad_bricks.rs`](../../crates/lam-sdf/src/bin/bake_cad_bricks.rs) resolves each archive from `validation/sources/` first (offline-reproducible, falling back to `~/.cache/laminate-physics/cad` or `$LAMINATE_CAD_CACHE`), verifies its pinned SHA-256, decompresses `.zip`/`.stl.gz` and tessellates IGES files in pure Rust via [`crates/lam-cad`](../../crates/lam-cad) (no Python or OpenCASCADE `DRAWEXE` required), and bakes each hull into a verified two-level SDF brick:
 
 ```bash
-python3 scripts/bake_cad_bricks.py                        # bake + check all 11 CAD bricks
-python3 scripts/bake_cad_bricks.py --only kcs             # one hull
-python3 scripts/bake_cad_bricks.py --only usna_n15,onrt_5613   # direct 3D mesh bricks
-python3 scripts/bake_cad_bricks.py --only jbc --cad ~/Downloads/jbc.igs   # a file you fetched yourself
+bazel run -c opt //crates/lam-sdf:bake_cad_bricks                                    # bake + check all 11 CAD bricks
+bazel run -c opt //crates/lam-sdf:bake_cad_bricks -- --only kcs                      # one hull
+bazel run -c opt //crates/lam-sdf:bake_cad_bricks -- --only usna_n15,onrt_5613       # direct 3D mesh bricks
+bazel run -c opt //crates/lam-sdf:bake_cad_bricks -- --only jbc --cad ~/Downloads/jbc.igs  # custom file
 ```
 
 | Brick | Source | Scale (matches `../literature`) |
@@ -100,8 +100,8 @@ python3 scripts/bake_cad_bricks.py --only jbc --cad ~/Downloads/jbc.igs   # a fi
 All eleven use x = 0 at the FP (stern towards +x) and z = 0 on the design waterline.
 
 **How the CAD becomes a solid.**
-- **Single-valued hulls (9 bricks):** The workshop IGES files are open surface patches with small gaps and, in 5415's case, overlapping patches. Because each bare hull is a single-valued half-breadth `y = h(x, z)`, the script casts +y rays from the centreplane at the nodes of an `(x, z)` grid with spacing `h/2` and keeps the outermost hit (isolated holes are filled from neighbours and counted in `reference.table_holes_filled`).
-- **Non-single-valued & appended hulls (`usna_n15`, `onrt_5613`):** Overhanging ventilated planing steps and external appendages (skeg, bilge keels, twin shafts/struts/rudders) cannot be represented as `y = h(x, z)`. [`ClosedMeshHull`](../../scripts/hull_sdf_baker.py) computes exact unsigned point-to-triangle distance directly against the 3D starboard triangle mesh and determines sign via fast 2D-binned Möller–Trumbore ray parity (single-axis for watertight STL `usna_n15`; 3-axis majority vote for OpenCASCADE-sewn IGES `onrt_5613`, with `max_band_max_over_h = 1.5` to allow single-vertex open-seam tolerances).
+- **Single-valued hulls (9 bricks):** The workshop IGES files are open surface patches with small gaps and, in 5415's case, overlapping patches. Because each bare hull is a single-valued half-breadth `y = h(x, z)`, the baker casts +y rays from the centreplane at the nodes of an `(x, z)` grid with spacing `h/2` and keeps the outermost hit (isolated holes are filled from neighbours and counted in `reference.table_holes_filled`).
+- **Non-single-valued & appended hulls (`usna_n15`, `onrt_5613`):** Overhanging ventilated planing steps and external appendages (skeg, bilge keels, twin shafts/struts/rudders) cannot be represented as `y = h(x, z)`. [`ClosedMeshHull`](../../crates/lam-sdf/src/cad_bricks.rs) computes exact unsigned point-to-triangle distance directly against the 3D starboard triangle mesh via a 3D BVH and determines sign via fast 2D-binned Möller–Trumbore ray parity for watertight STL (`usna_n15`) or Barnes–Hut dipole Generalized Winding Number (`w(p) > 0.5`) for non-watertight appended IGES (`onrt_5613`).
 
 **Extra checks.** Besides the checks above, every single-valued CAD mesh vertex is measured against the table surface (`p99 ≤ h/2`), and every brick's displaced volume is compared against the workshop's published displacement.
 
@@ -117,7 +117,7 @@ All eleven use x = 0 at the FP (stern towards +x) and z = 0 on the design waterl
 | `dsyhs_sysser19` | table / 5 mm | 0 | 0.01h / 0.25h | −1.07% | 2.6% |
 | `dsyhs_sysser20` | table / 5 mm | 0 | 0.01h / 0.23h | −0.92% | 3.4% |
 | `usna_n15` | direct STL / 5 mm | — (watertight) | 0.18h / 0.45h | −0.01% | 4.2% |
-| `onrt_5613` | direct IGES / 5 mm | — (3-axis parity) | 0.18h / 1.16h | +0.46% | 8.1% |
+| `onrt_5613` | direct IGES / 5 mm | — (Barnes–Hut GWN) | 0.16h / 0.47h | +1.22% | 11.5% |
 
 5415's deep-interior relative error reaches 11% (inside the hull, beyond the band: reported, not
 part of the contract).

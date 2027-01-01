@@ -15,5 +15,5 @@ numpy>=1.24
 #       Live Apple Silicon Metal GPU execution (--backend metal/all) and compiling Swift 6 bindings
 #   - Node.js (`node`) + built sibling `../network-surface` checkout:
 #       Regenerating `lam_sdf_brick/problems.json` via `scripts/gen_sdf_brick_fixtures.mjs`
-#   - OpenCASCADE (`DRAWEXE`, e.g. `brew install opencascade` or `DRAWEXE=/path/to/DRAWEXE`):
-#       Tessellating third-party CAD hulls (KCS, JBC, DTMB 5415) in `scripts/bake_cad_bricks.py`
+#   - OpenCASCADE (`DRAWEXE`, e.g. `brew install opencascade`):
+#       Optional: regenerating `lam_cad/fixtures/` via `lam_cad/tools/gen_fixtures.sh`

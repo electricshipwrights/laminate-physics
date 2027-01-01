@@ -1,5 +1,6 @@
 //! GPU/CPU triangle-mesh to format-v2 two-level `SDFBrick` baker (`lam_sdf_brick/sdf_mesh_bake.lay`).
 
+pub mod cad_bricks;
 pub mod reference_bricks;
 
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta};

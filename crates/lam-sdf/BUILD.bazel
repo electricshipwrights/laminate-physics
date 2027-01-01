@@ -3,6 +3,7 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 rust_library(
     name = "lam_sdf",
     srcs = [
+        "src/cad_bricks.rs",
         "src/lib.rs",
         "src/reference_bricks.rs",
     ],
@@ -12,6 +13,8 @@ rust_library(
     deps = [
         "//bazel:lam_rt",
         "//crates/lam-artifacts:lam_artifacts",
+        "//crates/lam-cad:lam_cad",
+        "//crates/lam-scorecard:lam_scorecard",
         "//lam_sdf_brick:sdf_mesh_bake_rust",
         "@crates//:schemars",
         "@crates//:serde",
@@ -27,6 +30,14 @@ rust_binary(
     deps = [":lam_sdf"],
 )
 
+rust_binary(
+    name = "bake_cad_bricks",
+    srcs = ["src/bin/bake_cad_bricks.rs"],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [":lam_sdf"],
+)
+
 rust_test(
     name = "bake_reference_bricks_test",
     size = "medium",
@@ -35,6 +46,19 @@ rust_test(
     edition = "2024",
     tags = ["validation"],
     deps = [":lam_sdf"],
+)
+
+rust_test(
+    name = "bake_cad_bricks_test",
+    size = "medium",
+    srcs = ["tests/cad_bricks_tests.rs"],
+    data = ["//validation:cad_brick_test_sources"],
+    edition = "2024",
+    tags = ["validation"],
+    deps = [
+        ":lam_sdf",
+        "//crates/lam-artifacts:lam_artifacts",
+    ],
 )
 
 rust_test(
