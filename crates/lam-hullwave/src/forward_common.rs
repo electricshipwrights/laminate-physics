@@ -66,10 +66,10 @@ impl Drop for AutoreleasePool {
 // ============================================================================
 
 pub(crate) fn default_gmg_rtol() -> f64 {
-    1.0e-6
+    1.0e-5
 }
 pub(crate) fn default_gmg_max_it() -> i32 {
-    120
+    32
 }
 pub(crate) fn default_true() -> bool {
     true
@@ -862,7 +862,12 @@ impl ForwardGridGpu {
                     None
                 };
                 let rhs_ref = brhs_fb.as_ref().unwrap_or(brhs);
-                let fallback_tols = [rtol_f32, rtol_f32.max(2.0e-5), rtol_f32.max(1.0e-4)];
+                let fallback_tols = [
+                    rtol_f32,
+                    rtol_f32.max(1.0e-4),
+                    rtol_f32.max(1.0e-3),
+                    rtol_f32.max(5.0e-3),
+                ];
                 let mut solved = None;
                 let mut last_err = String::new();
                 for &ftol in &fallback_tols {

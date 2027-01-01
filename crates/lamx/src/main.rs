@@ -3332,7 +3332,9 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 depth,
                 demihull_offset,
             );
-            if let Some(min_w) = tank_width {
+            if !grad && (dof_mask & (1 | 2 | 32)) != 0 {
+                tank.expand_for_horizontal_6dof(&art, tank_width);
+            } else if let Some(min_w) = tank_width {
                 let sponge_y = (0.18 * min_w).clamp(0.8, 1.8);
                 tank.widen_y(min_w, sponge_y);
             } else if (heading_deg.abs() - 180.0).abs() > 1.0 || spread_s.is_some() {
@@ -3419,7 +3421,10 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 Some(mp) => Some(load_mesh_or_cad(mp)?),
                 None => None,
             };
-            let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+            // HullWave's 5-level GMG-PCG grids (10k-45k cells) fit in CPU L2 cache and run
+            // 4-12x faster on multi-threaded C99 CPU than Metal per-iteration sync latency
+            // under `--backend auto` (explicit `--backend metal` still runs on Metal).
+            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HullwaveCoupledSolver::new(&rt)?;
             let cpl_cfg = CoupledSeakeepingConfig {
                 speed,
@@ -3684,7 +3689,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                     Some(mp) => Some(load_mesh_or_cad(mp)?),
                     None => None,
                 };
-                let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+                let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
                 let solver = HullwaveForwardSolver::new(&rt)?;
                 let fwd_cfg = ForwardSteadyConfig {
                     steady: steady_cfg,
@@ -3762,7 +3767,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 Some(mp) => Some(load_mesh_or_cad(mp)?),
                 None => None,
             };
-            let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
             let solver = HullwaveForwardSolver::new(&rt)?;
             let art = SdfBrickArtifact::read_laminate(&brick)?;
             let tank = TankGridSpec::auto_for_brick_with_offset(

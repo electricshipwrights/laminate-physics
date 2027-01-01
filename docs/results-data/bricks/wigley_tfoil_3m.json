@@ -2,13 +2,13 @@
   "formatVersion": 2,
   "dims": [
     328,
-    112,
-    168
+    136,
+    176
   ],
   "origin": [
     -1.95,
     0.0,
-    -1.1112002849578857
+    -1.2051838159561157
   ],
   "spacing": [
     0.012,
@@ -18,28 +18,28 @@
   "blockSize": 8,
   "blockDims": [
     41,
-    14,
-    21
+    17,
+    22
   ],
-  "activeBlocks": 774,
+  "activeBlocks": 822,
   "symAxis": 1,
   "symValue": 0.0,
   "band": 0.042,
   "coarse": {
     "dims": [
       164,
-      56,
-      84
+      68,
+      88
     ],
     "origin": [
       -1.95,
       0.0,
-      -1.1112002849578857
+      -1.2051838159561157
     ],
     "spacing": [
       0.02407361963190184,
-      0.02421818181818182,
-      0.024144578313253014
+      0.024179104477611943,
+      0.02413793103448276
     ]
   },
   "frame": {
@@ -49,11 +49,12 @@
     "units": "m"
   },
   "reference": {
-    "name": "wigley_tfoil_3m",
+    "name": "wigley_tfoil_3m_grad_opt",
     "L_m": 3.0,
-    "B_m": 1.65,
-    "T_m": 0.66,
-    "note": "3.0 m deep-draft Wigley hull fitted with tall struts + submerged 1.65 m main T-foil and 1.05 m aft stabilizer at z = -0.64 m"
+    "B_m": 2.15,
+    "T_m": 0.74,
+    "F_m": 0.35,
+    "note": "3.0 m deep-draft offshore Wigley hull fitted with @grad motion-reduction-optimized tandem T-foils (2.15m x 0.16m fwd at x=-0.893m, 1.75m x 0.247m aft at x=+1.320m, z=-0.74m, S=0.72m^2)"
   },
   "compression": "gzip",
   "files": {

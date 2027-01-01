@@ -1788,8 +1788,8 @@ impl SolverSession {
         hydro -> hydro_solver: HydrostaticsSolver [ensure_fast_f64_rt];
         vbs -> vbs_solver: VbsHullSolver [ensure_fast_f64_rt];
         sdf -> sdf_baker: MeshSdfBaker [ensure_gpu_field_rt];
-        hullwave_forward -> hullwave_forward_solver: HullwaveForwardSolver [ensure_gpu_field_rt];
-        hullwave_coupled -> hullwave_coupled_solver: HullwaveCoupledSolver [ensure_gpu_field_rt];
+        hullwave_forward -> hullwave_forward_solver: HullwaveForwardSolver [ensure_fast_f64_rt];
+        hullwave_coupled -> hullwave_coupled_solver: HullwaveCoupledSolver [ensure_fast_f64_rt];
         hullwave -> hullwave_solver: HullwaveGradSolver [ensure_fast_f64_rt];
         hullwave_td -> hullwave_td_solver: HullwaveTdSolver [ensure_fast_f64_rt];
         foil -> foil_solver: FoilVlmSolver [ensure_fast_f64_rt];

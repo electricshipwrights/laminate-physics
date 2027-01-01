@@ -416,7 +416,21 @@ function renderCaseDetails(c, brickMeta) {
   $('caseSummary').textContent = c.summary;
   $('reproCmd').textContent = c.reproCommand;
 
-  // Prominent runtime banner above viewport
+  // Prominent runtime banner above viewport (breaks out @grad optimization time when present)
+  const hasOpt = Number.isFinite(c.optWallS) && c.optWallS > 0;
+  const optGroup = $('runtimeOptGroup');
+  const sep = $('runtimeSep');
+  if (hasOpt) {
+    $('runtimeOptLabel').textContent = c.optLabel ?? '@grad opt';
+    $('runtimeOptValue').textContent = fmtSolveTime(c.optWallS);
+    $('runtimeSimLabel').textContent = c.simLabel ?? 'Final sim';
+    optGroup.hidden = false;
+    sep.hidden = false;
+  } else {
+    $('runtimeSimLabel').textContent = 'Simulation runtime';
+    optGroup.hidden = true;
+    sep.hidden = true;
+  }
   $('runtimeValue').textContent = fmtSolveTime(c.solveWallS);
   const metaParts = [];
   if (c.runtimeNote) {
@@ -650,7 +664,9 @@ function buildCasePickerAndTable(manifest) {
       c.tableRow.regime,
       c.tableRow.keyResult,
       c.tableRow.grid,
-      fmtSolveTime(c.solveWallS),
+      (Number.isFinite(c.optWallS) && c.optWallS > 0)
+        ? `${fmtSolveTime(c.optWallS)} opt · ${fmtSolveTime(c.solveWallS)} sim`
+        : fmtSolveTime(c.solveWallS),
       fmtKB((b?.bytes_gz ?? 0) + c.bytesGz),
     ];
     const labels = ['Case', 'Solver', 'Geometry', 'Regime', 'Key result', 'Grid / Tank', 'Solve time', 'Size (gz)'];

@@ -276,8 +276,11 @@ impl TankGridSpec {
         let nz_eff = nz.max(5);
         let draft_est = (-hm.z_min).max(0.10);
         let h = h_depth.unwrap_or_else(|| (0.45 * l_hull).max(3.5 * draft_est).max(0.8));
-        // Stretch vertical sigma layers toward z = 0 so the hull draft is resolved even on small nz
-        let sig_ratio = if h / (nz_eff as f64) > 0.6 * draft_est {
+        // Stretch vertical sigma layers toward z = 0 so the hull draft is resolved even on small nz,
+        // while avoiding thin high-aspect-ratio top cells on finer vertical grids (`nz >= 9`) in steep waves.
+        let sig_ratio = if nz_eff >= 9 {
+            1.16
+        } else if h / (nz_eff as f64) > 0.6 * draft_est {
             1.42
         } else {
             1.18
@@ -327,6 +330,58 @@ impl TankGridSpec {
             self.sponge_ymax = self.sponge_ymax.max(sponge_y);
             self.nu_max = self.nu_max.max(8.0);
         }
+    }
+
+    /// Expands the uniform core in both `x` and `y` when horizontal 6-DOF drift/broaching
+    /// (surge/sway/yaw) is free so the hull remains inside well-conditioned uniform cells
+    /// with an odd transverse core interval count straddling the keel symmetry plane.
+    pub fn expand_for_horizontal_6dof(&mut self, brick: &SdfBrickArtifact, min_width_m: Option<f64>) {
+        if self.x.len() < 5 || self.y.len() < 5 {
+            return;
+        }
+        let hm = HullBrickMetrics::from_brick(brick);
+        let l_hull = hm.length.max(0.5);
+        let b_hull = hm.beam.max(0.1);
+        let x_mid = 0.5 * (self.x[0] + self.x[self.x.len() - 1]);
+        let y_mid = 0.5 * (self.y[0] + self.y[self.y.len() - 1]);
+        let dx_core = (self.x[self.x.len() / 2] - self.x[self.x.len() / 2 - 1])
+            .abs()
+            .clamp(0.03 * l_hull, 0.06 * l_hull);
+        let dy_target = dx_core.min(0.24 * b_hull).max(0.03);
+
+        let x_lo = (x_mid - 2.30 * l_hull).min(self.x[0]);
+        let x_hi = (x_mid + 2.05 * l_hull).max(self.x[self.x.len() - 1]);
+        self.x = stretched_nodes(
+            x_lo,
+            x_hi,
+            dx_core,
+            (x_mid - 0.90 * l_hull, x_mid + 0.65 * l_hull),
+            1.16,
+        );
+
+        let cur_y_half = 0.5 * (self.y[self.y.len() - 1] - self.y[0]);
+        let y_half = min_width_m
+            .map(|w| 0.5 * w)
+            .unwrap_or(cur_y_half)
+            .max(cur_y_half)
+            .max(1.80 * l_hull);
+        let y_core_half = (0.50 * l_hull).min(0.45 * y_half);
+        // Ensure an odd count of transverse core intervals so nodes straddle y_mid cleanly
+        let ny_raw = (((2.0 * y_core_half) / dy_target).round() as usize).max(5);
+        let ny_odd = if ny_raw % 2 == 0 { ny_raw + 1 } else { ny_raw };
+        let dy_core = (2.0 * y_core_half) / (ny_odd as f64);
+        self.y = stretched_nodes(
+            y_mid - y_half,
+            y_mid + y_half,
+            dy_core,
+            (y_mid - y_core_half, y_mid + y_core_half),
+            1.18,
+        );
+        self.sponge_xmin = self.sponge_xmin.max(0.75 * l_hull);
+        self.sponge_xmax = self.sponge_xmax.max(0.70 * l_hull);
+        self.sponge_ymin = self.sponge_ymin.max(0.55 * l_hull);
+        self.sponge_ymax = self.sponge_ymax.max(0.55 * l_hull);
+        self.nu_max = self.nu_max.max(8.0);
     }
 
     pub fn validate(&self) -> Result<(), String> {
