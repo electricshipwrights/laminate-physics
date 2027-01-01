@@ -640,6 +640,7 @@ def oracle_if2_sdf_stretched_mom_les_predict(sgrid, dims, cfg, helpers):
             sgrid, dims, idx, sc, scm1, scp1, phi2_m, phi2_p, True, helpers,
         )
 
+        da_sq_axes = []
         da_sq = 0.0
         g_rows = []
         for ax in range(3):
@@ -654,7 +655,9 @@ def oracle_if2_sdf_stretched_mom_les_predict(sgrid, dims, cfg, helpers):
             a_m = lerp_py(alpha, cm1[0], op_m)
             a_p = lerp_py(alpha, cp1[0], op_p)
             da_d = (a_p - a_m) * inv_span
-            da_sq += da_d * da_d
+            da_d2 = da_d * da_d
+            da_sq_axes.append(da_d2)
+            da_sq += da_d2
             v_m = u_m_eff[ax] if (op_m > 0.0 or cut_m) else vel_c
             v_p = u_p_eff[ax] if (op_p > 0.0 or cut_p) else vel_c
             g_rows.append([(v_p[j] - v_m[j]) * inv_span for j in range(3)])
@@ -670,14 +673,31 @@ def oracle_if2_sdf_stretched_mom_les_predict(sgrid, dims, cfg, helpers):
             + (g_rows[2][0] + g_rows[0][2]) ** 2
             + (g_rows[2][1] + g_rows[1][2]) ** 2
         )
-        f_fs = 1.0 / (1.0 + 4.0 * d_vol2 * da_sq)
+        d_min2 = d_min * d_min
+        if da_sq > 1.0e-12:
+            d_fs2 = max(
+                (
+                    da_sq_axes[0] * d_c[0] * d_c[0]
+                    + da_sq_axes[1] * d_c[1] * d_c[1]
+                    + da_sq_axes[2] * d_c[2] * d_c[2]
+                )
+                / da_sq,
+                d_min2,
+            )
+        else:
+            d_fs2 = d_min2
+        f_fs = 1.0 / (1.0 + 4.0 * d_fs2 * da_sq)
         co3d = (abs(vel_c[0]) / d_c[0] + abs(vel_c[1]) / d_c[1] + abs(vel_c[2]) / d_c[2]) * dt
         w_quick = f_fs * clamp_py((0.65 - co3d) * 4.0, 0.0, 1.0)
         d_norm = max(cut_wall_normal_width(n_hat, d_c), d_min)
         u_tau, nu_tw, t_hat = spalding_probe(phi, u_ref, n_hat, d_area, d_norm, nu_mol)
         f_rot = min(1.0, om2 / (s2_v + 1.0e-12))
         nu_vreman = vreman_aniso_nu_sgs_py(g_rows, d_c, 0.036) * f_rot
-        nu_new = min(max(nu_vreman, nu_tw) * f_fs, nu_cap)
+        d_vol = math.sqrt(d_vol2)
+        w_bl = clamp_py((4.0 - phi / d_vol) * 0.5, 0.0, 1.0)
+        l_mix = min(0.41 * phi, 0.17 * d_vol)
+        nu_mix = (l_mix * l_mix) * math.sqrt(s2_v + 1.0e-24) * f_rot * w_bl
+        nu_new = min(max(nu_vreman, nu_mix, nu_tw) * f_fs, nu_cap)
 
         mu_c = mu_mol + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, d_min))
         adv_tot, vd_tot, wf_tot, diag_diff = _if_sdf_stretched_mom_axes_py(
