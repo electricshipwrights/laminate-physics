@@ -47,7 +47,13 @@ const state = {
   showFloor: false,
   waveAmpScale: 1.0,
   helmDeg: 18.0,
+  wakeSpeedMps: 7.0,
   demihullOffset: 0.0,
+  // Side-by-side A/B split view
+  splitMode: false,
+  partnerCase: null,
+  partnerBrick: null,
+  partnerTrace: null,
   sliceAxis: 'y',
   sliceOffset: 0.0,
   dxCutcell: 0.04,
@@ -65,6 +71,7 @@ const state = {
 };
 
 let raymarcher = null;
+let raymarcherB = null;
 
 function fmtKB(bytes) {
   if (!Number.isFinite(bytes)) return '—';
@@ -138,13 +145,74 @@ function updateSliceControlsFromBrick() {
   $('dxVal').textContent = `${(state.dxCutcell * 1000).toFixed(0)} mm`;
 }
 
-function computeRenderResolution() {
-  const stage = $('canvasStage');
-  const rect = stage.getBoundingClientRect();
+function isSpeedSweepCase(c = state.activeCase) {
+  return Boolean(c?.speedSweep && Array.isArray(c.speedSweep.points) && c.speedSweep.points.length >= 2);
+}
+
+function evalSpeedSweep(sweep, speedMps) {
+  const pts = sweep?.points;
+  if (!Array.isArray(pts) || pts.length === 0) return null;
+  const u = Math.max(pts[0].speedMps, Math.min(pts[pts.length - 1].speedMps, speedMps));
+  let lo = pts[0], hi = pts[pts.length - 1];
+  for (let i = 0; i < pts.length - 1; i++) {
+    if (u >= pts[i].speedMps && u <= pts[i + 1].speedMps) {
+      lo = pts[i];
+      hi = pts[i + 1];
+      break;
+    }
+  }
+  const span = Math.max(hi.speedMps - lo.speedMps, 1e-6);
+  const t = Math.max(0, Math.min(1, (u - lo.speedMps) / span));
+  const lerp = (k) => (lo[k] ?? 0) + t * ((hi[k] ?? 0) - (lo[k] ?? 0));
+  return {
+    speedMps: u,
+    knots: u * 1.943844,
+    fn: lerp('fn'),
+    rwN: lerp('rwN'),
+    rfN: lerp('rfN'),
+    rtN: lerp('rtN'),
+    peKw: lerp('peKw'),
+    sinkMm: lerp('sinkMm'),
+    trimDeg: lerp('trimDeg'),
+    dryPct: lerp('dryPct'),
+  };
+}
+
+function updateSpeedPanelUI() {
+  const panel = $('speedPanel');
+  if (!panel) return;
+  const sw = state.activeCase?.speedSweep ?? null;
+  if (!sw || !Array.isArray(sw.points) || sw.points.length < 2) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const uMin = sw.points[0].speedMps;
+  const uMax = sw.points[sw.points.length - 1].speedMps;
+  const sl = $('wakeSpeedSlider');
+  if (sl) {
+    sl.min = String(uMin);
+    sl.max = String(uMax);
+    sl.step = '0.1';
+    sl.value = String(state.wakeSpeedMps);
+  }
+  const val = $('wakeSpeedVal');
+  if (val) val.textContent = `${state.wakeSpeedMps.toFixed(1)} m/s`;
+  const note = $('speedPolarNote');
+  const pt = evalSpeedSweep(sw, state.wakeSpeedMps);
+  if (note && pt) {
+    note.textContent =
+      `${pt.knots.toFixed(1)} kt · Fn ${pt.fn.toFixed(2)} · ` +
+      `Rw ${(pt.rwN / 1000).toFixed(2)} kN · RT ${(pt.rtN / 1000).toFixed(2)} kN (${pt.peKw.toFixed(1)} kW) · ` +
+      `dry transom ${pt.dryPct.toFixed(0)}%`;
+  }
+}
+
+function computeRenderResolutionFor(el, isTransient) {
+  const rect = el.getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   let scale = dpr;
   let ssaa = 1;
-  const isSteady = !state.trace || state.trace.frames.length <= 1;
 
   if (state.quality === '0.65') {
     scale = 0.65 * dpr;
@@ -156,18 +224,23 @@ function computeRenderResolution() {
   } else {
     if (state.dragging) {
       scale = 0.65 * dpr;
-    } else if (state.playing && !isSteady) {
-      scale = Math.min(dpr, 1.25);
+    } else if (state.playing && isTransient) {
+      scale = Math.min(dpr, state.splitMode ? 1.0 : 1.25);
     } else if (state.settled) {
       scale = dpr;
-      ssaa = 2;
+      ssaa = state.splitMode ? 1 : 2;
     } else {
       scale = dpr;
     }
   }
-  const width = Math.max(200, Math.round(rect.width * scale));
-  const height = Math.max(140, Math.round(rect.height * scale));
+  const width = Math.max(180, Math.round(rect.width * scale));
+  const height = Math.max(130, Math.round(rect.height * scale));
   return { width, height, ssaa };
+}
+
+function computeRenderResolution() {
+  const isSteady = !state.trace || state.trace.frames.length <= 1 || isSpeedSweepCase();
+  return computeRenderResolutionFor($('stagePaneA') ?? $('canvasStage'), !isSteady);
 }
 
 function evalRudderPolar(polar, helmDeg) {
@@ -222,20 +295,28 @@ function updateRudderPanelUI() {
   }
 }
 
-function currentRenderOptions(override = {}) {
-  const sample = state.trace
-    ? sampleTraceAtTime(state.trace, state.simTime, { interpolate: state.interpolate })
+function buildPaneRenderOptions(c, trace, paneEl, simT, override = {}) {
+  const isSweep = isSpeedSweepCase(c);
+  const queryT = isSweep ? state.wakeSpeedMps : simT;
+  const sample = trace
+    ? sampleTraceAtTime(trace, queryT, { interpolate: isSweep ? true : state.interpolate })
     : null;
   const sliceNormal =
     state.sliceAxis === 'x' ? [1, 0, 0] :
     state.sliceAxis === 'z' ? [0, 0, 1] : [0, 1, 0];
-  const { width, height, ssaa } = computeRenderResolution();
-  const basePw = state.activeCase?.propwash ?? null;
+  const isTransient = Boolean(trace && trace.frames.length > 1 && !isSweep);
+  const { width, height, ssaa } = computeRenderResolutionFor(paneEl, isTransient);
+  const basePw = c?.propwash ?? null;
   const activePw = (state.showFlowFx && basePw)
     ? (basePw.rudder
         ? { ...basePw, rudder: { ...basePw.rudder, helmDeg: state.helmDeg } }
         : basePw)
     : null;
+  const baseWake = c?.wakeFx ?? null;
+  const activeWake = (state.showFlowFx && baseWake)
+    ? (isSweep ? { ...baseWake, speedMps: state.wakeSpeedMps } : baseWake)
+    : null;
+  const envSpeed = isSweep ? state.wakeSpeedMps : (baseWake?.speedMps ?? 1.5);
   return {
     sample,
     opts: {
@@ -247,11 +328,11 @@ function currentRenderOptions(override = {}) {
       distanceScale: state.distanceScale,
       panOffset: state.panOffset,
       cameraMode: state.cameraMode,
-      cameraAnchor: state.activeCase?.cameraAnchor ?? null,
+      cameraAnchor: c?.cameraAnchor ?? state.activeCase?.cameraAnchor ?? null,
       cg: sample ? sample.cg : [0, 0, 0],
       pivot: sample ? sample.pivot : [0, 0, 0],
       quat: sample ? sample.quat : [1, 0, 0, 0],
-      demihullOffset: state.demihullOffset,
+      demihullOffset: trace?.demihullOffset ?? 0.0,
       showWater: state.showWater,
       showLines: state.showLines,
       showFloor: state.showFloor,
@@ -261,103 +342,171 @@ function currentRenderOptions(override = {}) {
       dxCutcell: state.dxCutcell,
       ssaa,
       propwash: activePw,
-      wakeFx: state.showFlowFx ? (state.activeCase?.wakeFx ?? null) : null,
-      envMotion: (state.showEnv && state.activeCase?.wakeFx)
+      wakeFx: activeWake,
+      envMotion: (state.showEnv && baseWake)
         ? {
             enabled: true,
-            speedMps: state.activeCase.wakeFx.speedMps ?? 1.5,
-            ...(state.activeCase.envMotion ?? {}),
+            speedMps: envSpeed,
+            ...(c?.envMotion ?? {}),
           }
         : null,
-      simTime: state.simTime,
+      simTime: isSweep ? 0.0 : simT,
       ...override,
     },
   };
 }
 
-function renderOnce(override = {}) {
-  if (!raymarcher || !state.brick) return null;
-  const { sample, opts } = currentRenderOptions(override);
+function currentRenderOptions(override = {}) {
+  return buildPaneRenderOptions(
+    state.activeCase,
+    state.trace,
+    $('stagePaneA') ?? $('canvasStage'),
+    state.simTime,
+    override,
+  );
+}
+
+function renderPane(rm, c, trace, paneEl, simT, override = {}) {
+  const { sample, opts } = buildPaneRenderOptions(c, trace, paneEl, simT, override);
 
   if (sample && sample.waveA && state.showWater) {
-    raymarcher.setWavePair(
+    rm.setWavePair(
       sample.waveA,
       sample.waveB,
       sample.waveBlend,
-      state.trace?.globalMaxAbsEta ?? 0,
+      trace?.globalMaxAbsEta ?? 0,
     );
   } else {
-    raymarcher.clearWave();
+    rm.clearWave();
   }
 
   if (state.showFlowFx && sample && sample.volA) {
-    raymarcher.setVolumePair(
+    rm.setVolumePair(
       sample.volA,
       sample.volB,
       sample.volBlend,
-      state.activeCase?.volParams ?? null,
+      c?.volParams ?? null,
     );
   } else {
-    raymarcher.clearVolume();
+    rm.clearVolume();
   }
 
-  if (state.showFlowFx && state.trace && state.activeCase?.vortexRibbons) {
+  if (state.showFlowFx && trace && c?.vortexRibbons) {
     const ribbonData = buildFoilRibbonTexData(
-      state.trace,
-      state.simTime,
-      state.activeCase.vortexRibbons,
+      trace,
+      simT,
+      c.vortexRibbons,
       { interpolate: state.interpolate },
     );
-    raymarcher.setVortexRibbons(ribbonData);
+    rm.setVortexRibbons(ribbonData);
   } else {
-    raymarcher.clearVortexRibbons();
+    rm.clearVortexRibbons();
   }
 
-  const info = raymarcher.render(opts);
+  const info = rm.render(opts);
+  return { sample, opts, info };
+}
 
+function formatShortDofHud(c, sample) {
+  if (!sample) return '—';
+  if (c?.readoutKind === 'prop') {
+    return `T ${(sample.fx_n ?? 0).toFixed(0)} N · Helm ${state.helmDeg > 0 ? '+' : ''}${state.helmDeg.toFixed(0)}°`;
+  }
+  const [r, p] = sample.rpyDeg;
+  const dz = (sample.cg[2] - (sample.pivot?.[2] ?? 0)) * 1000;
+  return `Heave ${dz >= 0 ? '+' : ''}${dz.toFixed(0)} mm · Pitch ${p >= 0 ? '+' : ''}${p.toFixed(1)}° · Roll ${r >= 0 ? '+' : ''}${r.toFixed(1)}°`;
+}
+
+function renderOnce(override = {}) {
+  if (!raymarcher || !state.brick) return null;
+  const { sample, opts, info } = renderPane(
+    raymarcher,
+    state.activeCase,
+    state.trace,
+    $('stagePaneA') ?? $('canvasStage'),
+    state.simTime,
+    override,
+  );
+
+  const isSweep = isSpeedSweepCase();
   if (sample) {
     const [r, p, y] = sample.rpyDeg;
     const [cx, cy, cz] = sample.cg;
     const [px, py, pz] = sample.pivot ?? [0, 0, 0];
     const dx = cx - px, dy = cy - py, dz = cz - pz;
     const nFrames = state.trace.frames.length;
-    if (nFrames > 1) {
+    if (isSweep) {
+      const pt = evalSpeedSweep(state.activeCase.speedSweep, state.wakeSpeedMps);
+      $('timeReadout').textContent = pt
+        ? `Steady U = ${pt.speedMps.toFixed(1)} m/s (${pt.knots.toFixed(1)} kt · Fn = ${pt.fn.toFixed(2)})`
+        : `Steady U = ${state.wakeSpeedMps.toFixed(1)} m/s`;
+      $('sceneTag').textContent = pt
+        ? `${pt.speedMps.toFixed(1)} m/s · Fn ${pt.fn.toFixed(2)}`
+        : 'Steady 2-DOF';
+      $('dofReadout').textContent = pt
+        ? `Squat ${pt.sinkMm >= 0 ? '+' : ''}${pt.sinkMm.toFixed(1)} mm · Trim ${pt.trimDeg >= 0 ? '+' : ''}${pt.trimDeg.toFixed(2)}° · ` +
+          `Rw ${(pt.rwN / 1000).toFixed(2)} kN · Rf ${(pt.rfN / 1000).toFixed(2)} kN · RT ${(pt.rtN / 1000).toFixed(2)} kN (${pt.peKw.toFixed(1)} kW)`
+        : `Squat ${(dz * 1000).toFixed(1)} mm · Trim ${p >= 0 ? '+' : ''}${p.toFixed(2)}°`;
+    } else if (nFrames > 1) {
       $('timeReadout').textContent = state.activeCase?.readoutKind === 'prop'
         ? `Visual rev ${(sample.t_s / 1.2).toFixed(2)} · frame ${sample.frameIdx + 1}/${nFrames}`
         : `t = ${sample.t_s.toFixed(2)} s · frame ${sample.frameIdx + 1}/${nFrames}`;
       $('timeSlider').value = String(sample.t_s);
+      if (state.activeCase?.readoutKind === 'prop') {
+        const shaftDeg = ((r % 360) + 360) % 360;
+        const rud = state.activeCase?.propwash?.rudder;
+        const rf = rud ? evalRudderPolar(rud.polar, state.helmDeg) : null;
+        const rudStr = rud
+          ? (rf
+              ? ` · Helm ${state.helmDeg > 0 ? '+' : ''}${state.helmDeg.toFixed(0)}° (Fy ${rf.fyN >= 0 ? '+' : ''}${rf.fyN.toFixed(0)} N, Fx ${rf.fxN.toFixed(0)} N)`
+              : ` · Helm ${state.helmDeg > 0 ? '+' : ''}${state.helmDeg.toFixed(0)}°`)
+          : '';
+        $('dofReadout').textContent =
+          `Shaft ${shaftDeg.toFixed(0)}° · Thrust ${(sample.fx_n ?? 0).toFixed(1)} N · Torque ${(sample.fz_n ?? 0).toFixed(2)} N·m${rudStr}`;
+      } else {
+        const fStr = sample.fx_n != null
+          ? ` · Fx ${sample.fx_n.toFixed(1)} N · Fz ${(sample.fz_n ?? 0).toFixed(1)} N`
+          : '';
+        const hasHoriz = state.trace.frames.some(f => Math.abs(f.cg[0] - (f.pivot?.[0] ?? 0)) > 1e-3 || Math.abs(f.cg[1] - (f.pivot?.[1] ?? 0)) > 1e-3);
+        const hasYaw = state.trace.frames.some(f => Math.abs(f.rpyDeg[2]) > 0.05);
+        const posStr = hasHoriz
+          ? `Surge ${(dx * 1000 >= 0 ? '+' : '')}${(dx * 1000).toFixed(0)} · Sway ${(dy * 1000 >= 0 ? '+' : '')}${(dy * 1000).toFixed(0)} · Heave ${(dz * 1000 >= 0 ? '+' : '')}${(dz * 1000).toFixed(1)} mm`
+          : `Heave ${(dz * 1000 >= 0 ? '+' : '')}${(dz * 1000).toFixed(1)} mm`;
+        const yawStr = hasYaw ? ` · Yaw ${(y >= 0 ? '+' : '')}${y.toFixed(1)}°` : '';
+        $('dofReadout').textContent =
+          `${posStr} · Pitch ${(p >= 0 ? '+' : '')}${p.toFixed(2)}° · Roll ${(r >= 0 ? '+' : '')}${r.toFixed(2)}°${yawStr}${fStr}`;
+      }
     } else {
       $('timeReadout').textContent = 'Steady 2-DOF equilibrium';
-    }
-    if (state.activeCase?.readoutKind === 'prop') {
-      const shaftDeg = ((r % 360) + 360) % 360;
-      const rud = state.activeCase?.propwash?.rudder;
-      const rf = rud ? evalRudderPolar(rud.polar, state.helmDeg) : null;
-      const rudStr = rud
-        ? (rf
-            ? ` · Helm ${state.helmDeg > 0 ? '+' : ''}${state.helmDeg.toFixed(0)}° (Fy ${rf.fyN >= 0 ? '+' : ''}${rf.fyN.toFixed(0)} N, Fx ${rf.fxN.toFixed(0)} N)`
-            : ` · Helm ${state.helmDeg > 0 ? '+' : ''}${state.helmDeg.toFixed(0)}°`)
-        : '';
-      $('dofReadout').textContent =
-        `Shaft ${shaftDeg.toFixed(0)}° · Thrust ${(sample.fx_n ?? 0).toFixed(1)} N · Torque ${(sample.fz_n ?? 0).toFixed(2)} N·m${rudStr}`;
-    } else {
-      const fStr = sample.fx_n != null
-        ? ` · Fx ${sample.fx_n.toFixed(1)} N · Fz ${(sample.fz_n ?? 0).toFixed(1)} N`
-        : '';
-      const hasHoriz = state.trace.frames.some(f => Math.abs(f.cg[0] - (f.pivot?.[0] ?? 0)) > 1e-3 || Math.abs(f.cg[1] - (f.pivot?.[1] ?? 0)) > 1e-3);
-      const hasYaw = state.trace.frames.some(f => Math.abs(f.rpyDeg[2]) > 0.05);
-      const posStr = hasHoriz
-        ? `Surge ${(dx * 1000 >= 0 ? '+' : '')}${(dx * 1000).toFixed(0)} · Sway ${(dy * 1000 >= 0 ? '+' : '')}${(dy * 1000).toFixed(0)} · Heave ${(dz * 1000 >= 0 ? '+' : '')}${(dz * 1000).toFixed(1)} mm`
-        : `Heave ${(dz * 1000 >= 0 ? '+' : '')}${(dz * 1000).toFixed(1)} mm`;
-      const yawStr = hasYaw ? ` · Yaw ${(y >= 0 ? '+' : '')}${y.toFixed(1)}°` : '';
-      $('dofReadout').textContent =
-        `${posStr} · Pitch ${(p >= 0 ? '+' : '')}${p.toFixed(2)}° · Roll ${(r >= 0 ? '+' : '')}${r.toFixed(2)}°${yawStr}${fStr}`;
+      $('dofReadout').textContent = `Heave ${(dz * 1000).toFixed(1)} mm · Pitch ${(p >= 0 ? '+' : '')}${p.toFixed(2)}°`;
     }
   }
 
-  $('hudText').textContent =
-    `${opts.width}×${opts.height}${opts.ssaa >= 2 ? ' · 2×SSAA' : ''} · ${state.mode} · ` +
-    `az ${state.azimuthDeg.toFixed(0)}° el ${state.elevationDeg.toFixed(0)}°`;
+  $('hudText').textContent = state.splitMode
+    ? formatShortDofHud(state.activeCase, sample)
+    : (`${opts.width}×${opts.height}${opts.ssaa >= 2 ? ' · 2×SSAA' : ''} · ${state.mode} · ` +
+       `az ${state.azimuthDeg.toFixed(0)}° el ${state.elevationDeg.toFixed(0)}°`);
+
+  // Render synced right pane B when in Side-by-side A/B split mode
+  if (state.splitMode && raymarcherB && state.partnerCase && state.partnerBrick && state.partnerTrace) {
+    const t0A = state.trace?.frames?.[0]?.t_s ?? 0;
+    const durA = Math.max(traceDuration(state.trace), 1e-4);
+    const t0B = state.partnerTrace.frames?.[0]?.t_s ?? 0;
+    const durB = traceDuration(state.partnerTrace);
+    // Use exact matched physical timestamp when durations match, else match normalized phase (e.g. VLM rev vs CFD time)
+    const simTB = (Math.abs(durA - durB) < 0.25 * Math.max(durA, durB, 0.1))
+      ? Math.max(t0B, Math.min(t0B + durB, state.simTime))
+      : (t0B + Math.max(0, Math.min(1, (state.simTime - t0A) / durA)) * durB);
+    const resB = renderPane(
+      raymarcherB,
+      state.partnerCase,
+      state.partnerTrace,
+      $('stagePaneB'),
+      simTB,
+      override,
+    );
+    $('hudTextB').textContent = formatShortDofHud(state.partnerCase, resB.sample);
+  }
 
   drawTelemetryPlot(sample);
   return info;
@@ -389,8 +538,18 @@ function drawTelemetryPlot(activeSample = null) {
   ctx.fillStyle = dark ? '#0a0e14' : '#ffffff';
   ctx.fillRect(0, 0, w, h);
 
+  const isSweep = isSpeedSweepCase();
+  const plotSelect = $('plotSeriesSelect');
+  if (plotSelect) plotSelect.hidden = isSweep;
+
   let series;
-  if (state.plotSeries === 'translation') {
+  if (isSweep) {
+    const pts = state.activeCase.speedSweep.points;
+    series = [
+      { label: 'Total RT (kN)', color: dark ? '#38bdf8' : '#0284c7', vals: pts.map(p => p.rtN / 1000) },
+      { label: 'Wave Rw (kN)', color: dark ? '#fb923c' : '#c2410c', vals: pts.map(p => p.rwN / 1000) },
+    ];
+  } else if (state.plotSeries === 'translation') {
     const p0 = frames[0].pivot;
     const hasHoriz = frames.some(f => Math.abs(f.cg[0] - p0[0]) > 1e-3 || Math.abs(f.cg[1] - p0[1]) > 1e-3);
     series = [
@@ -468,7 +627,7 @@ function drawTelemetryPlot(activeSample = null) {
     lx += (s.label.length * 6.8 + 14) * dpr;
   }
 
-  const curT = activeSample ? activeSample.t_s : state.simTime;
+  const curT = isSweep ? state.wakeSpeedMps : (activeSample ? activeSample.t_s : state.simTime);
   const px = ml + Math.max(0, Math.min(1, (curT - t0) / tSpan)) * pw;
   ctx.strokeStyle = dark ? '#e6edf3' : '#0f172a';
   ctx.lineWidth = 1.3 * dpr;
@@ -547,13 +706,16 @@ function renderCaseDetails(c, brickMeta) {
   $('runtimeMeta').textContent = metaParts.join(' · ');
 
   const cmpBtn = $('compareBtn');
+  const splitBtn = $('splitBtn');
   if (c.compareWith && c.compareLabel) {
     cmpBtn.textContent = c.compareLabel;
     cmpBtn.dataset.targetCase = c.compareWith;
     cmpBtn.hidden = false;
+    if (splitBtn) splitBtn.hidden = false;
   } else {
     cmpBtn.hidden = true;
     delete cmpBtn.dataset.targetCase;
+    if (splitBtn) splitBtn.hidden = true;
   }
 
   const dl = $('caseMetrics');
@@ -586,6 +748,96 @@ function syncCaseButtons() {
     const isSel = btn.dataset.caseId === activeId;
     btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
     btn.classList.toggle('is-active', isSel);
+  }
+}
+
+function applySplitLayoutUI() {
+  const stage = $('canvasStage');
+  const paneB = $('stagePaneB');
+  const lblA = $('paneLabelA');
+  const lblB = $('paneLabelB');
+  const splitBtn = $('splitBtn');
+  const active = Boolean(state.splitMode && state.partnerCase && state.partnerBrick && state.partnerTrace);
+  stage?.classList.toggle('split-mode', active);
+  if (paneB) paneB.hidden = !active;
+  if (lblA) {
+    lblA.hidden = !active;
+    if (active && state.activeCase) {
+      lblA.textContent = `${state.activeCase.shortTitle} · ${fmtSolveTime(state.activeCase.solveWallS)}`;
+    }
+  }
+  if (lblB && active && state.partnerCase) {
+    lblB.textContent = `${state.partnerCase.shortTitle} · ${fmtSolveTime(state.partnerCase.solveWallS)}`;
+  }
+  if ($('sceneTagB') && active && state.partnerTrace) {
+    $('sceneTagB').textContent = state.partnerTrace.frames.length > 1
+      ? `${state.partnerTrace.frames.length} frames`
+      : 'Steady';
+  }
+  if (splitBtn) {
+    splitBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    splitBtn.textContent = active ? 'Single view' : 'Side-by-side';
+  }
+}
+
+async function setSplitMode(enabled, { updateUrl = true } = {}) {
+  const c = state.activeCase;
+  if (!enabled || !c?.compareWith) {
+    state.splitMode = false;
+    state.partnerCase = null;
+    state.partnerBrick = null;
+    state.partnerTrace = null;
+    applySplitLayoutUI();
+    if (updateUrl) {
+      const u = new URL(window.location.href);
+      u.searchParams.delete('split');
+      window.history.replaceState(null, '', u.toString());
+    }
+    requestRender(false);
+    return;
+  }
+
+  const partner = state.manifest?.cases.find((x) => x.id === c.compareWith);
+  if (!partner) return;
+
+  const reqId = state.loadReqId;
+  const cachedBoth = brickCache.has(partner.brickUrl) && traceCache.has(partner.traceUrl);
+  if (!cachedBoth) {
+    const pBrickInfo = state.manifest.bricks[partner.brickId];
+    setLoading(true, `Fetching ${partner.shortTitle} for side-by-side (${fmtKB((pBrickInfo?.bytes_gz ?? 0) + partner.bytesGz)} gz)…`);
+  }
+
+  try {
+    const [pBrick, pTrace] = await Promise.all([
+      fetchCachedBrick(partner.brickUrl, partner.brickId),
+      fetchCachedTrace(partner.traceUrl),
+    ]);
+    if (reqId !== state.loadReqId) return;
+
+    if (!raymarcherB) {
+      raymarcherB = new WebGLSdfRaymarcher($('glCanvasB'));
+    }
+    raymarcherB.setBrick(pBrick, null);
+    state.partnerCase = partner;
+    state.partnerBrick = pBrick;
+    state.partnerTrace = pTrace;
+    state.splitMode = true;
+    applySplitLayoutUI();
+    if (updateUrl) {
+      const u = new URL(window.location.href);
+      u.searchParams.set('split', '1');
+      window.history.replaceState(null, '', u.toString());
+    }
+    setLoading(false);
+    state.settled = false;
+    requestRender(false);
+  } catch (err) {
+    if (reqId === state.loadReqId) {
+      setLoading(false);
+      state.splitMode = false;
+      applySplitLayoutUI();
+      showError(`Could not open side-by-side view for "${partner.shortTitle}": ${err.message ?? err}`);
+    }
   }
 }
 
@@ -669,6 +921,9 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
     state.helmDeg = c.propwash?.rudder?.helmDeg ?? 18.0;
     updateRudderPanelUI();
 
+    state.wakeSpeedMps = c.speedSweep?.defaultSpeedMps ?? 7.0;
+    updateSpeedPanelUI();
+
     if (!savedCam) {
       state.showWater = c.defaultShowWater !== false;
       $('waterChk').checked = state.showWater;
@@ -680,7 +935,8 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
     raymarcher.setBrick(brick, null);
     updateSliceControlsFromBrick();
 
-    const isTransient = trace.frames.length > 1;
+    const isSweep = isSpeedSweepCase(c);
+    const isTransient = trace.frames.length > 1 && !isSweep;
     const urlParams = new URLSearchParams(window.location.search);
     const startPaused = urlParams.get('paused') === '1';
     state.playing = savedCam ? (isTransient && savedCam.playing) : (isTransient && !startPaused);
@@ -720,9 +976,22 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
 
     $('playbackControls').hidden = !isTransient;
     $('playBtn').textContent = state.playing ? 'Pause' : 'Play';
-    $('sceneTag').textContent = isTransient ? `${trace.frames.length} CFD frames` : 'Steady 2-DOF';
+    $('sceneTag').textContent = isTransient
+      ? `${trace.frames.length} CFD frames`
+      : (isSweep ? `${state.wakeSpeedMps.toFixed(1)} m/s` : 'Steady 2-DOF');
 
-    setLoading(false);
+    const wantSplit = Boolean(c.compareWith) && (state.splitMode || urlParams.get('split') === '1');
+    if (wantSplit) {
+      await setSplitMode(true, { updateUrl: false });
+      if (reqId !== state.loadReqId) return;
+    } else {
+      state.splitMode = false;
+      state.partnerCase = null;
+      state.partnerBrick = null;
+      state.partnerTrace = null;
+      applySplitLayoutUI();
+      setLoading(false);
+    }
     state.settled = false;
     requestRender(false);
   } catch (err) {
@@ -871,12 +1140,16 @@ function bindUI() {
     requestRender(false);
   });
 
-  // Paired A/B comparison toggle (preserves exact camera angle & simulation timestamp)
+  // Paired A/B comparison toggle & side-by-side split mode
   $('compareBtn').addEventListener('click', () => {
     const target = $('compareBtn').dataset.targetCase;
     if (target) {
       selectCase(target, { preserveViewAndTime: true });
     }
+  });
+
+  $('splitBtn')?.addEventListener('click', () => {
+    setSplitMode(!state.splitMode);
   });
 
   // Category filter buttons
@@ -948,6 +1221,27 @@ function bindUI() {
     $('waveAmpVal').textContent = `${state.waveAmpScale.toFixed(2)}×`;
     requestRender(false);
   });
+
+  $('wakeSpeedSlider')?.addEventListener('input', (e) => {
+    state.wakeSpeedMps = Number(e.target.value);
+    updateSpeedPanelUI();
+    requestRender(false);
+  });
+
+  for (const btn of document.querySelectorAll('[data-wake-speed]')) {
+    btn.addEventListener('click', () => {
+      const sw = state.activeCase?.speedSweep;
+      const pts = sw?.points ?? [];
+      const u = Number(btn.dataset.wakeSpeed);
+      if (pts.length >= 2) {
+        state.wakeSpeedMps = Math.max(pts[0].speedMps, Math.min(pts[pts.length - 1].speedMps, u));
+      } else {
+        state.wakeSpeedMps = u;
+      }
+      updateSpeedPanelUI();
+      requestRender(false);
+    });
+  }
 
   $('helmSlider')?.addEventListener('input', (e) => {
     state.helmDeg = Number(e.target.value);
@@ -1022,7 +1316,7 @@ function bindUI() {
     drawTelemetryPlot();
   });
 
-  // Click/drag on telemetry plot scrubs time
+  // Click/drag on telemetry plot scrubs time (or speed on steady wake sweeps)
   const plotCanvas = $('plotCanvas');
   let scrubbingPlot = false;
   const scrubPlotAt = (clientX) => {
@@ -1031,6 +1325,12 @@ function bindUI() {
     const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(rect.width, 1)));
     const t0 = state.trace.frames[0].t_s;
     const dur = traceDuration(state.trace);
+    if (isSpeedSweepCase()) {
+      state.wakeSpeedMps = Math.round((t0 + frac * dur) * 10) / 10;
+      updateSpeedPanelUI();
+      requestRender(false);
+      return;
+    }
     state.playing = false;
     $('playBtn').textContent = 'Play';
     state.simTime = t0 + frac * dur;
@@ -1094,7 +1394,7 @@ function tick(nowMs) {
   const dt = state.lastFrameMs > 0 ? Math.min(0.1, (nowMs - state.lastFrameMs) / 1000) : 0;
   state.lastFrameMs = nowMs;
 
-  if (state.playing && state.trace && state.trace.frames.length > 1) {
+  if (state.playing && state.trace && state.trace.frames.length > 1 && !isSpeedSweepCase()) {
     const dur = traceDuration(state.trace);
     if (dur > 1e-6) {
       const t0 = state.trace.frames[0].t_s;

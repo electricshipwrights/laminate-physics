@@ -108,6 +108,12 @@
     font: 12.5px/1.3 var(--mono);
     color: var(--mut);
   }
+  .compare-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
   .compare-btn {
     font: 600 13px/1.2 var(--sans);
     padding: 7px 12px;
@@ -120,6 +126,23 @@
   }
   .compare-btn:hover { filter: brightness(0.96); }
   .compare-btn[hidden] { display: none; }
+  .split-btn {
+    font: 600 12.5px/1.2 var(--sans);
+    padding: 7px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .split-btn:hover { border-color: var(--accent); color: var(--accent-ink); }
+  .split-btn[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+  .split-btn[hidden] { display: none; }
   .canvas-stage {
     position: relative;
     width: 100%;
@@ -129,13 +152,51 @@
     cursor: grab;
     touch-action: none;
     user-select: none;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .canvas-stage.split-mode {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+    background: var(--line);
+    aspect-ratio: 16 / 8.5;
+  }
+  @media (max-width: 720px) {
+    .canvas-stage.split-mode {
+      grid-template-columns: minmax(0, 1fr);
+      aspect-ratio: auto;
+    }
+    .canvas-stage.split-mode .stage-pane {
+      aspect-ratio: 16 / 10;
+    }
   }
   .canvas-stage:active { cursor: grabbing; }
-  .canvas-stage canvas {
+  .stage-pane {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 240px;
+    background: #0d1624;
+    overflow: hidden;
+  }
+  .stage-pane[hidden] { display: none; }
+  .stage-pane canvas {
     display: block;
     width: 100%;
     height: 100%;
   }
+  .pane-label {
+    position: absolute;
+    left: 10px;
+    top: 8px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(10, 15, 24, 0.78);
+    color: #f8fafc;
+    font: 600 11.5px/1.3 var(--sans);
+    pointer-events: none;
+  }
+  .pane-label[hidden] { display: none; }
   .stage-hud {
     position: absolute;
     left: 10px;
@@ -434,13 +495,25 @@
             </span>
             <span class="runtime-meta" id="runtimeMeta"></span>
           </div>
-          <button id="compareBtn" class="compare-btn" type="button" hidden></button>
+          <div class="compare-actions">
+            <button id="splitBtn" class="split-btn" type="button" hidden aria-pressed="false">Side-by-side</button>
+            <button id="compareBtn" class="compare-btn" type="button" hidden></button>
+          </div>
         </div>
 
         <div class="canvas-stage" id="canvasStage">
-          <canvas id="glCanvas"></canvas>
-          <div class="stage-badge-top" id="sceneTag">—</div>
-          <div class="stage-hud" id="hudText">Initializing WebGL2…</div>
+          <div class="stage-pane" id="stagePaneA">
+            <canvas id="glCanvas"></canvas>
+            <div class="pane-label" id="paneLabelA" hidden>—</div>
+            <div class="stage-badge-top" id="sceneTag">—</div>
+            <div class="stage-hud" id="hudText">Initializing WebGL2…</div>
+          </div>
+          <div class="stage-pane" id="stagePaneB" hidden>
+            <canvas id="glCanvasB"></canvas>
+            <div class="pane-label" id="paneLabelB">—</div>
+            <div class="stage-badge-top" id="sceneTagB">—</div>
+            <div class="stage-hud" id="hudTextB">—</div>
+          </div>
           <div class="loading-overlay" id="loadingOverlay">
             <span id="loadingLabel">Loading manifest…</span>
           </div>
@@ -512,6 +585,21 @@
             <input id="waveAmpSlider" type="range" min="0" max="3.5" step="0.05" value="1.0">
             <span id="waveAmpVal" class="ctrl-val">1.00&times;</span>
           </div>
+        </div>
+
+        <div class="ctrl-card" id="speedPanel" hidden>
+          <h3>Vessel speed (steady wake)</h3>
+          <div class="ctrl-row">
+            <label for="wakeSpeedSlider">Speed</label>
+            <input id="wakeSpeedSlider" type="range" min="3.0" max="8.0" step="0.1" value="7.0">
+            <span id="wakeSpeedVal" class="ctrl-val">7.0 m/s</span>
+          </div>
+          <div class="preset-grid" id="speedPresets">
+            <button type="button" class="sm-btn" data-wake-speed="3.0">3 m/s</button>
+            <button type="button" class="sm-btn" data-wake-speed="5.0">5 m/s</button>
+            <button type="button" class="sm-btn" data-wake-speed="7.0">7 m/s</button>
+          </div>
+          <p class="ctrl-note" id="speedPolarNote">Drag to sweep speed across precomputed nonlinear HullWave equilibria.</p>
         </div>
 
         <div class="ctrl-card" id="rudderPanel" hidden>

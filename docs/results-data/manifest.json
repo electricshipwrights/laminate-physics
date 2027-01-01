@@ -1,5 +1,5 @@
 {
-  "version": 13,
+  "version": 14,
   "generatedBy": "lamx",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
@@ -67,7 +67,7 @@
   "cases": [
     {
       "id": "nootka-hullwave",
-      "title": "Nootka Princess Kelvin Wake (20 t, 7.0 m/s)",
+      "title": "Nootka Princess Kelvin Wake (20 t, 3\u20138 m/s Speed Sweep)",
       "shortTitle": "Nootka Kelvin Wake",
       "category": "hullwave",
       "categoryLabel": "HullWave",
@@ -76,7 +76,7 @@
       "brickId": "nootka_20t",
       "brickUrl": "results-data/bricks/nootka_20t.json",
       "traceUrl": "results-data/traces/nootka_hullwave.6dof.json",
-      "bytesGz": 3133,
+      "bytesGz": 20913,
       "solveWallS": 6.4,
       "simDurationS": 0.0,
       "tankWidthM": 20.2,
@@ -88,7 +88,7 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Steady nonlinear sigma-grid potential flow with free 2-DOF sinkage, bow-up running trim, and dry-transom ventilation on the full-scale 13.1 m (43 ft) Nootka Princess cruiser imported from Rhino NURBS (.3dm, 70 faces) at 20.0 t displacement and U = 7.0 m/s (13.6 kt, Fn = 0.653).",
+      "summary": "Steady nonlinear sigma-grid potential flow with free 2-DOF sinkage, bow-up running trim, and dry-transom ventilation on the full-scale 13.1 m (43 ft) Nootka Princess cruiser (20.0 t) swept across 6 speeds from U = 3.0 to 8.0 m/s (5.8\u201315.6 kt, Fn = 0.28\u20130.75). Drag the Speed slider at right (or the drag curve below) to watch the cruiser squat -133 mm into its hull-speed hump wave at 6 m/s, ventilate its transom, and climb out onto a 94\u2013100% dry transom at 7\u20138 m/s.",
       "reproCommand": "lamx hullwave steady nootka_20t.json --mesh nootka_20t.stl --speed 7.0 --depth 25.0 --cells-per-len 24 --nz 8 --yaw180 --transom-mode auto --free-2dof --mass 20000 --wetted-area 49.49 --length 11.73 --wave-out nootka_hw",
       "metrics": [
         {
@@ -96,12 +96,12 @@
           "value": "13.13 \u00d7 4.44 m (L_wl 11.73 m, T 1.12 m) \u00b7 20.0 t"
         },
         {
-          "label": "Speed / Fn",
-          "value": "7.0 m/s (13.6 kt \u00b7 Fn = 0.653)"
+          "label": "Speed sweep / Fn",
+          "value": "3.0\u20138.0 m/s (5.8\u201315.6 kt \u00b7 Fn = 0.28\u20130.75)"
         },
         {
-          "label": "Drag / Eff. Power",
-          "value": "Rw 13.92 kN \u00b7 Rf 2.60 kN \u00b7 R_T 16.52 kN (P_E 115.7 kW)"
+          "label": "Drag at 7 m/s (3..8)",
+          "value": "R_T 16.5 kN (115.6 kW) \u00b7 sweep 2.45..16.5 kN"
         },
         {
           "label": "2-DOF squat / trim",
@@ -132,11 +132,83 @@
         "buoyRadius": 0.42,
         "shoreDist": 240.0,
         "shoreHeight": 28.0
+      },
+      "runtimeNote": "6 speeds (3..8 m/s) in 27.1 s \u00b7 5.8 s at 7 m/s",
+      "speedSweep": {
+        "defaultSpeedMps": 7.0,
+        "points": [
+          {
+            "speedMps": 3.0,
+            "fn": 0.28,
+            "rwN": 1906.8,
+            "rfN": 543.3,
+            "rtN": 2450.1,
+            "peKw": 7.35,
+            "sinkMm": -10.6,
+            "trimDeg": 0.15,
+            "dryPct": 0.0
+          },
+          {
+            "speedMps": 4.0,
+            "fn": 0.373,
+            "rwN": 3595.0,
+            "rfN": 923.8,
+            "rtN": 4518.8,
+            "peKw": 18.08,
+            "sinkMm": -20.9,
+            "trimDeg": 0.37,
+            "dryPct": 0.0
+          },
+          {
+            "speedMps": 5.0,
+            "fn": 0.466,
+            "rwN": 6142.7,
+            "rfN": 1395.3,
+            "rtN": 7538.0,
+            "peKw": 37.69,
+            "sinkMm": -36.2,
+            "trimDeg": 0.7,
+            "dryPct": 19.0
+          },
+          {
+            "speedMps": 6.0,
+            "fn": 0.559,
+            "rwN": 10296.1,
+            "rfN": 1955.1,
+            "rtN": 12251.2,
+            "peKw": 73.51,
+            "sinkMm": -132.5,
+            "trimDeg": 1.06,
+            "dryPct": 48.0
+          },
+          {
+            "speedMps": 7.0,
+            "fn": 0.653,
+            "rwN": 13918.1,
+            "rfN": 2601.2,
+            "rtN": 16519.4,
+            "peKw": 115.64,
+            "sinkMm": -39.2,
+            "trimDeg": 1.77,
+            "dryPct": 94.0
+          },
+          {
+            "speedMps": 8.0,
+            "fn": 0.746,
+            "rwN": 8287.7,
+            "rfN": 3331.8,
+            "rtN": 11619.5,
+            "peKw": 92.96,
+            "sinkMm": -35.6,
+            "trimDeg": -0.16,
+            "dryPct": 100.0
+          }
+        ]
       }
     },
     {
       "id": "larry-catamaran-hullwave",
-      "title": "Larry 7.25 m Catamaran Tunnel Wake (2.0 t, 7.0 m/s)",
+      "title": "Larry 7.25 m Catamaran Tunnel Wake (2.0 t, 3\u20137 m/s Speed Sweep)",
       "shortTitle": "Larry Catamaran Wake",
       "category": "hullwave",
       "categoryLabel": "HullWave",
@@ -145,7 +217,7 @@
       "brickId": "larry_2t",
       "brickUrl": "results-data/bricks/larry_2t.json",
       "traceUrl": "results-data/traces/larry_catamaran_hullwave.6dof.json",
-      "bytesGz": 3723,
+      "bytesGz": 20107,
       "solveWallS": 3.9,
       "simDurationS": 0.0,
       "tankWidthM": 11.5,
@@ -157,7 +229,7 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Full-scale 7.25 m (24 ft) Larry bridgedeck power catamaran imported from Rhino NURBS (.3dm, 60 faces) at 2.0 t displacement (L_wl = 6.46 m, B = 2.56 m, T = 0.39 m) advancing at U = 7.0 m/s (13.6 kt, Fn = 0.879). Converges to 3.2e-5 m RMS in 29 iterations (3.90 s) with 100% dry transoms, +1.40\u00b0 bow-up running trim, and a 330 mm peak-to-trough tunnel wake.",
+      "summary": "Full-scale 7.25 m (24 ft) Larry bridgedeck power catamaran (2.0 t, L_wl = 6.46 m, B = 2.56 m, T = 0.39 m) swept across 5 steady speeds from U = 3.0 to 7.0 m/s (5.8\u201313.6 kt, Fn = 0.38\u20130.88). Drag the Speed slider at right (or the drag curve below) to sweep through the classic Fn = 0.50 catamaran hump wave at 4 m/s (+4.30\u00b0 trim, 564 mm wave) into the Fn = 0.75 post-hump drag hollow at 6 m/s (R_T drops to 1.47 kN) and 100% dry-transom tunnel wake at 7 m/s.",
       "reproCommand": "lamx hullwave steady larry_2t.json --mesh larry_2t.stl --speed 7.0 --depth 9.0 --cells-per-len 24 --nz 14 --yaw180 --transom-mode auto --free-2dof --mass 2000 --wetted-area 13.67 --length 6.464 --wave-out larry_cat_7mps",
       "metrics": [
         {
@@ -165,12 +237,12 @@
           "value": "7.25 \u00d7 2.56 m bridgedeck cat (T = 0.39 m) \u00b7 2.0 t"
         },
         {
-          "label": "Speed / Fn",
-          "value": "7.0 m/s (13.6 kt \u00b7 Fn = 0.879)"
+          "label": "Speed sweep / Fn",
+          "value": "3.0\u20137.0 m/s (5.8\u201313.6 kt \u00b7 Fn = 0.38\u20130.88)"
         },
         {
-          "label": "Drag / Eff. Power",
-          "value": "Rw 1.06 kN \u00b7 Rf 786 N \u00b7 R_T 1.84 kN (P_E 12.9 kW)"
+          "label": "Drag at 7 m/s (3..7)",
+          "value": "R_T 1.84 kN (12.9 kW) \u00b7 hump 1.64 / hollow 1.47 kN"
         },
         {
           "label": "2-DOF squat / trim",
@@ -201,6 +273,67 @@
         "buoyRadius": 0.28,
         "shoreDist": 145.0,
         "shoreHeight": 18.0
+      },
+      "runtimeNote": "5 speeds (3..7 m/s) in 25.9 s \u00b7 3.6 s at 7 m/s",
+      "speedSweep": {
+        "defaultSpeedMps": 7.0,
+        "points": [
+          {
+            "speedMps": 3.0,
+            "fn": 0.377,
+            "rwN": 330.2,
+            "rfN": 165.1,
+            "rtN": 495.3,
+            "peKw": 1.49,
+            "sinkMm": -25.1,
+            "trimDeg": 0.82,
+            "dryPct": 0.0
+          },
+          {
+            "speedMps": 4.0,
+            "fn": 0.502,
+            "rwN": 1293.8,
+            "rfN": 280.2,
+            "rtN": 1574.0,
+            "peKw": 6.3,
+            "sinkMm": -8.4,
+            "trimDeg": 4.3,
+            "dryPct": 14.0
+          },
+          {
+            "speedMps": 5.0,
+            "fn": 0.628,
+            "rwN": 1217.3,
+            "rfN": 422.5,
+            "rtN": 1639.7,
+            "peKw": 8.2,
+            "sinkMm": -2.4,
+            "trimDeg": 1.96,
+            "dryPct": 98.0
+          },
+          {
+            "speedMps": 6.0,
+            "fn": 0.753,
+            "rwN": 880.0,
+            "rfN": 591.2,
+            "rtN": 1471.2,
+            "peKw": 8.83,
+            "sinkMm": -5.5,
+            "trimDeg": 0.88,
+            "dryPct": 100.0
+          },
+          {
+            "speedMps": 7.0,
+            "fn": 0.879,
+            "rwN": 1058.6,
+            "rfN": 785.8,
+            "rtN": 1844.4,
+            "peKw": 12.91,
+            "sinkMm": -28.7,
+            "trimDeg": 1.4,
+            "dryPct": 100.0
+          }
+        ]
       }
     },
     {
