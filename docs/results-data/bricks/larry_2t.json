@@ -1,0 +1,60 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    344,
+    88,
+    136
+  ],
+  "origin": [
+    -5.737601470947266,
+    0.0,
+    -1.4817899584770202
+  ],
+  "spacing": [
+    0.028,
+    0.028,
+    0.028
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    43,
+    11,
+    17
+  ],
+  "activeBlocks": 1015,
+  "symAxis": 1,
+  "symValue": 0.0,
+  "band": 0.098,
+  "coarse": {
+    "dims": [
+      172,
+      44,
+      68
+    ],
+    "origin": [
+      -5.737601470947266,
+      0.0,
+      -1.4817899584770202
+    ],
+    "spacing": [
+      0.056163742690058485,
+      0.05665116279069767,
+      0.0564179104477612
+    ]
+  },
+  "reference": {
+    "name": "larry_2t",
+    "L_m": 7.252,
+    "L_wl_m": 6.464,
+    "B_m": 2.559,
+    "T_m": 0.394,
+    "mass_kg": 2000.0,
+    "note": "Larry 7.25 m (24 ft) bridgedeck catamaran at 2.0 t displacement (watertight from Rhino .3dm, L_wl = 6.46 m, T = 0.394 m, S_wet = 13.67 m^2)"
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "larry_2t.blocks.bin.gz",
+    "pool": "larry_2t.pool.bin.gz",
+    "coarse": "larry_2t.coarse.bin.gz"
+  }
+}

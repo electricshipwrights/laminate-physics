@@ -1,0 +1,51 @@
+{
+  "format": "laminate_6dof_trace_v1",
+  "name": "Nootka Princess 13.1 m Kelvin Wake (20 t, U = 7.0 m/s)",
+  "brick": "../bricks/nootka_20t.json",
+  "pivot": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "demihullOffset": 0.0,
+  "waveGrid": {
+    "nx": 43,
+    "ny": 22,
+    "origin": [
+      -17.309726676940922,
+      -10.100625000000003
+    ],
+    "spacing": [
+      0.888125,
+      0.9619642857142859
+    ],
+    "symY": false,
+    "maxAbsEta": 0.18273906,
+    "wavesBin": "nootka_hullwave.waves.bin.gz"
+  },
+  "frames": [
+    {
+      "step": 0,
+      "t_s": 0.0,
+      "z_ref": 0.0,
+      "cg": [
+        0.0,
+        0.0,
+        -0.03923
+      ],
+      "pivot": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rpy_rad": [
+        0.0,
+        0.030979594222899347,
+        0.0
+      ],
+      "demihullOffset": 0.0,
+      "fx_n": 16524.3,
+      "fz_n": 196324.0
+    }
+  ]
+}

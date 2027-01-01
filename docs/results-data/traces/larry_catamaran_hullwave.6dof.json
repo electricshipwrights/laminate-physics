@@ -1,0 +1,51 @@
+{
+  "format": "laminate_6dof_trace_v1",
+  "name": "Larry 7.25 m Catamaran Tunnel Wake (2.0 t, U = 4.5 m/s)",
+  "brick": "../bricks/larry_2t.json",
+  "pivot": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "demihullOffset": 0.0,
+  "waveGrid": {
+    "nx": 43,
+    "ny": 24,
+    "origin": [
+      -9.040553529052737,
+      -5.743885000000001
+    ],
+    "spacing": [
+      0.4807716666666667,
+      0.49946826086956525
+    ],
+    "symY": false,
+    "maxAbsEta": 0.12516579,
+    "wavesBin": "larry_catamaran_hullwave.waves.bin.gz"
+  },
+  "frames": [
+    {
+      "step": 0,
+      "t_s": 0.0,
+      "z_ref": 0.0,
+      "cg": [
+        0.0,
+        0.0,
+        -0.061
+      ],
+      "pivot": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rpy_rad": [
+        0.0,
+        0.017662732030182614,
+        0.0
+      ],
+      "demihullOffset": 0.0,
+      "fx_n": 1197.4,
+      "fz_n": 19619.6
+    }
+  ]
+}

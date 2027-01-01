@@ -396,7 +396,7 @@
 <header class="page-head">
   <div class="wrap">
     <h1>Interactive HullWave, hydrofoil, propeller &amp; CFD results</h1>
-    <p class="lead">Static solver outputs from <code>lamx</code> &mdash; paired heavy-seas tandem T-foil vs. hull-borne runs, <code>@grad</code> propeller optimization (<code>prop</code>), steady &amp; 6-DOF quartering-sea potential flow (<code>hullwave</code>), and wide two-phase viscous VOF CFD (<code>seakeeping</code>) &mdash; raymarched live in your browser from Format-v2 <a href="sdf-brick.html"><code>SDFBrick</code></a> files using the WebGL2 renderer.</p>
+    <p class="lead">Static solver outputs from <code>lamx</code> &mdash; full-scale 13.1 m <strong>Nootka Princess</strong> cruiser (20 t, 7 m/s) in steady, 6-DOF quartering storm, and matched HullWave vs. two-phase VOF CFD head-wave runs, 7.25 m <strong>Larry</strong> bridgedeck catamaran tunnel wake &amp; <code>@grad</code> tandem T-foil storm-seas A/B, and <code>@grad</code> VP1304 propeller optimization &mdash; raymarched live in your browser from Format-v2 <a href="sdf-brick.html"><code>SDFBrick</code></a> files using the WebGL2 renderer.</p>
     <nav class="toc-links" aria-label="Page sections">
       <a href="#viewerSection">Interactive 3D viewer</a>
       <a href="#cases">All precomputed runs</a>
@@ -410,7 +410,7 @@
 <section class="band compact" id="viewerSection">
   <div class="wrap">
     <div class="filter-bar" role="group" aria-label="Filter cases by solver group">
-      <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">All (9)</button>
+      <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">All (8)</button>
       <button type="button" class="filter-btn" data-filter="hullwave" aria-pressed="false">HullWave</button>
       <button type="button" class="filter-btn" data-filter="foils" aria-pressed="false">Foils &amp; Props</button>
       <button type="button" class="filter-btn" data-filter="cfd" aria-pressed="false">Two-Phase CFD</button>
@@ -581,7 +581,7 @@
 <section class="band alt" id="cases">
   <div class="wrap">
     <h2>All precomputed runs</h2>
-    <p>Every entry below was produced directly by <code>lamx</code> / Laminate Physics on Apple Metal and packaged as gzipped Format-v2 <code>SDFBrick</code> + <code>laminate_6dof_trace_v1</code> files. Shared geometries (such as the 3.0 m Wigley hull and Kajitani Wigley hull) are downloaded once and cached in memory across cases.</p>
+    <p>Every entry below was produced directly by <code>lamx</code> / Laminate Physics on Apple Metal &amp; CPU and packaged as gzipped Format-v2 <code>SDFBrick</code> + <code>laminate_6dof_trace_v1</code> files. Shared geometries (Nootka Princess and Larry) are downloaded once and cached in memory across cases.</p>
 
     <div class="table-wrap" style="margin-top: 14px;">
       <table class="stack">

@@ -1,0 +1,60 @@
+{
+  "formatVersion": 2,
+  "dims": [
+    344,
+    104,
+    160
+  ],
+  "origin": [
+    -5.737601470947266,
+    0.0,
+    -2.150496554374695
+  ],
+  "spacing": [
+    0.028,
+    0.028,
+    0.028
+  ],
+  "blockSize": 8,
+  "blockDims": [
+    43,
+    13,
+    20
+  ],
+  "activeBlocks": 1110,
+  "symAxis": 1,
+  "symValue": 0.0,
+  "band": 0.098,
+  "coarse": {
+    "dims": [
+      172,
+      52,
+      80
+    ],
+    "origin": [
+      -5.737601470947266,
+      0.0,
+      -2.150496554374695
+    ],
+    "spacing": [
+      0.056163742690058485,
+      0.056549019607843136,
+      0.056354430379746835
+    ]
+  },
+  "reference": {
+    "name": "larry_tfoil_2t",
+    "L_m": 7.252,
+    "L_wl_m": 6.464,
+    "B_m": 3.2,
+    "T_m": 1.05,
+    "mass_kg": 2000.0,
+    "note": "Larry 7.25 m catamaran fitted with @grad-optimized tandem spanning hydrofoils (3.20x0.22 m bow at x=-1.45 m, 2.60x0.24 m aft at x=+2.25 m, z=-1.05 m, twin catamaran struts at y=+/-0.85 m)"
+  },
+  "compression": "gzip",
+  "files": {
+    "blocks": "larry_tfoil_2t.blocks.bin.gz",
+    "pool": "larry_tfoil_2t.pool.bin.gz",
+    "coarse": "larry_tfoil_2t.coarse.bin.gz"
+  }
+}

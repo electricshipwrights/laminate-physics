@@ -20,7 +20,7 @@ use lam_cfd::{
     LesSgsModel, LesSolver, SdfFoil3DSpec, SdfTowingTankConfig, TaylorGreenConfig,
 };
 use lam_hullwave::{
-    CoupledSeakeepingConfig, CoupledStepFrame, FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig,
+    CoupledSeakeepingConfig, CoupledStepFrame, CoupledVlmFoilSpec, FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig,
     FoilSystemSpec, FoilVlmSolver, FoilWingSpec, ForwardPolarConfig, ForwardSteadyConfig,
     HULLWAVE_GUIDE_MD, HullPoseSpec, HullWaveOptConfig, HullwaveCoupledSolver,
     HullwaveForwardSolver, HullwaveGradSolver, HullwaveTdSolver, JonswapSeaSpec, PROP_GUIDE_MD,
@@ -789,6 +789,9 @@ enum HullwaveCmd {
         /// Capture one trace frame every `N` RK4 steps when `--trace-out` is set.
         #[arg(long, default_value_t = 2)]
         frame_every: usize,
+        /// Optional JSON file describing body-frame M7 VLM hydrofoils (`[{span, chord, x_center, z_sub, alpha_deg, nc, ns, n_wake_rows}]`, `+x = bow`).
+        #[arg(long)]
+        tfoil_spec: Option<PathBuf>,
         /// Rotate brick/mesh 180 deg about `+z` so canonical `forward = -x` hulls advance along `+x`.
         #[arg(long)]
         yaw180: bool,
@@ -3279,6 +3282,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             upwind,
             trace_out,
             frame_every,
+            tfoil_spec,
             yaw180,
             grad,
             out,
@@ -3421,6 +3425,38 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 Some(mp) => Some(load_mesh_or_cad(mp)?),
                 None => None,
             };
+            let vlm_spec: Option<CoupledVlmFoilSpec> = match &tfoil_spec {
+                Some(fp) => {
+                    let raw = fs::read_to_string(fp)
+                        .map_err(|e| format!("failed to read --tfoil-spec {}: {e}", fp.display()))?;
+                    let arr: Vec<serde_json::Value> = serde_json::from_str(&raw)
+                        .map_err(|e| format!("invalid --tfoil-spec JSON: {e}"))?;
+                    let mut specs = Vec::with_capacity(arr.len());
+                    for item in &arr {
+                        let span = item["span"].as_f64().ok_or("tfoil item missing `span`")?;
+                        let chord = item["chord"].as_f64().ok_or("tfoil item missing `chord`")?;
+                        let x_center = item["x_center"].as_f64().unwrap_or(0.0);
+                        let z_sub = item["z_sub"].as_f64().unwrap_or(-0.5);
+                        let alpha_deg = item["alpha_deg"].as_f64().unwrap_or(2.0);
+                        let nc = item["nc"].as_u64().unwrap_or(3) as usize;
+                        let ns = item["ns"].as_u64().unwrap_or(10) as usize;
+                        let nw = item["n_wake_rows"].as_u64().unwrap_or(14) as usize;
+                        let mut f = CoupledVlmFoilSpec::rectangular_wing(
+                            span, chord, x_center, z_sub, alpha_deg, nc, ns, nw,
+                        );
+                        if let Some(vi) = item["vlm_iters"].as_u64() {
+                            f.vlm_iters = vi as usize;
+                        }
+                        specs.push(f);
+                    }
+                    Some(if specs.len() == 1 {
+                        specs.into_iter().next().unwrap()
+                    } else {
+                        CoupledVlmFoilSpec::concat(&specs)?
+                    })
+                }
+                None => None,
+            };
             // HullWave's 5-level GMG-PCG grids (10k-45k cells) fit in CPU L2 cache and run
             // 4-12x faster on multi-threaded C99 CPU than Metal per-iteration sync latency
             // under `--backend auto` (explicit `--backend metal` still runs on Metal).
@@ -3448,7 +3484,7 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
                 &tank,
                 &art,
                 mesh_art.as_ref(),
-                None,
+                vlm_spec.as_ref(),
                 &rigid,
                 &waves,
                 &cpl_cfg,

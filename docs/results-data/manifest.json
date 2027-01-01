@@ -1,31 +1,43 @@
 {
-  "version": 8,
+  "version": 9,
   "generatedBy": "scripts/build_docs_results_gallery.py",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
-    "wigley_3m": {
-      "name": "wigley_3m",
-      "url": "results-data/bricks/wigley_3m.json",
-      "bytes_gz": 1934392,
+    "nootka_20t": {
+      "name": "nootka_20t",
+      "url": "results-data/bricks/nootka_20t.json",
+      "bytes_gz": 4302468,
       "dims": [
-        328,
-        64,
+        344,
+        88,
         136
       ],
-      "spacing_mm": 12.0,
-      "active_blocks": 641
+      "spacing_mm": 50.0,
+      "active_blocks": 827
     },
-    "wigley_tfoil_3m": {
-      "name": "wigley_tfoil_3m",
-      "url": "results-data/bricks/wigley_tfoil_3m.json",
-      "bytes_gz": 4548026,
+    "larry_2t": {
+      "name": "larry_2t",
+      "url": "results-data/bricks/larry_2t.json",
+      "bytes_gz": 4311449,
       "dims": [
-        328,
-        136,
-        176
+        344,
+        88,
+        136
       ],
-      "spacing_mm": 12.0,
-      "active_blocks": 822
+      "spacing_mm": 28.0,
+      "active_blocks": 1015
+    },
+    "larry_tfoil_2t": {
+      "name": "larry_tfoil_2t",
+      "url": "results-data/bricks/larry_tfoil_2t.json",
+      "bytes_gz": 4974797,
+      "dims": [
+        344,
+        104,
+        160
+      ],
+      "spacing_mm": 28.0,
+      "active_blocks": 1110
     },
     "vp1304_prop_opt": {
       "name": "vp1304_prop_opt",
@@ -38,516 +50,518 @@
       ],
       "spacing_mm": 1.8,
       "active_blocks": 790
-    },
-    "wigley_kajitani": {
-      "name": "wigley_kajitani",
-      "url": "results-data/bricks/wigley_kajitani.json",
-      "bytes_gz": 468004,
-      "dims": [
-        218,
-        16,
-        36
-      ],
-      "spacing_mm": 12.0,
-      "active_blocks": 257
-    },
-    "wigley_catamaran": {
-      "name": "wigley_catamaran",
-      "url": "results-data/bricks/wigley_catamaran.json",
-      "bytes_gz": 628551,
-      "dims": [
-        250,
-        18,
-        40
-      ],
-      "spacing_mm": 7.5,
-      "active_blocks": 371
-    },
-    "nootka_20t": {
-      "name": "nootka_20t",
-      "url": "results-data/bricks/nootka_20t.json",
-      "bytes_gz": 4302468,
-      "dims": [
-        344,
-        88,
-        136
-      ],
-      "spacing_mm": 50.0,
-      "active_blocks": 827
     }
   },
   "cases": [
     {
-      "id": "wigley-hullwave",
-      "title": "Wigley Monohull Kelvin Wake",
-      "shortTitle": "Wigley Kelvin Wake",
+      "id": "nootka-hullwave",
+      "title": "Nootka Princess Kelvin Wake (20 t, 7.0 m/s)",
+      "shortTitle": "Nootka Kelvin Wake",
       "category": "hullwave",
       "categoryLabel": "HullWave",
       "solver": "lamx hullwave steady",
       "kind": "steady",
-      "brickId": "wigley_kajitani",
-      "brickUrl": "results-data/bricks/wigley_kajitani.json",
-      "traceUrl": "results-data/traces/wigley_hullwave.6dof.json",
-      "bytesGz": 5237,
-      "solveWallS": 0.133,
+      "brickId": "nootka_20t",
+      "brickUrl": "results-data/bricks/nootka_20t.json",
+      "traceUrl": "results-data/traces/nootka_hullwave.6dof.json",
+      "bytesGz": 3133,
+      "solveWallS": 6.4,
       "simDurationS": 0.0,
-      "tankWidthM": 3.26,
+      "tankWidthM": 20.2,
       "defaultCamera": {
-        "azimuthDeg": -132,
-        "elevationDeg": 24,
-        "distanceScale": 1.65,
+        "azimuthDeg": -130,
+        "elevationDeg": 20,
+        "distanceScale": 1.45,
         "cameraMode": "rest"
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Steady nonlinear sigma-grid potential flow with free 2-DOF sinkage and trim on the ITTC Kajitani Wigley monohull (L = 2.5 m, Fn = 0.36). Compare directly with the wide two-phase VOF towing-tank case at the same speed.",
-      "reproCommand": "lamx hullwave steady validation/bricks/wigley_kajitani.json --speed 1.73 --free-2dof --cells-per-len 28 --nz 8 --yaw180 --wave-out wigley_hw",
+      "summary": "Steady nonlinear sigma-grid potential flow with free 2-DOF sinkage, bow-up running trim, and dry-transom ventilation on the full-scale 13.1 m (43 ft) Nootka Princess cruiser imported from Rhino NURBS (.3dm, 70 faces) at 20.0 t displacement and U = 7.0 m/s (13.6 kt, Fn = 0.653).",
+      "reproCommand": "lamx hullwave steady nootka_20t.json --mesh nootka_20t.stl --speed 7.0 --depth 25.0 --cells-per-len 24 --nz 8 --yaw180 --transom-mode auto --free-2dof --mass 20000 --wetted-area 49.49 --length 11.73 --wave-out nootka_hw",
       "metrics": [
         {
-          "label": "Speed / Fn",
-          "value": "1.73 m/s (Fn 0.361)"
+          "label": "Vessel / displacement",
+          "value": "13.13 × 4.44 m (L_wl 11.73 m, T 1.12 m) · 20.0 t"
         },
         {
-          "label": "Wave drag Rw",
-          "value": "1.65 N"
+          "label": "Speed / Fn",
+          "value": "7.0 m/s (13.6 kt · Fn = 0.653)"
+        },
+        {
+          "label": "Drag / Eff. Power",
+          "value": "Rw 13.92 kN · Rf 2.60 kN · R_T 16.52 kN (P_E 115.7 kW)"
         },
         {
           "label": "2-DOF squat / trim",
-          "value": "-6.5 mm / +0.22\u00b0"
+          "value": "-39.2 mm squat · +1.78° bow-up · 94% dry transom"
         },
         {
-          "label": "Free surface \u03b7",
-          "value": "-17.2 to +26.0 mm"
-        },
-        {
-          "label": "Convergence",
-          "value": "9 iters (RMS 1.2e-05 m)"
+          "label": "Free surface η",
+          "value": "-183 to +105 mm (RMS 1.4e-5 m · 61 iters)"
         }
       ],
       "tableRow": {
-        "geometry": "Wigley monohull (L = 2.50 m)",
-        "regime": "U = 1.73 m/s, Fn = 0.36, 2-DOF",
-        "keyResult": "Rw = 1.65 N, squat -6.5 mm",
-        "grid": "49\u00d726\u00d78 \u03c3-grid"
+        "geometry": "Nootka Princess 13.1 m (20 t)",
+        "regime": "U = 7.0 m/s (13.6 kt), Fn = 0.65, 2-DOF",
+        "keyResult": "R_T = 16.5 kN (115.7 kW), trim +1.78°",
+        "grid": "43×22×8 σ-grid"
       },
       "wakeFx": {
-        "speedMps": 1.73,
-        "foamStrength": 0.72,
-        "hullHalfLen": 1.25,
-        "sternX": 1.25,
-        "wakeHalfWidth": 0.14,
-        "plumeDepth": 0.15
+        "speedMps": 7.0,
+        "foamStrength": 0.82,
+        "hullHalfLen": 6.56,
+        "sternX": 5.18,
+        "wakeHalfWidth": 1.9,
+        "plumeDepth": 0.65
+      },
+      "envMotion": {
+        "buoyLaneY": 13.5,
+        "buoySpacing": 24.0,
+        "buoyRadius": 0.42,
+        "shoreDist": 240.0,
+        "shoreHeight": 28.0
       }
     },
     {
-      "id": "catamaran-hullwave",
-      "title": "Wigley Catamaran Tunnel Interference",
-      "shortTitle": "Catamaran Tunnel Wake",
+      "id": "larry-catamaran-hullwave",
+      "title": "Larry 7.25 m Catamaran Tunnel Wake (2.0 t, 4.5 m/s)",
+      "shortTitle": "Larry Catamaran Wake",
       "category": "hullwave",
       "categoryLabel": "HullWave",
       "solver": "lamx hullwave steady",
       "kind": "steady",
-      "brickId": "wigley_catamaran",
-      "brickUrl": "results-data/bricks/wigley_catamaran.json",
-      "traceUrl": "results-data/traces/catamaran_hullwave.6dof.json",
-      "bytesGz": 6266,
-      "solveWallS": 0.137,
+      "brickId": "larry_2t",
+      "brickUrl": "results-data/bricks/larry_2t.json",
+      "traceUrl": "results-data/traces/larry_catamaran_hullwave.6dof.json",
+      "bytesGz": 3506,
+      "solveWallS": 5.05,
       "simDurationS": 0.0,
-      "tankWidthM": 3.02,
+      "tankWidthM": 11.5,
       "defaultCamera": {
         "azimuthDeg": -128,
-        "elevationDeg": 27,
-        "distanceScale": 1.75,
+        "elevationDeg": 22,
+        "distanceScale": 1.55,
         "cameraMode": "rest"
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Twin Wigley demihulls (Insel & Molland C2, L = 1.8 m, spacing S/L = 0.30, demihull offset 0.27 m) at Fn = 0.43. Constructive wave interference builds a steep 88 mm peak-to-trough crest inside the tunnel.",
-      "reproCommand": "lamx hullwave steady validation/bricks/wigley_catamaran.json --speed 1.80 --demihull-offset 0.27 --free-2dof --cells-per-len 24 --nz 8 --yaw180 --wave-out cat_hw",
+      "summary": "Full-scale 7.25 m (24 ft) Larry bridgedeck power catamaran imported from Rhino NURBS (.3dm, 60 faces) at 2.0 t displacement (L_wl = 6.46 m, B = 2.56 m, T = 0.39 m) advancing at U = 4.5 m/s (Fn = 0.565). Converges to 1.7e-5 m RMS in 18 iterations (5.05 s) with constructive twin-hull tunnel wave crests up to +125 mm and 69% dry transoms.",
+      "reproCommand": "lamx hullwave steady larry_2t.json --mesh larry_2t.stl --speed 4.5 --depth 14.0 --cells-per-len 24 --nz 8 --yaw180 --transom-mode auto --free-2dof --mass 2000 --wetted-area 13.67 --length 6.464 --wave-out larry_cat",
       "metrics": [
         {
+          "label": "Vessel / displacement",
+          "value": "7.25 × 2.56 m bridgedeck cat (T = 0.39 m) · 2.0 t"
+        },
+        {
           "label": "Speed / Fn",
-          "value": "1.80 m/s (Fn 0.431)"
+          "value": "4.5 m/s (8.7 kt · Fn = 0.565)"
         },
         {
-          "label": "Spacing S/L",
-          "value": "0.30 (s/2 = 0.27 m)"
-        },
-        {
-          "label": "Wave drag Rw",
-          "value": "4.92 N"
+          "label": "Drag / Eff. Power",
+          "value": "Rw 849 N · Rf 348 N · R_T 1.20 kN (P_E 5.39 kW)"
         },
         {
           "label": "2-DOF squat / trim",
-          "value": "-12.3 mm / +1.13\u00b0"
+          "value": "-61.0 mm squat · +1.01° bow-up · 69% dry transom"
         },
         {
-          "label": "Free surface \u03b7",
-          "value": "-36.5 to +51.4 mm"
+          "label": "Free surface η",
+          "value": "-87 to +125 mm (RMS 1.7e-5 m · 18 iters)"
         }
       ],
       "tableRow": {
-        "geometry": "Wigley catamaran (L = 1.80 m, S/L = 0.30)",
-        "regime": "U = 1.80 m/s, Fn = 0.43, 2-DOF",
-        "keyResult": "Rw = 4.92 N, \u03b7 up to +51.4 mm",
-        "grid": "43\u00d736\u00d78 \u03c3-grid"
+        "geometry": "Larry 7.25 m catamaran (2.0 t)",
+        "regime": "U = 4.5 m/s, Fn = 0.57, 2-DOF",
+        "keyResult": "R_T = 1.20 kN (5.4 kW), η up to +125 mm",
+        "grid": "43×24×8 σ-grid"
       },
       "wakeFx": {
-        "speedMps": 1.8,
-        "foamStrength": 0.78,
-        "hullHalfLen": 0.9,
-        "sternX": 0.9,
-        "wakeHalfWidth": 0.09,
-        "plumeDepth": 0.12
+        "speedMps": 4.5,
+        "foamStrength": 0.8,
+        "hullHalfLen": 3.63,
+        "sternX": 2.6,
+        "wakeHalfWidth": 1.15,
+        "plumeDepth": 0.36
+      },
+      "envMotion": {
+        "buoyLaneY": 8.0,
+        "buoySpacing": 15.0,
+        "buoyRadius": 0.28,
+        "shoreDist": 145.0,
+        "shoreHeight": 18.0
       }
     },
     {
-      "id": "wigley-hullwave-regular",
-      "title": "Wigley 2-DOF Regular Head Waves \u2014 HullWave Time-Domain (vs VOF)",
-      "shortTitle": "Head Waves \u00b7 HullWave TD",
+      "id": "nootka-hullwave-regular",
+      "title": "Nootka Princess Head Waves — HullWave Time-Domain (vs VOF)",
+      "shortTitle": "Nootka Head Waves · HW",
       "category": "hullwave",
-      "categoryLabel": "HullWave TD \u00b7 A/B",
+      "categoryLabel": "HullWave TD · A/B",
       "solver": "HullWave M6 WLS (TD 2-DOF)",
       "kind": "transient",
-      "brickId": "wigley_3m",
-      "brickUrl": "results-data/bricks/wigley_3m.json",
-      "traceUrl": "results-data/traces/wigley_hullwave_regular.6dof.json",
-      "bytesGz": 1621774,
-      "solveWallS": 67.89,
-      "simDurationS": 7.97,
-      "tankWidthM": 11.0,
-      "compareWith": "wigley-seakeeping-regular",
-      "compareLabel": "Compare: Two-Phase VOF CFD \u21c4",
+      "brickId": "nootka_20t",
+      "brickUrl": "results-data/bricks/nootka_20t.json",
+      "traceUrl": "results-data/traces/nootka_hullwave_regular.6dof.json",
+      "bytesGz": 1601582,
+      "solveWallS": 206.34,
+      "simDurationS": 8.0,
+      "tankWidthM": 48.0,
+      "compareWith": "nootka-seakeeping-regular",
+      "compareLabel": "Compare: Two-Phase VOF CFD ⇄",
       "cameraAnchor": {
         "center": [
-          0.012,
+          -1.34,
           0.0,
-          0.04
+          0.28
         ],
-        "scale": 3.924
+        "scale": 17.15
       },
       "defaultCamera": {
-        "azimuthDeg": -125,
+        "azimuthDeg": -128,
         "elevationDeg": 18,
-        "distanceScale": 1.65,
+        "distanceScale": 1.45,
         "cameraMode": "rest"
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Direct time-domain nonlinear potential-flow (HullWave RK4 + M6 WLS) counterpart to the Two-Phase VOF CFD regular-wave run: identical 3.0 m deep-draft Wigley hull (247.5 kg, I_yy = 139.2 kg\u00b7m\u00b2), speed U = 1.40 m/s, regular head waves (A = 40 mm, \u03bb = 3.75 m, phase-aligned to VOF), and 80 matching timestamps over 7.9 s in an 11 m wide tank. Click Compare above to flip back and forth against viscous VOF CFD.",
-      "reproCommand": "lamx hullwave seakeeping wigley_3m.json --mesh wigley_3m.stl --speed 1.4 --wave-amp 0.040 --wave-len 3.75 --heading-deg 180 --dof-mask 20 --z-cg -0.10 --depth 2.2 --tank-width 11 --cells-per-len 20 --nz 10 --steps 320 --dt 0.025 --t-fade 0.8 --yaw180 --frame-every 4 --trace-out hw_regular",
+      "summary": "Direct time-domain nonlinear potential-flow (HullWave RK4 + M6 WLS + dry-transom BC) counterpart to the Two-Phase VOF CFD head-wave run on the 13.1 m Nootka Princess (20 t, U = 7.0 m/s, regular head waves A = 0.25 m, λ = 18.0 m, 8.0 s, 81 matched frames in a 48 m wide tank). Click Compare above to flip directly against viscous VOF CFD at the exact same timestamp and camera angle.",
+      "reproCommand": "lamx hullwave seakeeping nootka_20t.json --mesh nootka_20t.stl --speed 7.0 --wave-amp 0.25 --wave-len 18.0 --heading-deg 180 --dof-mask 20 --mass 20000 --z-cg -0.35 --depth 25.0 --tank-width 48 --cells-per-len 18 --nz 8 --steps 320 --dt 0.025 --t-fade 0.8 --yaw180 --frame-every 4 --trace-out nootka_hw_regular",
       "metrics": [
         {
           "label": "Matched wave case",
-          "value": "A = 40 mm (80 mm H), \u03bb = 3.75 m (\u03bb/L = 1.25), U = 1.40 m/s"
+          "value": "A = 0.25 m (0.50 m H), λ = 18.0 m (λ/L_wl 1.53), U = 7.0 m/s"
         },
         {
           "label": "Heave range (vs VOF)",
-          "value": "-61.5 to +45.1 mm (VOF: -66.4..+34.2 mm)"
+          "value": "-384 to +124 mm (VOF: -189..+27 mm)"
         },
         {
           "label": "Pitch range (vs VOF)",
-          "value": "-4.79\u00b0 to +4.33\u00b0 (VOF: -3.12\u00b0..+2.98\u00b0)"
+          "value": "+0.43° to +5.67° (VOF: +1.18°..+5.14°)"
         },
         {
           "label": "Mean Fx (inviscid vs VOF)",
-          "value": "11.7 N wave+added (VOF total: 34.9 N)"
+          "value": "16.5 kN wave+added (VOF total: 36.3 kN)"
         },
         {
-          "label": "Free surface \u03b7",
-          "value": "-108.5 to +96.7 mm"
+          "label": "Free surface η",
+          "value": "-0.51 to +0.91 m · 79% dry transom"
         },
         {
           "label": "Tank / duration",
-          "value": "11.0 m wide \u00b7 81f \u00b7 7.97 s (67.9 s solve)"
+          "value": "48.0 m wide · 81f · 8.00 s (0 fallbacks)"
         }
       ],
       "tableRow": {
-        "geometry": "3.0 m deep-draft Wigley (2-DOF A/B)",
-        "regime": "U = 1.40 m/s, A = 40 mm, \u03bb = 3.75 m, HullWave TD",
-        "keyResult": "Heave -61..+45 mm, pitch -4.8..+4.3\u00b0, Fx 11.7 N",
-        "grid": "37\u00d741\u00d710, 11.0 m wide (81f)"
+        "geometry": "Nootka Princess 13.1 m (2-DOF A/B)",
+        "regime": "U = 7.0 m/s, A = 0.25 m, λ = 18 m, HullWave TD",
+        "keyResult": "Pitch +0.4..+5.7°, Fx 16.5 kN inviscid",
+        "grid": "35×30×8, 48 m wide (81f)"
       },
       "wakeFx": {
-        "speedMps": 1.4,
-        "foamStrength": 0.74,
-        "hullHalfLen": 1.5,
-        "sternX": 1.5,
-        "wakeHalfWidth": 0.26,
-        "plumeDepth": 0.24
+        "speedMps": 7.0,
+        "foamStrength": 0.84,
+        "hullHalfLen": 6.56,
+        "sternX": 5.18,
+        "wakeHalfWidth": 1.95,
+        "plumeDepth": 0.72
+      },
+      "envMotion": {
+        "buoyLaneY": 13.5,
+        "buoySpacing": 24.0,
+        "buoyRadius": 0.42,
+        "shoreDist": 240.0,
+        "shoreHeight": 28.0
       }
     },
     {
-      "id": "wigley-seakeeping-regular",
-      "title": "Wigley 2-DOF Regular Head Waves \u2014 Two-Phase VOF CFD (vs HullWave)",
-      "shortTitle": "Head Waves \u00b7 VOF CFD",
+      "id": "nootka-seakeeping-regular",
+      "title": "Nootka Princess Head Waves — Two-Phase VOF CFD (vs HullWave)",
+      "shortTitle": "Nootka Head Waves · VOF",
       "category": "cfd",
-      "categoryLabel": "Two-Phase CFD \u00b7 A/B",
+      "categoryLabel": "Two-Phase CFD · A/B",
       "solver": "lamx seakeeping tank",
       "kind": "transient",
-      "brickId": "wigley_3m",
-      "brickUrl": "results-data/bricks/wigley_3m.json",
-      "traceUrl": "results-data/traces/wigley_seakeeping_regular.6dof.json",
-      "bytesGz": 3479361,
-      "solveWallS": 26.649,
-      "simDurationS": 7.9,
-      "tankWidthM": 17.1,
-      "compareWith": "wigley-hullwave-regular",
-      "compareLabel": "Compare: HullWave Time-Domain \u21c4",
+      "brickId": "nootka_20t",
+      "brickUrl": "results-data/bricks/nootka_20t.json",
+      "traceUrl": "results-data/traces/nootka_seakeeping_regular.6dof.json",
+      "bytesGz": 3400303,
+      "solveWallS": 26.87,
+      "simDurationS": 8.0,
+      "tankWidthM": 114.5,
+      "compareWith": "nootka-hullwave-regular",
+      "compareLabel": "Compare: HullWave Time-Domain ⇄",
       "cameraAnchor": {
         "center": [
-          0.012,
+          -1.34,
           0.0,
-          0.04
+          0.28
         ],
-        "scale": 3.924
+        "scale": 17.15
       },
       "defaultCamera": {
-        "azimuthDeg": -125,
+        "azimuthDeg": -128,
         "elevationDeg": 18,
-        "distanceScale": 1.65,
+        "distanceScale": 1.45,
         "cameraMode": "rest"
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Time-stepped 3D two-phase viscous CFD (k-\u03c9 SST + MYC-PLIC) on the 3.0 m deep-draft Wigley hull (247.5 kg) in regular monochromatic head waves (A = 40 mm, \u03bb = 3.75 m, \u03bb/L = 1.25, U = 1.40 m/s) over 7.9 s in a 17.1 m wide stretched GPU wave basin (26.6 s solve). Renders the live 3D k-\u03c9 SST turbulent stern wake volume (\u03bd_t + submerged |\u03c9|, 60\u00d728\u00d716 R8 across all 80 frames) beneath the hull \u2014 orbit Under Keel or click Compare above to contrast real viscous wake separation against irrotational HullWave potential flow.",
-      "reproCommand": "lamx seakeeping tank --brick wigley_3m.json --stretched --free-heave-pitch --mass-kg 247.47 --iyy-kg-m2 139.20 --speed 1.4 --wave-amp 0.040 --wave-len 3.75 --nx 64 --ny 40 --nz 24 --steps 1600 --frame-every 20 --snapshots-dir snaps",
+      "summary": "Time-stepped 3D two-phase viscous CFD (k-ω SST + MYC-PLIC) on the 13.1 m Nootka Princess (20 t, I_yy = 215,000 kg·m²) in matched regular head waves (A = 0.25 m, λ = 18.0 m, U = 7.0 m/s) over 8.0 s in a 114.5 m wide stretched GPU basin (26.9 s solve). Renders the live 3D k-ω SST turbulent stern wake volume (ν_t + submerged |ω|, 60×28×16 R8 across all 80 frames) — orbit Under Keel or click Compare above to contrast real viscous wake separation against irrotational HullWave potential flow.",
+      "reproCommand": "lamx seakeeping tank --brick nootka_20t.json --stretched --free-heave-pitch --mass-kg 20000 --iyy-kg-m2 215000 --speed 7.0 --wave-amp 0.25 --wave-len 18.0 --nx 64 --ny 40 --nz 24 --steps 1600 --frame-every 20 --snapshots-dir snaps",
       "metrics": [
         {
           "label": "Matched wave case",
-          "value": "A = 40 mm (80 mm H), \u03bb = 3.75 m (\u03bb/L = 1.25), U = 1.40 m/s"
+          "value": "A = 0.25 m (0.50 m H), λ = 18.0 m (λ/L_wl 1.53), U = 7.0 m/s"
         },
         {
           "label": "Heave range (vs HW)",
-          "value": "-66.4 to +34.2 mm (HW: -61.5..+45.1 mm)"
+          "value": "-189 to +27 mm (HW: -384..+124 mm)"
         },
         {
           "label": "Pitch range (vs HW)",
-          "value": "-3.12\u00b0 to +2.98\u00b0 (HW: -4.79\u00b0..+4.33\u00b0)"
+          "value": "+1.18° to +5.14° (HW: +0.43°..+5.67°)"
         },
         {
           "label": "Mean Fx (total vs wave)",
-          "value": "34.9 N viscous+wave (HW inviscid: 11.7 N)"
+          "value": "36.3 kN viscous+wave (HW inviscid: 16.5 kN)"
         },
         {
           "label": "3D wake volume",
-          "value": "k-\u03c9 SST \u03bd_t + |\u03c9| \u00b7 60\u00d728\u00d716\u00d780f R8 (412 KB gz)"
+          "value": "k-ω SST ν_t + |ω| · 60×28×16×80f R8 (430 KB gz)"
         },
         {
           "label": "Tank / mass err",
-          "value": "17.1 m wide \u00b7 80f \u00b7 7.90 s \u00b7 mass err 0.086%"
+          "value": "114.5 m wide · 80f · 8.00 s · mass err 0.16%, Co 0.054"
         }
       ],
       "tableRow": {
-        "geometry": "3.0 m deep-draft Wigley (2-DOF A/B)",
-        "regime": "U = 1.40 m/s, A = 40 mm, \u03bb = 3.75 m, VOF CFD",
-        "keyResult": "Heave -66..+34 mm, pitch -3.1..+3.0\u00b0, Fx 34.9 N",
-        "grid": "64\u00d740\u00d724, 17.1 m wide (80f)"
+        "geometry": "Nootka Princess 13.1 m (2-DOF A/B)",
+        "regime": "U = 7.0 m/s, A = 0.25 m, λ = 18 m, VOF CFD",
+        "keyResult": "Pitch +1.2..+5.1°, Fx 36.3 kN total",
+        "grid": "64×40×24, 114.5 m wide (80f)"
       },
       "volParams": {
-        "densityScale": 1.55,
+        "densityScale": 0.48,
         "threshold": 0.07
       },
       "wakeFx": {
-        "speedMps": 1.4,
-        "foamStrength": 0.74,
-        "hullHalfLen": 1.5,
-        "sternX": 1.5,
-        "wakeHalfWidth": 0.26,
+        "speedMps": 7.0,
+        "foamStrength": 0.84,
+        "hullHalfLen": 6.56,
+        "sternX": 5.18,
+        "wakeHalfWidth": 1.95,
         "plumeDepth": 0.0
+      },
+      "envMotion": {
+        "buoyLaneY": 13.5,
+        "buoySpacing": 24.0,
+        "buoyRadius": 0.42,
+        "shoreDist": 240.0,
+        "shoreHeight": 28.0
       }
     },
     {
-      "id": "heavy-seas-hullborne",
-      "title": "Hull-Borne Craft in Same Storm Seas (Hs = 220 mm, 3-DOF Baseline)",
-      "shortTitle": "Hull-Borne Storm Seas",
+      "id": "larry-storm-hullborne",
+      "title": "Larry Catamaran Hull-Borne in Storm Seas (3-DOF Baseline)",
+      "shortTitle": "Larry Hull-Borne Storm",
       "category": "foils",
-      "categoryLabel": "Hull-Borne \u00b7 A/B",
+      "categoryLabel": "Hull-Borne · A/B",
       "solver": "HullWave M6 WLS",
       "kind": "transient",
-      "brickId": "wigley_3m",
-      "brickUrl": "results-data/bricks/wigley_3m.json",
-      "traceUrl": "results-data/traces/heavy_seas_hullborne.6dof.json",
-      "bytesGz": 2388979,
-      "solveWallS": 172.41,
-      "simDurationS": 4.95,
-      "tankWidthM": 11.0,
-      "compareWith": "heavy-seas-foiling",
-      "compareLabel": "Compare: @grad T-Foil in Same Storm \u21c4",
+      "brickId": "larry_2t",
+      "brickUrl": "results-data/bricks/larry_2t.json",
+      "traceUrl": "results-data/traces/larry_storm_hullborne.6dof.json",
+      "bytesGz": 1775089,
+      "solveWallS": 156.19,
+      "simDurationS": 5.25,
+      "tankWidthM": 24.0,
+      "compareWith": "larry-storm-foiling",
+      "compareLabel": "Compare: @grad T-Foil Larry ⇄",
       "cameraAnchor": {
         "center": [
-          0.012,
+          -0.95,
           0.0,
-          -0.05
+          -0.1
         ],
-        "scale": 3.924
+        "scale": 9.6
       },
       "defaultCamera": {
         "azimuthDeg": -128,
         "elevationDeg": 18,
-        "distanceScale": 1.65,
+        "distanceScale": 1.55,
         "cameraMode": "rest"
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Identical bare 3.0 m deep-draft offshore Wigley hull (247 kg, T = 320 mm, F = 350 mm, no foils) advancing at U = 3.0 m/s through the exact same 24-component oblique JONSWAP storm wave realization (Hs = 220 mm, up to 413 mm peak-to-trough) in an 11 m wide tank. Use the Compare button above to flip directly to the Tandem T-Foil Craft at the exact same timestamp and camera angle.",
-      "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
+      "summary": "Bare 7.25 m Larry bridgedeck catamaran (2.0 t, T = 0.39 m, no foils) advancing at U = 6.5 m/s (12.6 kt) through a 24-component oblique JONSWAP sea (Hs = 0.26 m, Tp = 2.8 s, β = 150°) in a 24 m wide basin. Without foils, the cat experiences 653 mm significant heave and 10.6° significant pitch. Click Compare above to flip directly to the @grad Tandem T-Foil Larry at the exact same timestamp and camera angle.",
+      "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --speed 6.5 --hs 0.26 --tp 2.8 --heading-deg 150 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.3 --depth 14.0 --tank-width 24 --cells-per-len 14 --nz 7 --steps 150 --dt 0.035 --t-fade 0.7 --yaw180 --frame-every 2 --trace-out larry_storm_hullborne",
       "metrics": [
         {
-          "label": "Storm sea state",
-          "value": "U = 3.0 m/s \u00b7 JONSWAP Hs = 220 mm, Tp = 2.00 s, \u03b2 = 150\u00b0"
-        },
-        {
-          "label": "Wave peak-to-trough",
-          "value": "-190 to +223 mm (413 mm max)"
+          "label": "Oblique storm sea",
+          "value": "U = 6.5 m/s (12.6 kt) · JONSWAP Hs = 0.26 m, Tp = 2.8 s, β = 150°"
         },
         {
           "label": "Mean heave / range",
-          "value": "-34.4 mm (-110..+69 mm)"
+          "value": "-20.0 mm (-294..+257 mm)"
         },
         {
           "label": "Heave Hs",
-          "value": "165.2 mm"
+          "value": "652.8 mm"
         },
         {
-          "label": "Pitch / Roll Hs",
-          "value": "Pitch 7.31\u00b0 (-0.6\u00b0..+7.4\u00b0) \u00b7 Roll 8.96\u00b0"
+          "label": "Pitch Hs / range",
+          "value": "10.59° (-3.32°..+5.94°)"
+        },
+        {
+          "label": "Roll Hs / range",
+          "value": "2.78° (-1.29°..+0.99°)"
         },
         {
           "label": "Tank / duration",
-          "value": "11.0 m wide \u00b7 100f \u00b7 4.95 s"
+          "value": "24.0 m wide · 76f · 5.25 s (0 limit hits)"
         }
       ],
       "tableRow": {
-        "geometry": "3.0 m deep-draft bare hull (no foils)",
-        "regime": "U = 3.0 m/s, storm JONSWAP Hs = 220 mm",
-        "keyResult": "Hs_z 165 mm, pitch 7.3\u00b0, roll 9.0\u00b0",
-        "grid": "56\u00d741\u00d711, 11.0 m wide"
+        "geometry": "Larry 7.25 m bare catamaran (no foils)",
+        "regime": "U = 6.5 m/s, oblique JONSWAP Hs = 0.26 m",
+        "keyResult": "Heave Hs 653 mm, pitch 10.6°, roll 2.8°",
+        "grid": "35×30×7, 24 m wide (76f)"
       },
       "wakeFx": {
-        "speedMps": 3.0,
-        "foamStrength": 0.88,
-        "hullHalfLen": 1.5,
-        "sternX": 1.5,
-        "wakeHalfWidth": 0.3,
-        "plumeDepth": 0.3
+        "speedMps": 6.5,
+        "foamStrength": 0.86,
+        "hullHalfLen": 3.63,
+        "sternX": 2.6,
+        "wakeHalfWidth": 1.22,
+        "plumeDepth": 0.42
+      },
+      "envMotion": {
+        "buoyLaneY": 8.2,
+        "buoySpacing": 16.0,
+        "buoyRadius": 0.28,
+        "shoreDist": 145.0,
+        "shoreHeight": 18.0
       }
     },
     {
-      "id": "heavy-seas-foiling",
-      "title": "@grad Motion-Optimized T-Foil Craft in Storm Seas (Hs = 220 mm, 3-DOF vs Hull-Borne)",
-      "shortTitle": "T-Foil Storm Seas",
+      "id": "larry-storm-foiling",
+      "title": "@grad Tandem T-Foil Larry Catamaran in Storm Seas (3-DOF vs Bare)",
+      "shortTitle": "Larry T-Foil Storm Seas",
       "category": "foils",
-      "categoryLabel": "Hydrofoils \u00b7 @grad A/B",
+      "categoryLabel": "Hydrofoils · @grad A/B",
       "solver": "@grad VLM + HullWave M6/M7",
       "kind": "transient",
-      "brickId": "wigley_tfoil_3m",
-      "brickUrl": "results-data/bricks/wigley_tfoil_3m.json",
-      "traceUrl": "results-data/traces/heavy_seas_foiling.6dof.json",
-      "bytesGz": 2389646,
-      "solveWallS": 324.52,
-      "simDurationS": 4.95,
-      "tankWidthM": 11.0,
-      "compareWith": "heavy-seas-hullborne",
-      "compareLabel": "Compare: Hull-Borne in Same Storm \u21c4",
+      "brickId": "larry_tfoil_2t",
+      "brickUrl": "results-data/bricks/larry_tfoil_2t.json",
+      "traceUrl": "results-data/traces/larry_storm_foiling.6dof.json",
+      "bytesGz": 1775146,
+      "solveWallS": 146.23,
+      "simDurationS": 5.25,
+      "tankWidthM": 24.0,
+      "compareWith": "larry-storm-hullborne",
+      "compareLabel": "Compare: Bare Larry Catamaran ⇄",
       "cameraAnchor": {
         "center": [
-          0.012,
+          -0.95,
           0.0,
-          -0.05
+          -0.1
         ],
-        "scale": 3.924
+        "scale": 9.6
       },
       "defaultCamera": {
         "azimuthDeg": -128,
         "elevationDeg": 18,
-        "distanceScale": 1.65,
+        "distanceScale": 1.55,
         "cameraMode": "rest"
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "3.0 m deep-draft offshore Wigley craft (247 kg) fitted with tandem T-foils optimized via reverse-mode @grad L-BFGS-B (1.55 s, 50 iters, VJP vs FD max rel err 7.1e-8) for 3-DOF storm-sea motion reduction at fixed 0.72 m\u00b2 foil area: @grad stretched the tandem wheelbase to 2.21 m (2.15 m \u00d7 0.16 m high-AR twisted bow foil at x = +0.89 m, 1.75 m \u00d7 0.25 m aft stabilizer at x = -1.32 m, z = -0.74 m), lifting static pitch stability dMy/d\u03b1 +59% and L/D from 14.2 to 16.3. Verified in the full 3D nonlinear M6 WLS + M7 VLM Metal GPU solver in the exact same Hs = 220 mm oblique storm sea (U = 3.0 m/s, \u03b2 = 150\u00b0, 11 m tank), it cuts heave by 69% (50.5 vs 165.2 mm), pitch by 84% (1.18\u00b0 vs 7.31\u00b0 \u2014 more than halved vs the 2.66\u00b0 hand-sized T-foil), and roll by 81% (1.67\u00b0 vs 8.96\u00b0). Renders 4 live trailing 3D tip-vortex ribbons advected from the recorded 3-DOF foil motion plus strut surface trails (try Under Keel view).",
-      "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
+      "summary": "7.25 m Larry catamaran (2.0 t) fitted with tandem spanning hydrofoils optimized via reverse-mode @grad L-BFGS-B (1.06 s, VJP vs FD rel err 9.2e-10): 3.20 × 0.22 m bow main wing (x = -1.45 m, α = +4.35°) and 2.60 × 0.24 m aft stabilizer (x = +2.25 m, α = +3.30°) at z = -1.05 m on twin catamaran struts (y = ±0.85 m). Verified in the full 3D coupled M6 WLS + M7 VLM solver in the exact same oblique JONSWAP sea (U = 6.5 m/s, Hs = 0.26 m, β = 150°), it lifts the hulls +160 mm higher while slashing heave Hs by 89% (75 vs 653 mm), pitch Hs by 89% (1.20° vs 10.59°), and roll Hs by 73% (0.76° vs 2.78°). Renders 4 live trailing 3D tip-vortex ribbons (try Under Keel view).",
+      "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --tfoil-spec larry_tfoil_spec.json --speed 6.5 --hs 0.26 --tp 2.8 --heading-deg 150 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.3 --depth 14.0 --tank-width 24 --cells-per-len 14 --nz 7 --steps 150 --dt 0.035 --t-fade 0.7 --yaw180 --frame-every 2 --trace-out larry_storm_foiling",
       "metrics": [
         {
-          "label": "@grad optimization",
-          "value": "1.55 s (50 L-BFGS-B iters \u00b7 VJP err 7.1e-8 \u00b7 S = 0.72 m\u00b2)"
+          "label": "@grad VLM optimization",
+          "value": "1.06 s (35 L-BFGS-B iters · VJP err 9.2e-10 · e = 1.08)"
         },
         {
-          "label": "Optimized tandem foils",
-          "value": "2.15\u00d70.16 m bow (+0.89 m, +3.5\u00b0 twist) \u00b7 1.75\u00d70.25 m aft (-1.32 m) \u00b7 z = -0.74 m"
+          "label": "Tandem spanning foils",
+          "value": "3.20×0.22 m bow (-1.45 m) · 2.60×0.24 m aft (+2.25 m) · z = -1.05 m"
         },
         {
-          "label": "Foil lift & ride height",
-          "value": "+1213 N lift \u00b7 +108.8 mm vs hull-borne (mean +74.4 mm)"
+          "label": "Ride height lift-off",
+          "value": "+140 mm mean (+160 mm vs bare · range +102..+172 mm)"
         },
         {
-          "label": "Heave Hs (vs bare / hand)",
-          "value": "50.5 mm (-69% vs 165.2 mm bare \u00b7 -21% vs 63.7 mm hand)"
+          "label": "Heave Hs (vs bare)",
+          "value": "75.0 mm (-88.5% vs 652.8 mm bare)"
         },
         {
           "label": "Pitch / Roll Hs (vs bare)",
-          "value": "Pitch 1.18\u00b0 (-84% vs 7.31\u00b0 \u00b7 -56% vs hand) \u00b7 Roll 1.67\u00b0 (-81%)"
+          "value": "Pitch 1.20° (-88.7% vs 10.59°) · Roll 0.76° (-72.7% vs 2.78°)"
         },
         {
           "label": "Tank / duration",
-          "value": "11.0 m wide \u00b7 100f \u00b7 4.95 s (324.5 s 3D storm sim)"
+          "value": "24.0 m wide · 76f · 5.25 s (0 limit hits)"
         }
       ],
       "tableRow": {
-        "geometry": "3.0 m hull + @grad motion-opt tandem T-foils (2.15 m / 1.75 m)",
-        "regime": "U = 3.0 m/s, storm JONSWAP Hs = 220 mm",
-        "keyResult": "Heave -69%, pitch -84% (1.18\u00b0), roll -81%",
-        "grid": "56\u00d741\u00d711, 11.0 m wide"
+        "geometry": "Larry 7.25 m + @grad tandem foils (3.2 m / 2.6 m)",
+        "regime": "U = 6.5 m/s, oblique JONSWAP Hs = 0.26 m",
+        "keyResult": "Heave -89% (75 mm), pitch -89% (1.2°), roll -73%",
+        "grid": "35×30×7 + M7 VLM, 24 m wide (76f)"
       },
-      "optWallS": 1.552,
+      "optWallS": 1.063,
       "optLabel": "@grad opt",
       "simLabel": "3D storm sim",
       "wakeFx": {
-        "speedMps": 3.0,
-        "foamStrength": 0.84,
-        "hullHalfLen": 1.5,
-        "sternX": 1.5,
-        "wakeHalfWidth": 0.24,
-        "plumeDepth": 0.3,
-        "struts": [
-          -0.893,
-          1.32
-        ]
+        "speedMps": 6.5,
+        "foamStrength": 0.8,
+        "hullHalfLen": 3.63,
+        "sternX": 2.6,
+        "wakeHalfWidth": 1.15,
+        "plumeDepth": 0.42
       },
       "vortexRibbons": {
         "tips": [
           [
-            -0.893,
-            -1.075,
-            -0.74,
+            -1.45,
+            -1.6,
+            -1.05,
             1.0
           ],
           [
-            -0.893,
-            1.075,
-            -0.74,
+            -1.45,
+            1.6,
+            -1.05,
             1.0
           ],
           [
-            1.32,
-            -0.875,
-            -0.74,
+            2.25,
+            -1.3,
+            -1.05,
             0.85
           ],
           [
-            1.32,
-            0.875,
-            -0.74,
+            2.25,
+            1.3,
+            -1.05,
             0.85
           ]
         ],
-        "speedMps": 3.0,
-        "wakeLen": 3.8,
-        "coreRadius": 0.017,
+        "speedMps": 6.5,
+        "wakeLen": 9.0,
+        "coreRadius": 0.036,
         "intensity": 1.25,
-        "refForceN": 2428.0,
+        "refForceN": 19620.0,
         "maxSegments": 32
+      },
+      "envMotion": {
+        "buoyLaneY": 8.2,
+        "buoySpacing": 16.0,
+        "buoyRadius": 0.28,
+        "shoreDist": 145.0,
+        "shoreHeight": 18.0
       }
     },
     {
@@ -555,7 +569,7 @@
       "title": "VP1304 5-Blade Propeller (@grad VLM Optimization & Open-Water Polar)",
       "shortTitle": "5-Blade Prop @grad",
       "category": "foils",
-      "categoryLabel": "Propeller \u00b7 @grad VLM",
+      "categoryLabel": "Propeller · @grad VLM",
       "solver": "lamx prop opt + polar",
       "kind": "transient",
       "brickId": "vp1304_prop_opt",
@@ -581,28 +595,28 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Reverse-mode @grad L-BFGS-B blade pitch + camber optimization on the 5-blade VP1304 marine propeller (D = 0.25 m, n = 15 rps, J = 1.0, Va = 3.75 m/s) followed by a 10-point open-water VLM polar sweep (J = 0.4..1.3). Optimization hits target KT = 0.28 while raising open-water efficiency from 63.8% to 67.7% (peak \u03b7_O = 71.5% at J = 1.2) in 371 ms. Volumetric propwash renders the 5 contracting helical tip-vortex cores (C_T = 0.72, pitch = J\u00b7D), central hub vortex, swirling slipstream jet, and surface boil beneath Snell's window.",
+      "summary": "Reverse-mode @grad L-BFGS-B blade pitch + camber optimization on the 5-blade VP1304 marine propeller (D = 0.25 m, n = 15 rps, J = 1.0, Va = 3.75 m/s) followed by a 10-point open-water VLM polar sweep (J = 0.4..1.3). Optimization hits target KT = 0.28 while raising open-water efficiency from 63.8% to 67.7% (peak η_O = 71.5% at J = 1.2) in 361 ms. Volumetric propwash renders the 5 contracting helical tip-vortex cores (C_T = 0.72, pitch = J·D), central hub vortex, swirling slipstream jet, and surface boil beneath Snell's window.",
       "reproCommand": "lamx prop opt --preset vp1304 --diam 0.25 --blades 5 --rps 15 --j-adv 1.0 --kt-target 0.28 --vary-camber -o vp1304_opt.prop.json && lamx prop polar --spec vp1304_opt.prop.json",
       "metrics": [
         {
           "label": "Propeller spec",
-          "value": "VP1304 5-blade \u00b7 D = 0.25 m \u00b7 Ae/A0 = 0.736"
+          "value": "VP1304 5-blade · D = 0.25 m · Ae/A0 = 0.736"
         },
         {
-          "label": "@grad \u03b7_O gain (J=1.0)",
-          "value": "63.84% \u2192 67.71% (+3.86 pts)"
+          "label": "@grad η_O gain (J=1.0)",
+          "value": "63.84% → 67.71% (+3.86 pts)"
         },
         {
-          "label": "Peak open-water \u03b7_O",
+          "label": "Peak open-water η_O",
           "value": "71.46% at J = 1.2"
         },
         {
           "label": "Design KT / 10KQ (J=1.0)",
-          "value": "KT = 0.2816 (target 0.28) \u00b7 10KQ = 0.6607"
+          "value": "KT = 0.2816 (target 0.28) · 10KQ = 0.6607"
         },
         {
           "label": "Thrust / Torque (15 rps)",
-          "value": "T = 247.5 N \u00b7 Q = 14.52 N\u00b7m"
+          "value": "T = 247.5 N · Q = 14.52 N·m"
         },
         {
           "label": "Opt + 10-pt polar time",
@@ -612,7 +626,7 @@
       "tableRow": {
         "geometry": "VP1304 5-blade propeller (D = 0.25 m)",
         "regime": "n = 15 rps, J = 0.4..1.3, @grad pitch+camber",
-        "keyResult": "\u03b7_O 63.8% \u2192 67.7% (peak 71.5%)",
+        "keyResult": "η_O 63.8% → 67.7% (peak 71.5%)",
         "grid": "VLM + 1.8 mm SDF brick"
       },
       "propwash": {
@@ -633,139 +647,69 @@
       "simLabel": "10-pt polar"
     },
     {
-      "id": "wigley-seakeeping-jonswap",
-      "title": "Wigley 6-DOF Broaching in Quartering Storm Sea (9.5 s, Yaw to +59\u00b0)",
-      "shortTitle": "6-DOF Quartering Broach",
+      "id": "nootka-seakeeping-jonswap",
+      "title": "Nootka Princess 6-DOF Quartering Storm Broach (8.8 s, Yaw to +14°)",
+      "shortTitle": "Nootka 6-DOF Broach",
       "category": "hullwave",
-      "categoryLabel": "6-DOF \u00b7 Storm Sea",
+      "categoryLabel": "6-DOF · Storm Sea",
       "solver": "HullWave M6 WLS (6-DOF)",
       "kind": "transient",
-      "brickId": "wigley_3m",
-      "brickUrl": "results-data/bricks/wigley_3m.json",
-      "traceUrl": "results-data/traces/wigley_seakeeping_jonswap.6dof.json",
-      "bytesGz": 2311397,
-      "solveWallS": 97.7,
-      "simDurationS": 9.47,
-      "tankWidthM": 11.0,
+      "brickId": "nootka_20t",
+      "brickUrl": "results-data/bricks/nootka_20t.json",
+      "traceUrl": "results-data/traces/nootka_seakeeping_jonswap.6dof.json",
+      "bytesGz": 1731187,
+      "solveWallS": 338.2,
+      "simDurationS": 8.8,
+      "tankWidthM": 48.0,
       "defaultCamera": {
         "azimuthDeg": -132,
-        "elevationDeg": 22,
-        "distanceScale": 1.7,
+        "elevationDeg": 20,
+        "distanceScale": 1.5,
         "cameraMode": "follow-xy"
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Full 6-DOF (surge, sway, heave, roll, pitch, yaw) coupled seakeeping on the 3.0 m deep-draft offshore Wigley hull advancing at U = 0.95 m/s into a 24-component oblique 3D directional JONSWAP storm sea (Hs = 150 mm, Tp = 2.15 s, \u03b2 = 130\u00b0, cos\u00b2\u02e2 spread s = 4, crests up to +261 mm) over 9.5 s in an 11 m wide basin with minimal skeg damping (\u03c9_moor = 0.025 rad/s). Wave-induced Munk yaw destabilization swings the hull smoothly through a full broach to +59.3\u00b0 yaw while surging +907 mm and swaying -388..+163 mm. Switch the telemetry plot below between Roll/Pitch/Yaw and Surge/Sway/Heave.",
-      "reproCommand": "lamx hullwave seakeeping wigley_3m.json --mesh wigley_3m.stl --speed 0.95 --hs 0.15 --tp 2.15 --heading-deg 130 --spread-s 4 --dof-mask 63 --z-cg -0.10 --omega-moor 0.025 --roll-damp-lin 0.5 --roll-damp-quad 1.0 --upwind 1.3 --depth 2.2 --tank-width 11 --cells-per-len 22 --nz 10 --steps 380 --dt 0.025 --t-fade 0.8 --yaw180 --frame-every 4 --trace-out quartering_6dof",
+      "summary": "Full 6-DOF (surge, sway, heave, roll, pitch, yaw) coupled seakeeping on the 13.1 m Nootka Princess (20 t) advancing at U = 4.5 m/s into a 24-component oblique 3D directional JONSWAP storm sea (Hs = 0.90 m, Tp = 4.6 s, β = 130°, cos²ˢ spread s = 4, 1.51 m peak-to-trough) over 8.8 s in a 48 m wide basin. Wave-induced Munk yaw moments swing the cruiser to +14.1° yaw while surging +2.0 m and rolling -7.2°..+6.3°. Switch the telemetry plot below between Roll/Pitch/Yaw and Surge/Sway/Heave.",
+      "reproCommand": "lamx hullwave seakeeping nootka_20t.json --mesh nootka_20t.stl --speed 4.5 --hs 0.90 --tp 4.6 --heading-deg 130 --spread-s 4 --dof-mask 63 --mass 20000 --z-cg -0.35 --omega-moor 0.025 --roll-damp-lin 1200 --roll-damp-quad 2500 --upwind 1.3 --depth 25.0 --tank-width 48 --cells-per-len 16 --nz 8 --steps 220 --dt 0.04 --t-fade 0.8 --yaw180 --frame-every 3 --trace-out nootka_6dof_broach",
       "metrics": [
         {
           "label": "Quartering storm sea",
-          "value": "JONSWAP Hs = 150 mm, Tp = 2.15 s, \u03b2 = 130\u00b0, s = 4"
+          "value": "JONSWAP Hs = 0.90 m, Tp = 4.6 s, β = 130°, s = 4"
         },
         {
           "label": "Wave peak-to-trough",
-          "value": "-104 to +261 mm (365 mm max)"
+          "value": "-0.76 to +0.75 m (1.51 m max)"
         },
         {
           "label": "Surge / Sway (6-DOF)",
-          "value": "Surge +0..+907 mm \u00b7 Sway -388..+163 mm"
+          "value": "Surge +0..+2.00 m · Sway -0.30..+0.33 m"
         },
         {
           "label": "Heave range",
-          "value": "-65.2 to +72.1 mm"
+          "value": "-697 to +291 mm"
         },
         {
-          "label": "Roll / Pitch / Yaw broach",
-          "value": "Roll -6.0\u00b0..+6.2\u00b0 \u00b7 Pitch -4.4\u00b0..+4.4\u00b0 \u00b7 Yaw -1.9\u00b0..+59.3\u00b0"
+          "label": "Roll / Pitch / Yaw",
+          "value": "Roll -7.2°..+6.3° · Pitch -4.0°..+3.8° · Yaw -1.4°..+14.1°"
         },
         {
           "label": "Tank / duration",
-          "value": "11.0 m wide \u00b7 96f \u00b7 9.47 s (97.7 s solve)"
+          "value": "48.0 m wide · 74f · 8.80 s"
         }
       ],
       "tableRow": {
-        "geometry": "3.0 m deep-draft Wigley (6-DOF)",
-        "regime": "U = 0.95 m/s, \u03b2 = 130\u00b0 JONSWAP Hs = 150 mm (9.5 s)",
-        "keyResult": "Broach yaw to +59.3\u00b0, surge +907 mm, sway -388 mm",
-        "grid": "54\u00d752\u00d710, 11.0 m wide (96f)"
+        "geometry": "Nootka Princess 13.1 m (20 t, 6-DOF)",
+        "regime": "U = 4.5 m/s, β = 130° JONSWAP Hs = 0.90 m",
+        "keyResult": "Yaw to +14.1°, surge +2.0 m, roll -7.2..+6.3°",
+        "grid": "48 m wide (74f)"
       },
       "wakeFx": {
-        "speedMps": 0.95,
-        "foamStrength": 0.76,
-        "hullHalfLen": 1.5,
-        "sternX": 1.5,
-        "wakeHalfWidth": 0.28,
-        "plumeDepth": 0.22
-      }
-    },
-    {
-      "id": "nootka-20t-vof",
-      "title": "Nootka Princess 13.1 m Cruiser at 20 t & 7.0 m/s \u2014 Two-Phase VOF CFD",
-      "shortTitle": "Nootka 20t \u00b7 7 m/s CFD",
-      "category": "cfd",
-      "categoryLabel": "Two-Phase CFD \u00b7 Full Scale",
-      "solver": "lamx seakeeping tank",
-      "kind": "transient",
-      "brickId": "nootka_20t",
-      "brickUrl": "results-data/bricks/nootka_20t.json",
-      "traceUrl": "results-data/traces/nootka_20t_vof.6dof.json",
-      "bytesGz": 3673985,
-      "solveWallS": 22.45,
-      "simDurationS": 8.0,
-      "tankWidthM": 114.5,
-      "defaultCamera": {
-        "azimuthDeg": -128,
-        "elevationDeg": 18,
-        "distanceScale": 1.45,
-        "cameraMode": "rest"
-      },
-      "defaultWaveScale": 1.0,
-      "defaultPlotSeries": "attitude",
-      "summary": "Full-scale 13.1 m (43 ft) Nootka Princess cruiser imported directly from Rhino NURBS (.3dm, 70 faces), closed and trimmed to 20.0 t displacement (L_wl = 11.73 m, B_wl = 3.72 m, T = 1.12 m, S_wet = 49.49 m\u00b2), advancing at U = 7.0 m/s (13.6 kt, Fn = 0.653) through a directional coastal JONSWAP sea (Hs = 0.60 m, Tp = 4.5 s, 18\u00b0 spread) in a 114.5 m wide stretched 3D k-\u03c9 SST + MYC-PLIC VOF basin (8.0 s simulated in 22.5 s on Apple Metal). Calm-water HullWave 2-DOF at the same 20 t / 7.0 m/s point predicts R_T = 16.5 kN (P_E = 115.7 kW, +1.78\u00b0 bow-up, 94% dry transom); in 0.60 m coastal seas, VOF CFD captures dynamic pitch (+1.4\u00b0..+8.3\u00b0), mean resistance of 30.2 kN, and the live 3D turbulent stern wake volume.",
-      "reproCommand": "lamx seakeeping tank --brick nootka_20t.json --stretched --free-heave-pitch --mass-kg 20000 --iyy-kg-m2 215000 --speed 7.0 --hs 0.60 --tp 4.5 --spread-deg 18 --nx 64 --ny 40 --nz 24 --steps 1600 --frame-every 20 --snapshots-dir vof_snaps",
-      "metrics": [
-        {
-          "label": "Vessel / displacement",
-          "value": "13.13\u00d74.44 m (L_wl 11.73 m, T 1.12 m) \u00b7 20.0 t"
-        },
-        {
-          "label": "Speed / Froude",
-          "value": "7.0 m/s (13.6 kt, Fn = 0.653) \u00b7 Hs 0.60 m, Tp 4.5 s"
-        },
-        {
-          "label": "Heave / Pitch (2-DOF)",
-          "value": "Heave -422..+187 mm \u00b7 Pitch +1.4\u00b0..+8.3\u00b0 bow-up"
-        },
-        {
-          "label": "Drag (VOF sea / HW calm)",
-          "value": "30.2 kN mean in seas (16.5 kN / 115.7 kW calm HW)"
-        },
-        {
-          "label": "3D wake volume",
-          "value": "k-\u03c9 SST \u03bd_t + |\u03c9| \u00b7 60\u00d728\u00d716\u00d780f R8 (551 KB gz)"
-        },
-        {
-          "label": "Tank / mass err",
-          "value": "114.5 m wide \u00b7 80f \u00b7 8.00 s \u00b7 mass err 0.095%, Co 0.057"
-        }
-      ],
-      "tableRow": {
-        "geometry": "Nootka Princess 13.1 m cruiser (20 t)",
-        "regime": "U = 7.0 m/s (13.6 kt), Hs = 0.60 m, 2-DOF VOF CFD",
-        "keyResult": "Fx 30.2 kN (16.5 kN calm), pitch +1.4..+8.3\u00b0",
-        "grid": "64\u00d740\u00d724, 114.5 m wide (80f)"
-      },
-      "volParams": {
-        "densityScale": 0.48,
-        "threshold": 0.07
-      },
-      "wakeFx": {
-        "speedMps": 7.0,
-        "foamStrength": 0.86,
+        "speedMps": 4.5,
+        "foamStrength": 0.8,
         "hullHalfLen": 6.56,
         "sternX": 5.18,
-        "wakeHalfWidth": 1.95,
-        "plumeDepth": 0.0
+        "wakeHalfWidth": 1.9,
+        "plumeDepth": 0.65
       },
       "envMotion": {
         "buoyLaneY": 13.5,
