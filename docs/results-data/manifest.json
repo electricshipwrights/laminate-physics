@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 7,
   "generatedBy": "scripts/build_docs_results_gallery.py",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
@@ -117,6 +117,14 @@
         "regime": "U = 1.73 m/s, Fn = 0.36, 2-DOF",
         "keyResult": "Rw = 1.65 N, squat -6.5 mm",
         "grid": "49\u00d726\u00d78 \u03c3-grid"
+      },
+      "wakeFx": {
+        "speedMps": 1.73,
+        "foamStrength": 0.72,
+        "hullHalfLen": 1.25,
+        "sternX": 1.25,
+        "wakeHalfWidth": 0.14,
+        "plumeDepth": 0.15
       }
     },
     {
@@ -171,6 +179,14 @@
         "regime": "U = 1.80 m/s, Fn = 0.43, 2-DOF",
         "keyResult": "Rw = 4.92 N, \u03b7 up to +51.4 mm",
         "grid": "43\u00d736\u00d78 \u03c3-grid"
+      },
+      "wakeFx": {
+        "speedMps": 1.8,
+        "foamStrength": 0.78,
+        "hullHalfLen": 0.9,
+        "sternX": 0.9,
+        "wakeHalfWidth": 0.09,
+        "plumeDepth": 0.12
       }
     },
     {
@@ -239,6 +255,14 @@
         "regime": "U = 1.40 m/s, A = 40 mm, \u03bb = 3.75 m, HullWave TD",
         "keyResult": "Heave -61..+45 mm, pitch -4.8..+4.3\u00b0, Fx 11.7 N",
         "grid": "37\u00d741\u00d710, 11.0 m wide (81f)"
+      },
+      "wakeFx": {
+        "speedMps": 1.4,
+        "foamStrength": 0.74,
+        "hullHalfLen": 1.5,
+        "sternX": 1.5,
+        "wakeHalfWidth": 0.26,
+        "plumeDepth": 0.24
       }
     },
     {
@@ -252,7 +276,7 @@
       "brickId": "wigley_3m",
       "brickUrl": "results-data/bricks/wigley_3m.json",
       "traceUrl": "results-data/traces/wigley_seakeeping_regular.6dof.json",
-      "bytesGz": 3057588,
+      "bytesGz": 3479361,
       "solveWallS": 26.649,
       "simDurationS": 7.9,
       "tankWidthM": 17.1,
@@ -274,7 +298,7 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Time-stepped 3D two-phase viscous CFD (k-\u03c9 SST + MYC-PLIC) on the 3.0 m deep-draft Wigley hull (247.5 kg) in regular monochromatic head waves (A = 40 mm, \u03bb = 3.75 m, \u03bb/L = 1.25, U = 1.40 m/s) over 7.9 s in a 17.1 m wide stretched GPU wave basin (26.6 s solve). Click Compare above to flip directly to the matched nonlinear potential-flow HullWave time-domain run at the exact same timestamp and camera angle.",
+      "summary": "Time-stepped 3D two-phase viscous CFD (k-\u03c9 SST + MYC-PLIC) on the 3.0 m deep-draft Wigley hull (247.5 kg) in regular monochromatic head waves (A = 40 mm, \u03bb = 3.75 m, \u03bb/L = 1.25, U = 1.40 m/s) over 7.9 s in a 17.1 m wide stretched GPU wave basin (26.6 s solve). Renders the live 3D k-\u03c9 SST turbulent stern wake volume (\u03bd_t + submerged |\u03c9|, 60\u00d728\u00d716 R8 across all 80 frames) beneath the hull \u2014 orbit Under Keel or click Compare above to contrast real viscous wake separation against irrotational HullWave potential flow.",
       "reproCommand": "lamx seakeeping tank --brick wigley_3m.json --stretched --free-heave-pitch --mass-kg 247.47 --iyy-kg-m2 139.20 --speed 1.4 --wave-amp 0.040 --wave-len 3.75 --nx 64 --ny 40 --nz 24 --steps 1600 --frame-every 20 --snapshots-dir snaps",
       "metrics": [
         {
@@ -294,12 +318,12 @@
           "value": "34.9 N viscous+wave (HW inviscid: 11.7 N)"
         },
         {
-          "label": "Mass err / max Co",
-          "value": "0.0857% \u00b7 Co 0.05"
+          "label": "3D wake volume",
+          "value": "k-\u03c9 SST \u03bd_t + |\u03c9| \u00b7 60\u00d728\u00d716\u00d780f R8 (412 KB gz)"
         },
         {
-          "label": "Tank / duration",
-          "value": "17.1 m wide \u00b7 80f \u00b7 7.90 s"
+          "label": "Tank / mass err",
+          "value": "17.1 m wide \u00b7 80f \u00b7 7.90 s \u00b7 mass err 0.086%"
         }
       ],
       "tableRow": {
@@ -307,6 +331,18 @@
         "regime": "U = 1.40 m/s, A = 40 mm, \u03bb = 3.75 m, VOF CFD",
         "keyResult": "Heave -66..+34 mm, pitch -3.1..+3.0\u00b0, Fx 34.9 N",
         "grid": "64\u00d740\u00d724, 17.1 m wide (80f)"
+      },
+      "volParams": {
+        "densityScale": 1.55,
+        "threshold": 0.07
+      },
+      "wakeFx": {
+        "speedMps": 1.4,
+        "foamStrength": 0.74,
+        "hullHalfLen": 1.5,
+        "sternX": 1.5,
+        "wakeHalfWidth": 0.26,
+        "plumeDepth": 0.0
       }
     },
     {
@@ -375,6 +411,14 @@
         "regime": "U = 3.0 m/s, storm JONSWAP Hs = 220 mm",
         "keyResult": "Hs_z 165 mm, pitch 7.3\u00b0, roll 9.0\u00b0",
         "grid": "56\u00d741\u00d711, 11.0 m wide"
+      },
+      "wakeFx": {
+        "speedMps": 3.0,
+        "foamStrength": 0.88,
+        "hullHalfLen": 1.5,
+        "sternX": 1.5,
+        "wakeHalfWidth": 0.3,
+        "plumeDepth": 0.3
       }
     },
     {
@@ -410,7 +454,7 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "3.0 m deep-draft offshore Wigley craft (247 kg) fitted with tandem T-foils optimized via reverse-mode @grad L-BFGS-B (1.55 s, 50 iters, VJP vs FD max rel err 7.1e-8) for 3-DOF storm-sea motion reduction at fixed 0.72 m\u00b2 foil area: @grad stretched the tandem wheelbase to 2.21 m (2.15 m \u00d7 0.16 m high-AR twisted bow foil at x = +0.89 m, 1.75 m \u00d7 0.25 m aft stabilizer at x = -1.32 m, z = -0.74 m), lifting static pitch stability dMy/d\u03b1 +59% and L/D from 14.2 to 16.3. Verified in the full 3D nonlinear M6 WLS + M7 VLM Metal GPU solver in the exact same Hs = 220 mm oblique storm sea (U = 3.0 m/s, \u03b2 = 150\u00b0, 11 m tank), it cuts heave by 69% (50.5 vs 165.2 mm), pitch by 84% (1.18\u00b0 vs 7.31\u00b0 \u2014 more than halved vs the 2.66\u00b0 hand-sized T-foil), and roll by 81% (1.67\u00b0 vs 8.96\u00b0).",
+      "summary": "3.0 m deep-draft offshore Wigley craft (247 kg) fitted with tandem T-foils optimized via reverse-mode @grad L-BFGS-B (1.55 s, 50 iters, VJP vs FD max rel err 7.1e-8) for 3-DOF storm-sea motion reduction at fixed 0.72 m\u00b2 foil area: @grad stretched the tandem wheelbase to 2.21 m (2.15 m \u00d7 0.16 m high-AR twisted bow foil at x = +0.89 m, 1.75 m \u00d7 0.25 m aft stabilizer at x = -1.32 m, z = -0.74 m), lifting static pitch stability dMy/d\u03b1 +59% and L/D from 14.2 to 16.3. Verified in the full 3D nonlinear M6 WLS + M7 VLM Metal GPU solver in the exact same Hs = 220 mm oblique storm sea (U = 3.0 m/s, \u03b2 = 150\u00b0, 11 m tank), it cuts heave by 69% (50.5 vs 165.2 mm), pitch by 84% (1.18\u00b0 vs 7.31\u00b0 \u2014 more than halved vs the 2.66\u00b0 hand-sized T-foil), and roll by 81% (1.67\u00b0 vs 8.96\u00b0). Renders 4 live trailing 3D tip-vortex ribbons advected from the recorded 3-DOF foil motion plus strut surface trails (try Under Keel view).",
       "reproCommand": "python3 scripts/validate_hullwave_seakeeping.py --tests 9",
       "metrics": [
         {
@@ -446,7 +490,53 @@
       },
       "optWallS": 1.552,
       "optLabel": "@grad opt",
-      "simLabel": "3D storm sim"
+      "simLabel": "3D storm sim",
+      "wakeFx": {
+        "speedMps": 3.0,
+        "foamStrength": 0.84,
+        "hullHalfLen": 1.5,
+        "sternX": 1.5,
+        "wakeHalfWidth": 0.24,
+        "plumeDepth": 0.3,
+        "struts": [
+          -0.893,
+          1.32
+        ]
+      },
+      "vortexRibbons": {
+        "tips": [
+          [
+            -0.893,
+            -1.075,
+            -0.74,
+            1.0
+          ],
+          [
+            -0.893,
+            1.075,
+            -0.74,
+            1.0
+          ],
+          [
+            1.32,
+            -0.875,
+            -0.74,
+            0.85
+          ],
+          [
+            1.32,
+            0.875,
+            -0.74,
+            0.85
+          ]
+        ],
+        "speedMps": 3.0,
+        "wakeLen": 3.8,
+        "coreRadius": 0.017,
+        "intensity": 1.25,
+        "refForceN": 2428.0,
+        "maxSegments": 32
+      }
     },
     {
       "id": "vp1304-prop-opt",
@@ -586,6 +676,14 @@
         "regime": "U = 0.95 m/s, \u03b2 = 130\u00b0 JONSWAP Hs = 150 mm (9.5 s)",
         "keyResult": "Broach yaw to +59.3\u00b0, surge +907 mm, sway -388 mm",
         "grid": "54\u00d752\u00d710, 11.0 m wide (96f)"
+      },
+      "wakeFx": {
+        "speedMps": 0.95,
+        "foamStrength": 0.76,
+        "hullHalfLen": 1.5,
+        "sternX": 1.5,
+        "wakeHalfWidth": 0.28,
+        "plumeDepth": 0.22
       }
     }
   ]

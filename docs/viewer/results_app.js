@@ -8,6 +8,7 @@ import {
 } from './sdf_brick.js';
 import { WebGLSdfRaymarcher } from './raymarch_gl.js';
 import {
+  buildFoilRibbonTexData,
   loadTraceFromUrl,
   sampleTraceAtTime,
   traceDuration,
@@ -40,6 +41,7 @@ const state = {
   mode: 'shaded',
   quality: 'auto',
   showWater: true,
+  showFlowFx: true,
   showLines: false,
   showFloor: false,
   waveAmpScale: 1.0,
@@ -198,7 +200,8 @@ function currentRenderOptions(override = {}) {
       sliceOffset: state.sliceOffset,
       dxCutcell: state.dxCutcell,
       ssaa,
-      propwash: state.activeCase?.propwash ?? null,
+      propwash: state.showFlowFx ? (state.activeCase?.propwash ?? null) : null,
+      wakeFx: state.showFlowFx ? (state.activeCase?.wakeFx ?? null) : null,
       simTime: state.simTime,
       ...override,
     },
@@ -218,6 +221,29 @@ function renderOnce(override = {}) {
     );
   } else {
     raymarcher.clearWave();
+  }
+
+  if (state.showFlowFx && sample && sample.volA) {
+    raymarcher.setVolumePair(
+      sample.volA,
+      sample.volB,
+      sample.volBlend,
+      state.activeCase?.volParams ?? null,
+    );
+  } else {
+    raymarcher.clearVolume();
+  }
+
+  if (state.showFlowFx && state.trace && state.activeCase?.vortexRibbons) {
+    const ribbonData = buildFoilRibbonTexData(
+      state.trace,
+      state.simTime,
+      state.activeCase.vortexRibbons,
+      { interpolate: state.interpolate },
+    );
+    raymarcher.setVortexRibbons(ribbonData);
+  } else {
+    raymarcher.clearVortexRibbons();
   }
 
   const info = raymarcher.render(opts);
@@ -817,6 +843,11 @@ function bindUI() {
 
   $('waterChk').addEventListener('change', (e) => {
     state.showWater = e.target.checked;
+    requestRender(false);
+  });
+
+  $('fxChk').addEventListener('change', (e) => {
+    state.showFlowFx = e.target.checked;
     requestRender(false);
   });
 

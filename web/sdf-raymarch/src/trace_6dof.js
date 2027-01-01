@@ -8,7 +8,7 @@
 //   3. Standalone steady `WaveFieldArtifact` (`.wave.json` + `.wave.bin`).
 //   4. Built-in coupled 6DOF seakeeping scenarios for instant zero-setup browser testing.
 
-import { computeLocalBrickBounds, fetchArrayBufferMaybeGzip } from './sdf_brick.js';
+import { computeLocalBrickBounds, fetchArrayBufferMaybeGzip, quatRotateVec } from './sdf_brick.js';
 
 const DEG2RAD = Math.PI / 180.0;
 const RAD2DEG = 180.0 / Math.PI;
@@ -212,6 +212,7 @@ function normalizeFramePose(f, idx, defaultPivot, defaultDemi) {
     max_co: f.max_co != null ? Number(f.max_co) : null,
     wave_json: f.wave_json ?? f.waveJson ?? null,
     wave: null,
+    vol: null,
   };
 }
 
@@ -322,12 +323,39 @@ export async function loadTraceFromUrl(url) {
     }
   }
 
+  // Optional packed 3D CFD scalar volume (R8 uint8 per frame, raw or .gz)
+  if (json.volGrid && json.volGrid.volBin) {
+    const vg = json.volGrid;
+    const volUrl = resolveRelative(baseDir, vg.volBin);
+    const allBytes = new Uint8Array(await fetchArrayBufferMaybeGzip(volUrl, 'packed volBin'));
+    const nx = Number(vg.nx);
+    const ny = Number(vg.ny);
+    const nz = Number(vg.nz);
+    const stride = nx * ny * nz;
+    const origin = [Number(vg.origin[0]), Number(vg.origin[1]), Number(vg.origin[2])];
+    const spacing = [Number(vg.spacing[0]), Number(vg.spacing[1]), Number(vg.spacing[2])];
+    for (let i = 0; i < frames.length; i++) {
+      if ((i + 1) * stride <= allBytes.length) {
+        frames[i].vol = {
+          nx,
+          ny,
+          nz,
+          origin,
+          spacing,
+          data: allBytes.subarray(i * stride, (i + 1) * stride),
+          key: `${volUrl}#${i}`,
+        };
+      }
+    }
+  }
+
   return {
     name: json.name ?? url.split('/').pop(),
     brickUrl: json.brick ? resolveRelative(baseDir, json.brick) : null,
     pivot: defaultPivot,
     demihullOffset: defaultDemi,
     globalMaxAbsEta,
+    volGrid: json.volGrid ?? null,
     frames,
   };
 }
@@ -443,12 +471,40 @@ export async function loadTraceFromFileMap(fileMap) {
     }
   }
 
+  if (json.volGrid && json.volGrid.volBin) {
+    const vg = json.volGrid;
+    const volFile = findByName(vg.volBin);
+    if (volFile) {
+      const allBytes = new Uint8Array(await volFile.arrayBuffer());
+      const nx = Number(vg.nx);
+      const ny = Number(vg.ny);
+      const nz = Number(vg.nz);
+      const stride = nx * ny * nz;
+      const origin = [Number(vg.origin[0]), Number(vg.origin[1]), Number(vg.origin[2])];
+      const spacing = [Number(vg.spacing[0]), Number(vg.spacing[1]), Number(vg.spacing[2])];
+      for (let i = 0; i < frames.length; i++) {
+        if ((i + 1) * stride <= allBytes.length) {
+          frames[i].vol = {
+            nx,
+            ny,
+            nz,
+            origin,
+            spacing,
+            data: allBytes.subarray(i * stride, (i + 1) * stride),
+            key: `${traceKey}#vol#${i}`,
+          };
+        }
+      }
+    }
+  }
+
   return {
     name: json.name ?? traceKey.split('/').pop(),
     brickUrl: null,
     pivot: defaultPivot,
     demihullOffset: defaultDemi,
     globalMaxAbsEta,
+    volGrid: json.volGrid ?? null,
     frames,
   };
 }
@@ -487,6 +543,9 @@ export function sampleTraceAtTime(trace, tSec, { interpolate = true } = {}) {
       waveA: f.wave,
       waveB: null,
       waveBlend: 0.0,
+      volA: f.vol ?? null,
+      volB: null,
+      volBlend: 0.0,
       fx_n: f.fx_n, fy_n: f.fy_n, fz_n: f.fz_n,
       mx_nm: f.mx_nm, my_nm: f.my_nm, mz_nm: f.mz_nm,
     };
@@ -525,6 +584,9 @@ export function sampleTraceAtTime(trace, tSec, { interpolate = true } = {}) {
       waveA: fA.wave,
       waveB: null,
       waveBlend: 0.0,
+      volA: fA.vol ?? null,
+      volB: null,
+      volBlend: 0.0,
       fx_n: fA.fx_n, fy_n: fA.fy_n, fz_n: fA.fz_n,
       mx_nm: fA.mx_nm, my_nm: fA.my_nm, mz_nm: fA.mz_nm,
     };
@@ -551,12 +613,107 @@ export function sampleTraceAtTime(trace, tSec, { interpolate = true } = {}) {
     waveA: fA.wave,
     waveB: fB.wave,
     waveBlend: alpha,
+    volA: fA.vol ?? null,
+    volB: fB.vol ?? null,
+    volBlend: alpha,
     fx_n: lerpOpt(fA.fx_n, fB.fx_n),
     fy_n: lerpOpt(fA.fy_n, fB.fy_n),
     fz_n: lerpOpt(fA.fz_n, fB.fz_n),
     mx_nm: lerpOpt(fA.mx_nm, fB.mx_nm),
     my_nm: lerpOpt(fA.my_nm, fB.my_nm),
     mz_nm: lerpOpt(fA.mz_nm, fB.mz_nm),
+  };
+}
+
+/**
+ * Builds GPU texture data (RGBA32F, width = segCount, height = 4) for up to 4 trailing
+ * 3D hydrofoil tip-vortex ribbons advected downstream from the recorded 6-DOF trace history.
+ * Each texel stores (worldX, worldY, worldZ, strength).
+ */
+export function buildFoilRibbonTexData(trace, tSec, cfg, { interpolate = true } = {}) {
+  if (!trace || !trace.frames || trace.frames.length === 0 || !cfg || !Array.isArray(cfg.tips) || cfg.tips.length === 0) {
+    return null;
+  }
+  const ribbonCount = Math.min(4, cfg.tips.length);
+  const segCount = Math.max(4, Math.min(32, Math.floor(cfg.maxSegments ?? 32)));
+  const speedMps = Math.max(0.2, Number(cfg.speedMps ?? 3.0));
+  const wakeLen = Math.max(0.4, Number(cfg.wakeLen ?? 3.8));
+  const coreRadius = Math.max(0.006, Number(cfg.coreRadius ?? 0.032));
+  const intensity = Math.max(0.0, Number(cfg.intensity ?? 1.15));
+  const refForceN = Math.max(1.0, Number(cfg.refForceN ?? 2428.0));
+  const t0 = trace.frames[0].t_s;
+
+  const data = new Float32Array(segCount * 4 * 4);
+  const boxMin = [Infinity, Infinity, Infinity];
+  const boxMax = [-Infinity, -Infinity, -Infinity];
+
+  // Sample trace poses once per downstream segment so all 4 ribbons share the same pose lookups
+  const segSamples = new Array(segCount);
+  const segDists = new Float32Array(segCount);
+  for (let s = 0; s < segCount; s++) {
+    const frac = s / (segCount - 1);
+    const dist = frac * wakeLen;
+    const age = dist / speedMps;
+    segDists[s] = dist;
+    segSamples[s] = sampleTraceAtTime(trace, Math.max(t0, tSec - age), { interpolate });
+  }
+
+  for (let r = 0; r < ribbonCount; r++) {
+    const tip = cfg.tips[r];
+    const tx = Number(tip[0]) || 0;
+    const ty = Number(tip[1]) || 0;
+    const tz = Number(tip[2]) || 0;
+    const tipWeight = tip.length >= 4 ? Number(tip[3]) : 1.0;
+    const ySign = ty >= 0 ? 1.0 : -1.0;
+
+    for (let s = 0; s < segCount; s++) {
+      const frac = s / (segCount - 1);
+      const dist = segDists[s];
+      const smp = segSamples[s];
+      const piv = smp.pivot ?? [0, 0, 0];
+      const rel = [tx - piv[0], ty - piv[1], tz - piv[2]];
+      const rotRel = quatRotateVec(smp.quat, rel);
+
+      // Advect aft along +x with mild inboard tip roll-up, lifting downwash, and subtle Crow wave
+      const rollup = 0.042 * Math.min(dist, 1.6);
+      const crowY = 0.015 * frac * frac * Math.sin(3.2 * dist - 5.5 * tSec + r * 1.65);
+      const crowZ = 0.012 * frac * frac * Math.cos(2.8 * dist - 5.0 * tSec + r * 2.1);
+      const downwash = 0.030 * Math.min(dist, 2.4);
+
+      const wx = smp.cg[0] + rotRel[0] + dist;
+      const wy = smp.cg[1] + rotRel[1] - ySign * rollup + crowY;
+      const wz = Math.min(-0.04, smp.cg[2] + rotRel[2] - downwash + crowZ);
+
+      const fz = smp.fz_n != null ? smp.fz_n : refForceN;
+      const liftMod = Math.max(0.55, Math.min(1.45, 0.65 + 0.35 * (fz / refForceN)));
+      const strength = tipWeight * liftMod;
+
+      const idx = (r * segCount + s) * 4;
+      data[idx] = wx;
+      data[idx + 1] = wy;
+      data[idx + 2] = wz;
+      data[idx + 3] = strength;
+
+      if (wx < boxMin[0]) boxMin[0] = wx;
+      if (wy < boxMin[1]) boxMin[1] = wy;
+      if (wz < boxMin[2]) boxMin[2] = wz;
+      if (wx > boxMax[0]) boxMax[0] = wx;
+      if (wy > boxMax[1]) boxMax[1] = wy;
+      if (wz > boxMax[2]) boxMax[2] = wz;
+    }
+  }
+
+  const pad = Math.max(0.18, 4.5 * coreRadius);
+  return {
+    data,
+    width: segCount,
+    height: 4,
+    ribbonCount,
+    segCount,
+    coreRadius,
+    intensity,
+    boxMin: [boxMin[0] - pad, boxMin[1] - pad, boxMin[2] - pad],
+    boxMax: [boxMax[0] + pad, boxMax[1] + pad, boxMax[2] + pad],
   };
 }
 

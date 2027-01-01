@@ -110,6 +110,27 @@ uniform vec3  uPropOrigin;    // hub center in world coords [x, y, z]
 uniform vec4  uPropParams;    // (radius, pitch, C_T, wakeLen); radius <= 0 disables
 uniform vec4  uPropSpin;      // (blades, spinAngleRad, tipPhaseRad, simTime)
 
+// --- Optional 3D CFD Scalar Wake Volume (R8 packed 2D atlas: width = ny * nz, height = nx) ---
+uniform sampler2D uVolTexA;
+uniform sampler2D uVolTexB;
+uniform float uVolBlend;
+uniform int   uVolActive;
+uniform ivec3 uVolDims;       // (nx, ny, nz)
+uniform vec3  uVolOrigin;     // world origin
+uniform vec3  uVolSpacing;    // (dx, dy, dz)
+uniform vec4  uVolParams;     // (densityScale, threshold, style, unused)
+
+// --- Optional 3D Hydrofoil Tip-Vortex Ribbons (RGBA32F: width = segCount, height = 4) ---
+uniform sampler2D uRibbonTex;
+uniform vec4  uRibbonParams;  // (ribbonCount, segCount, baseCoreRadius, intensity)
+uniform vec3  uRibbonBoxMin;
+uniform vec3  uRibbonBoxMax;
+
+// --- Optional Animated Surface Wake Foam & Subsurface Transom/Strut Bubble Plume ---
+uniform vec4  uWakeParams;    // (speedMps, foamStrength, hullHalfLen, plumeDepth)
+uniform vec4  uWakeExtra;     // (simTime, sternX, wakeHalfWidth, strutCount)
+uniform vec2  uStrutX;        // body-frame x of up to 2 surface-piercing struts
+
 const float PI = 3.14159265358979323846;
 const float TWO_PI = 6.28318530717958647692;
 
@@ -793,6 +814,85 @@ float waterFoamNoise(vec3 wp, float sceneScale) {
   return smoothstep01((v - 0.32) / 0.52);
 }
 
+// Advected frothy ship whitewater along bow/waterline, widening V-shaped transom wake, and struts
+float evalSurfaceWakeFoam(vec3 wp, float phiHullAtW, float elevNorm, float sceneScale, float pxWorld, bool hasWaves) {
+  float foamStr = uWakeParams.y;
+  if (foamStr <= 0.001) return 0.0;
+
+  float speed = max(uWakeParams.x, 0.2);
+  float halfL = max(uWakeParams.z, 0.5);
+  float tFlow = uWakeExtra.x;
+  float sternX = uWakeExtra.y;
+  float wakeHW = max(uWakeExtra.z, 0.06);
+  float strutCnt = uWakeExtra.w;
+
+  // Map water point into hull body frame so wake tracks surge/sway/yaw and catamaran demihulls
+  vec3 b = uPivot + uRotT * (wp - uCg);
+  float yAbsRaw = abs(b.y);
+  float yDemi = (uDemihullOffset > 0.0) ? abs(yAbsRaw - uDemihullOffset) : yAbsRaw;
+
+  // Multi-scale lacy foam noise advected downstream (+x) at ~0.78 U in unfolded body coordinates
+  // (using rotated, non-mirrored b.y so port/starboard wake foam never shows symmetry stripes)
+  float xAdv = b.x - speed * 0.78 * tFlow;
+  vec3 pN1 = vec3(xAdv * 0.52 + b.y * 0.19, b.y * 1.18 - xAdv * 0.11, 0.0);
+  vec3 pN2 = vec3(xAdv * 1.28 - b.y * 0.43 + 1.7, b.y * 2.15 + xAdv * 0.27 - 0.9, 0.0);
+  float nCoarse = waterFoamNoise(pN1, sceneScale);
+  float nFine = waterFoamNoise(pN2, sceneScale);
+  float nStreak = smoothstep01((0.52 * nCoarse + 0.48 * nFine - 0.24) / 0.60);
+
+  // 1) Animated bow-wave & waterline contact spray hugging the hull sides
+  float alongHull = smoothstep(-halfL - 0.16, -halfL + 0.08, b.x) * (1.0 - smoothstep(sternX - 0.05, sternX + 0.28, b.x));
+  float bowBias = 0.55 + 0.75 * smoothstep(sternX * 0.4, -halfL * 0.85, b.x);
+  float sprayBand = max(0.032 * sceneScale, 2.2 * pxWorld);
+  float hullSpray = alongHull * (1.0 - smoothstep01(max(phiHullAtW, 0.0) / sprayBand))
+    * bowBias * (0.28 + 0.72 * nStreak);
+
+  // 2) Widening V-shaped transom / stern wake fan with frothy shear edges
+  float wakeLen = clamp(2.8 * halfL + 0.50 * speed, 2.4, 7.2);
+  float dx = b.x - sternX;
+  float fanMask = 0.0;
+  if (dx > -0.30 * halfL && dx < wakeLen) {
+    float dxPos = max(dx, 0.0);
+    float sAlong = dxPos / wakeLen;
+    float enterFade = smoothstep(-0.30 * halfL, 0.12 * halfL, dx);
+    float exitFade = 1.0 - smoothstep(0.32, 1.0, sAlong);
+    float halfW = wakeHW * (0.68 + 0.95 * (dxPos / max(halfL, 0.5)));
+    float uY = yDemi / max(halfW, 0.04);
+    float edgeSheer = exp(-pow((uY - 0.76) / 0.28, 2.0)) * (0.55 + 0.45 * nCoarse);
+    float coreFroth = (1.0 - smoothstep(0.20, 1.08, uY)) * (0.42 + 0.58 * nStreak);
+    // Lacy breakup further downstream so the wake dissolves naturally into white patches
+    float breakup = smoothstep(0.10 + 0.42 * sAlong, 0.58 + 0.30 * sAlong, 0.55 * nCoarse + 0.45 * nFine);
+    fanMask = enterFade * exitFade * max(edgeSheer * 0.82, coreFroth * 0.74) * (0.35 + 0.65 * breakup);
+
+    // Catamaran tunnel interference froth where the two demihull wakes meet on centerline
+    if (uDemihullOffset > 0.0 && dx > -0.65 * halfL) {
+      float tunW = uDemihullOffset * (0.55 + 0.35 * sAlong);
+      float tunMask = (1.0 - smoothstep(0.0, tunW, yAbsRaw))
+        * smoothstep(-0.65 * halfL, 0.05 * halfL, dx) * exitFade;
+      float tunWave = hasWaves ? (0.55 + 0.45 * smoothstep01((elevNorm + 0.15) / 0.55)) : 0.75;
+      fanMask = max(fanMask, tunMask * tunWave * nStreak * 0.78);
+    }
+  }
+
+  // 3) Surface-piercing hydrofoil strut trails (e.g. tandem T-foil struts)
+  float strutFoam = 0.0;
+  if (strutCnt > 0.5) {
+    for (int s = 0; s < 2; s++) {
+      if (float(s) >= strutCnt - 0.1) break;
+      float dxS = b.x - uStrutX[s];
+      if (dxS > -0.10 && dxS < 3.6) {
+        float wS = 0.048 + 0.068 * max(dxS, 0.0);
+        float collar = exp(-pow(dxS / 0.16, 2.0)) * (1.0 - smoothstep(0.02, 0.14, yAbsRaw));
+        float tail = smoothstep(-0.04, 0.12, dxS) * (1.0 - smoothstep(0.9, 3.6, dxS))
+          * (1.0 - smoothstep(0.15 * wS, wS, yAbsRaw)) * (0.35 + 0.65 * nStreak);
+        strutFoam = max(strutFoam, max(collar * 0.85, tail * 0.72));
+      }
+    }
+  }
+
+  return clamp(max(hullSpray * 0.72, max(fanMask, strutFoam)) * foamStr, 0.0, 0.88);
+}
+
 vec3 studioEnvColor(vec3 rDir) {
   vec3 r = v3Norm(rDir);
   float rz = r.z;
@@ -1039,7 +1139,8 @@ vec3 shadeWaterSurface(
     float macroSlope = sqrt(max(1.0 - clamp(nWaveMacro.z, 0.0, 1.0), 0.0));
     crestFoam = smoothstep01((elevNorm - 0.34) / 0.42) * smoothstep01((macroSlope - 0.035) / 0.07) * fNoise * 0.55;
   }
-  float foamAmt = clamp(max(wlFoam, crestFoam), 0.0, 0.90);
+  float wakeFoam = evalSurfaceWakeFoam(wp, phiHullAtW, elevNorm, sceneScale, pxWorld, hasWaves);
+  float foamAmt = clamp(max(max(wlFoam, crestFoam), wakeFoam), 0.0, 0.90);
   vec3 foamLit = vec3(0.88, 0.93, 0.96) * (0.45 + 0.65 * max(dot(n, lSun), 0.0));
   vec3 withFoam = mix(waterLit * contactAo, foamLit, foamAmt);
 
@@ -1141,7 +1242,8 @@ vec3 shadeWaterUnderside(
     float macroSlope = sqrt(max(1.0 - clamp(nWaveMacro.z, 0.0, 1.0), 0.0));
     crestFoam = smoothstep01((elevNorm - 0.34) / 0.42) * smoothstep01((macroSlope - 0.035) / 0.07) * fNoise * 0.45;
   }
-  float foamAmt = clamp(max(wlFoam, crestFoam), 0.0, 0.85);
+  float wakeFoam = evalSurfaceWakeFoam(wp, phiHullAtW, elevNorm, sceneScale, pxWorld, hasWaves) * 0.85;
+  float foamAmt = clamp(max(max(wlFoam, crestFoam), wakeFoam), 0.0, 0.85);
   vec3 foamBelow = vec3(0.76, 0.90, 0.96) * (0.55 + 0.45 * max(dot(nUp, lSun), 0.0));
   vec3 withFoam = mix(surfCol, foamBelow, foamAmt);
 
@@ -1406,6 +1508,336 @@ vec3 compositePropwash(
     pwTrans *= (1.0 - alpha);
   }
   return pwAccum + pwTrans * colIn;
+}
+
+// ============================================================================
+// 3D Hydrofoil Tip-Vortex Ribbons (advected from recorded 6-DOF pose history)
+// ============================================================================
+
+vec3 compositeVortexRibbons(
+  vec3 colIn,
+  vec3 ro,
+  vec3 rd,
+  float tLimit,
+  vec3 lKey,
+  vec2 fragCoord
+) {
+  int rCount = int(uRibbonParams.x + 0.5);
+  int segCount = int(uRibbonParams.y + 0.5);
+  float baseCore = uRibbonParams.z;
+  float intensity = uRibbonParams.w;
+  if (rCount <= 0 || segCount < 2 || baseCore <= 0.0 || intensity <= 0.0 || uMode != 0) return colIn;
+
+  vec2 span = rayBoxHit(ro, rd, uRibbonBoxMin, uRibbonBoxMax);
+  float t0 = max(span.x, 0.0);
+  float t1 = min(span.y, tLimit);
+  if (t1 <= t0) return colIn;
+
+  // Fetch ribbon start/end X once per pixel (8 fetches) for O(1) segment lookup along the ray
+  float xStart[4];
+  float invSpanX[4];
+  for (int r = 0; r < 4; r++) {
+    if (r < rCount) {
+      float xs = texelFetch(uRibbonTex, ivec2(0, r), 0).x;
+      float xe = texelFetch(uRibbonTex, ivec2(segCount - 1, r), 0).x;
+      xStart[r] = xs;
+      invSpanX[r] = 1.0 / max(xe - xs, 1e-4);
+    } else {
+      xStart[r] = 0.0;
+      invSpanX[r] = 1.0;
+    }
+  }
+
+  const int RB_STEPS = 72;
+  float dt = (t1 - t0) / float(RB_STEPS);
+  float jit = fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
+  float tFlow = uWakeExtra.x;
+  float speed = max(uWakeParams.x, 1.0);
+  float maxSegF = float(segCount - 1);
+
+  vec3 accum = vec3(0.0);
+  float trans = 1.0;
+
+  for (int i = 0; i < RB_STEPS; i++) {
+    if (trans < 0.03) break;
+    float t = t0 + (float(i) + jit) * dt;
+    vec3 p = ro + rd * t;
+    if (uShowWater != 0 && p.z > 0.015) continue;
+
+    float bestCore = 0.0;
+    float bestHalo = 0.0;
+    vec3 bestN = vec3(0.0, 0.0, 1.0);
+
+    for (int r = 0; r < 4; r++) {
+      if (r >= rCount) break;
+      float uS = (p.x - xStart[r]) * invSpanX[r];
+      if (uS < -0.02 || uS > 1.02) continue;
+
+      float uClamped = clamp(uS, 0.0, 1.0);
+      float fIdx = uClamped * maxSegF;
+      int i0 = clamp(int(floor(fIdx)), 0, segCount - 2);
+      vec4 a = texelFetch(uRibbonTex, ivec2(i0, r), 0);
+      vec4 b = texelFetch(uRibbonTex, ivec2(i0 + 1, r), 0);
+
+      vec3 ab = b.xyz - a.xyz;
+      float ab2 = max(dot(ab, ab), 1e-8);
+      float h = clamp(dot(p - a.xyz, ab) / ab2, 0.0, 1.0);
+      vec3 cPt = a.xyz + ab * h;
+      vec3 rel = p - cPt;
+      float d2 = dot(rel, rel);
+
+      float rCore = baseCore * (0.78 + 1.55 * uClamped);
+      if (d2 > rCore * rCore * 14.0) continue;
+
+      float str = mix(a.w, b.w, h);
+      float env = smoothstep(0.0, 0.022, uClamped) * (1.0 - smoothstep(0.55, 1.0, uClamped));
+      float d = sqrt(d2);
+
+      // Swirling helical cavitation filaments around the trailing tip vortex core
+      float theta = atan(rel.z, rel.y);
+      float swirlSign = ((r & 1) == 0) ? 1.0 : -1.0;
+      float ph = swirlSign * theta + 11.0 * (p.x - speed * 0.92 * tFlow) + float(r) * 1.4;
+      float braid = 0.68 + 0.32 * sin(2.0 * ph);
+
+      float core = exp(-0.5 * d2 / (rCore * rCore)) * env * str;
+      float rHalo = rCore * 2.05;
+      float halo = exp(-0.5 * d2 / (rHalo * rHalo)) * braid * env * str * (0.42 + 0.38 * (1.0 - uClamped));
+
+      if (core + halo > bestCore + bestHalo) {
+        bestCore = core;
+        bestHalo = halo;
+        bestN = (d > 1e-4) ? (rel / d) : vec3(0.0, 0.0, 1.0);
+      }
+    }
+
+    float dens = intensity * (2.90 * bestCore + 0.78 * bestHalo);
+    if (dens < 0.015) continue;
+
+    float sunLit = 0.74 + 0.26 * clamp(dot(bestN, lKey), 0.0, 1.0);
+    float coreMix = clamp(bestCore * 1.45, 0.0, 1.0);
+    vec3 haloCol = vec3(0.14, 0.66, 0.84) * sunLit;
+    vec3 coreCol = vec3(0.94, 0.99, 1.00) * (0.86 + 0.14 * sunLit);
+    vec3 sCol = mix(haloCol, coreCol, coreMix);
+
+    float sigma = dens * (0.88 / max(baseCore, 0.012));
+    float alpha = 1.0 - exp(-sigma * dt);
+    accum += trans * alpha * sCol;
+    trans *= (1.0 - alpha);
+  }
+  return accum + trans * colIn;
+}
+
+// ============================================================================
+// 3D CFD Scalar Wake Volume Raymarching (real k-omega SST nu_t & |omega|)
+// ============================================================================
+
+float fetchVolSample(int ix, int iy, int iz) {
+  ivec2 uv = ivec2(iy * uVolDims.z + iz, ix);
+  float a = texelFetch(uVolTexA, uv, 0).r;
+  if (uVolBlend <= 1e-4) return a;
+  float b = texelFetch(uVolTexB, uv, 0).r;
+  return mix(a, b, uVolBlend);
+}
+
+float sampleVolume3D(vec3 p) {
+  vec3 u = (p - uVolOrigin) / max(uVolSpacing, vec3(1e-5));
+  vec3 maxU = vec3(uVolDims - 1);
+  if (any(lessThan(u, vec3(0.0))) || any(greaterThan(u, maxU))) return 0.0;
+
+  ivec3 i0 = clamp(ivec3(floor(u)), ivec3(0), uVolDims - 2);
+  vec3 f = clamp(u - vec3(i0), 0.0, 1.0);
+
+  float c000 = fetchVolSample(i0.x,     i0.y,     i0.z);
+  float c100 = fetchVolSample(i0.x + 1, i0.y,     i0.z);
+  float c010 = fetchVolSample(i0.x,     i0.y + 1, i0.z);
+  float c110 = fetchVolSample(i0.x + 1, i0.y + 1, i0.z);
+  float c001 = fetchVolSample(i0.x,     i0.y,     i0.z + 1);
+  float c101 = fetchVolSample(i0.x + 1, i0.y,     i0.z + 1);
+  float c011 = fetchVolSample(i0.x,     i0.y + 1, i0.z + 1);
+  float c111 = fetchVolSample(i0.x + 1, i0.y + 1, i0.z + 1);
+
+  float c00 = mix(c000, c100, f.x);
+  float c10 = mix(c010, c110, f.x);
+  float c01 = mix(c001, c101, f.x);
+  float c11 = mix(c011, c111, f.x);
+  return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+}
+
+vec3 compositeScalarVolume(
+  vec3 colIn,
+  vec3 ro,
+  vec3 rd,
+  float tLimit,
+  vec3 lKey,
+  vec2 fragCoord
+) {
+  if (uVolActive == 0 || uMode != 0) return colIn;
+
+  vec3 bLo = uVolOrigin;
+  vec3 bHi = uVolOrigin + vec3(uVolDims - 1) * uVolSpacing;
+  vec2 span = rayBoxHit(ro, rd, bLo, bHi);
+  float t0 = max(span.x, 0.0);
+  float t1 = min(span.y, tLimit);
+  if (t1 <= t0) return colIn;
+
+  const int VOL_STEPS = 48;
+  float dt = (t1 - t0) / float(VOL_STEPS);
+  float jit = fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
+  float densScale = max(uVolParams.x, 0.1);
+  float thresh = clamp(uVolParams.y, 0.01, 0.8);
+  float invRange = 1.0 / max(1.0 - thresh, 0.05);
+
+  vec3 accum = vec3(0.0);
+  float trans = 1.0;
+
+  for (int i = 0; i < VOL_STEPS; i++) {
+    if (trans < 0.04) break;
+    float t = t0 + (float(i) + jit) * dt;
+    vec3 p = ro + rd * t;
+    if (uShowWater != 0 && p.z > 0.12) continue;
+
+    float val = sampleVolume3D(p);
+    if (val <= thresh) continue;
+
+    float v = clamp((val - thresh) * invRange, 0.0, 1.0);
+    float dens = pow(v, 1.30) * densScale;
+
+    // 1-tap directional shading along key light for 3D volumetric depth cues
+    float valL = sampleVolume3D(p + lKey * 0.16);
+    float lit = clamp(0.76 + 0.55 * (val - valL), 0.52, 1.24);
+
+    // Scientific turbulent-wake palette: deep sea-cyan outer shear -> bright aqua -> warm amber-gold core
+    vec3 cLo = vec3(0.04, 0.44, 0.68);
+    vec3 cMid = vec3(0.18, 0.80, 0.80);
+    vec3 cHi = vec3(0.98, 0.80, 0.36);
+    vec3 sCol = (v < 0.58)
+      ? mix(cLo, cMid, v / 0.58)
+      : mix(cMid, cHi, (v - 0.58) / 0.42);
+    sCol *= lit;
+
+    float alpha = 1.0 - exp(-dens * dt);
+    accum += trans * alpha * sCol;
+    trans *= (1.0 - alpha);
+  }
+  return accum + trans * colIn;
+}
+
+// ============================================================================
+// Subsurface Aerated Transom & Strut Bubble Plume (body-aligned shallow volume)
+// ============================================================================
+
+vec3 compositeSubsurfacePlume(
+  vec3 colIn,
+  vec3 ro,
+  vec3 rd,
+  float tLimit,
+  vec3 lKey,
+  vec2 fragCoord
+) {
+  float foamStr = uWakeParams.y;
+  float plumeDepth = uWakeParams.w;
+  if (foamStr <= 0.001 || plumeDepth <= 0.001 || uShowWater == 0 || uMode != 0) return colIn;
+
+  float speed = max(uWakeParams.x, 0.2);
+  float halfL = max(uWakeParams.z, 0.5);
+  float tFlow = uWakeExtra.x;
+  float sternX = uWakeExtra.y;
+  float wakeHW = max(uWakeExtra.z, 0.08);
+  float strutCnt = uWakeExtra.w;
+
+  // Transform ray to hull body coordinates so the plume naturally follows 6-DOF motion
+  vec3 roB = uPivot + uRotT * (ro - uCg);
+  vec3 rdB = uRotT * rd;
+
+  float wakeLen = clamp(2.1 * halfL + 0.35 * speed, 1.8, 5.2);
+  float xMinB = (strutCnt > 0.5) ? min(uStrutX.x - 0.05, sternX - 0.35 * halfL) : (sternX - 0.35 * halfL);
+  float maxY = uDemihullOffset + wakeHW * 2.4;
+  vec3 bLo = vec3(xMinB, -maxY, -plumeDepth * 1.45);
+  vec3 bHi = vec3(sternX + wakeLen, maxY, 0.06);
+
+  vec2 span = rayBoxHit(roB, rdB, bLo, bHi);
+  float t0 = max(span.x, 0.0);
+  float t1 = min(span.y, tLimit);
+  if (t1 <= t0) return colIn;
+
+  const int PL_STEPS = 26;
+  float dt = (t1 - t0) / float(PL_STEPS);
+  float jit = fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
+
+  vec3 accum = vec3(0.0);
+  float trans = 1.0;
+
+  for (int i = 0; i < PL_STEPS; i++) {
+    if (trans < 0.06) break;
+    float t = t0 + (float(i) + jit) * dt;
+    vec3 pW = ro + rd * t;
+    if (pW.z > 0.01) continue;
+    vec3 b = roB + rdB * t;
+    float yAbsRaw = abs(b.y);
+    float yDemi = (uDemihullOffset > 0.0) ? abs(yAbsRaw - uDemihullOffset) : yAbsRaw;
+
+    float dPlume = 0.0;
+    float dx = b.x - sternX;
+    if (dx > -0.30 * halfL && dx < wakeLen) {
+      float dxPos = max(dx, 0.0);
+      float sAlong = dxPos / wakeLen;
+      float enterFade = smoothstep(-0.30 * halfL, 0.16 * halfL, dx);
+      float exitFade = 1.0 - smoothstep(0.30, 1.0, sAlong);
+      float halfW = wakeHW * (0.65 + 0.72 * (dxPos / max(halfL, 0.5)));
+      // Rising bubble curtain: deeper near stern, buoyant rise toward surface aft
+      float localDepth = plumeDepth * (0.28 + 0.72 * exp(-0.75 * dxPos / max(halfL, 0.5)));
+      float depthMask = smoothstep(-localDepth, -0.02, pW.z) * (1.0 - smoothstep(-0.01, 0.02, pW.z));
+      float latMask = 1.0 - smoothstep(0.25 * halfW, halfW, yDemi);
+      dPlume = enterFade * exitFade * depthMask * latMask;
+    }
+
+    if (strutCnt > 0.5 && pW.z > -plumeDepth * 1.35) {
+      for (int s = 0; s < 2; s++) {
+        if (float(s) >= strutCnt - 0.1) break;
+        float dxS = b.x - uStrutX[s];
+        if (dxS > 0.0 && dxS < 2.2) {
+          float wS = 0.042 + 0.045 * dxS;
+          float sEnv = smoothstep(0.0, 0.10, dxS) * (1.0 - smoothstep(0.65, 2.2, dxS));
+          float sLat = 1.0 - smoothstep(0.2 * wS, wS, yAbsRaw);
+          float sDep = smoothstep(-plumeDepth * 1.25, -0.03, pW.z);
+          dPlume = max(dPlume, sEnv * sLat * sDep * 0.85);
+        }
+      }
+    }
+
+    if (dPlume < 0.02) continue;
+
+    // 3D advected bubble wisps
+    float xA = b.x - speed * 0.72 * tFlow;
+    float wisp = 0.52
+      + 0.28 * sin(xA * 6.5 + yDemi * 9.0 + pW.z * 11.0) * cos(xA * 4.2 - yDemi * 7.5)
+      + 0.20 * sin(xA * 12.5 - pW.z * 16.0 + 1.4);
+    float dens = dPlume * clamp(wisp, 0.15, 1.0) * foamStr * 0.88;
+    if (dens < 0.02) continue;
+
+    float shallowLit = clamp(0.68 + 0.32 * exp(pW.z * 2.5), 0.55, 1.0);
+    vec3 sCol = mix(vec3(0.22, 0.68, 0.82), vec3(0.84, 0.96, 0.99), clamp(dens * 0.9, 0.0, 1.0)) * shallowLit;
+    float alpha = 1.0 - exp(-dens * dt * 1.15);
+    accum += trans * alpha * sCol;
+    trans *= (1.0 - alpha);
+  }
+  return accum + trans * colIn;
+}
+
+vec3 compositeVolumetrics(
+  vec3 colIn,
+  vec3 ro,
+  vec3 rd,
+  float tLimit,
+  vec3 lKey,
+  vec2 fragCoord
+) {
+  vec3 c = colIn;
+  c = compositePropwash(c, ro, rd, tLimit, lKey, fragCoord);
+  c = compositeVortexRibbons(c, ro, rd, tLimit, lKey, fragCoord);
+  c = compositeScalarVolume(c, ro, rd, tLimit, lKey, fragCoord);
+  c = compositeSubsurfacePlume(c, ro, rd, tLimit, lKey, fragCoord);
+  return c;
 }
 
 // ============================================================================
@@ -1687,11 +2119,11 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
     }
   }
 
-  // Above water (or water hidden): composite volumetric propwash into baseCol BEFORE Stage 4
-  // so shadeWaterSurface naturally Fresnel-blends sky reflection over the submerged wake.
-  // Underwater: composite AFTER Stage 4 so the wake renders in front of the water underside / TIR horizon.
+  // Above water (or water hidden): composite volumetric wake/flow FX into baseCol BEFORE Stage 4
+  // so shadeWaterSurface naturally Fresnel-blends sky reflection over submerged volumetrics.
+  // Underwater: composite AFTER Stage 4 so volumetrics render in front of the water underside / TIR horizon.
   if (!camUnderwater) {
-    baseCol = compositePropwash(baseCol, ro, rd, hasOb ? tVis : 1e9, lKey, fragCoord);
+    baseCol = compositeVolumetrics(baseCol, ro, rd, hasOb ? tVis : 1e9, lKey, fragCoord);
   }
 
   // --- Stage 4: Free-surface water (calm or time-stepped eta(x, y)) / studio floor ---
@@ -1844,8 +2276,8 @@ vec3 renderRayLinear(vec2 fragCoord, vec2 jitter) {
   }
 
   if (camUnderwater) {
-    float tPropLimit = min(tObj, hasSurf ? tSurf : 1e9);
-    finalLin = compositePropwash(finalLin, ro, rd, tPropLimit, lKey, fragCoord);
+    float tVolLimit = min(tObj, hasSurf ? tSurf : 1e9);
+    finalLin = compositeVolumetrics(finalLin, ro, rd, tVolLimit, lKey, fragCoord);
   }
   return finalLin;
 }

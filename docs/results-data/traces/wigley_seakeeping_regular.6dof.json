@@ -2104,5 +2104,22 @@
     ],
     "symY": false,
     "wavesBin": "wigley_seakeeping_regular.waves.bin.gz"
+  },
+  "volGrid": {
+    "nx": 60,
+    "ny": 28,
+    "nz": 16,
+    "origin": [
+      -1.8,
+      -1.55,
+      -0.95
+    ],
+    "spacing": [
+      0.1288135593220339,
+      0.11481481481481481,
+      0.07133333333333332
+    ],
+    "volBin": "wigley_seakeeping_regular.vol.bin.gz",
+    "fieldLabel": "k-\u03c9 SST turbulent wake (\u03bd_t & |\u03c9|)"
   }
 }

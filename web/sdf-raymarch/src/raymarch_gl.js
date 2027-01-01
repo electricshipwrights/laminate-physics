@@ -76,6 +76,26 @@ function uploadR32I(gl, tex, width, height, data) {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32I, width, height, 0, gl.RED_INTEGER, gl.INT, data);
 }
 
+function uploadR8(gl, tex, width, height, data, realloc = true) {
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  if (realloc) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, width, height, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+  } else {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RED, gl.UNSIGNED_BYTE, data);
+  }
+}
+
+function uploadRGBA32F(gl, tex, width, height, data, realloc = true) {
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  if (realloc) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, data);
+  } else {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.FLOAT, data);
+  }
+}
+
 function v3Sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
 function v3Add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
 function v3Cross(a, b) {
@@ -146,6 +166,10 @@ export class WebGLSdfRaymarcher {
       'uSliceNormal', 'uSliceOffset', 'uSceneScale',
       'uShowWater', 'uShowLines', 'uLineSpacing', 'uShowFloor', 'uFloorZ', 'uAdjScale', 'uSsaa',
       'uPropOrigin', 'uPropParams', 'uPropSpin',
+      'uVolTexA', 'uVolTexB', 'uVolBlend', 'uVolActive',
+      'uVolDims', 'uVolOrigin', 'uVolSpacing', 'uVolParams',
+      'uRibbonTex', 'uRibbonParams', 'uRibbonBoxMin', 'uRibbonBoxMax',
+      'uWakeParams', 'uWakeExtra', 'uStrutX',
     ];
     this.u = {};
     for (const name of uniformNames) {
@@ -160,6 +184,9 @@ export class WebGLSdfRaymarcher {
     this.texDCoarse = createNearestTexture(gl);
     this.texWaveA = createNearestTexture(gl);
     this.texWaveB = createNearestTexture(gl);
+    this.texVolA = createNearestTexture(gl);
+    this.texVolB = createNearestTexture(gl);
+    this.texRibbon = createNearestTexture(gl);
 
     uploadR32F(gl, this.texPool, 1, 1, new Float32Array([1.0]));
     uploadR32I(gl, this.texSlots, 1, 1, new Int32Array([-1]));
@@ -168,6 +195,9 @@ export class WebGLSdfRaymarcher {
     uploadR32F(gl, this.texDCoarse, 1, 1, new Float32Array([0.0]));
     uploadR32F(gl, this.texWaveA, 1, 1, new Float32Array([0.0]));
     uploadR32F(gl, this.texWaveB, 1, 1, new Float32Array([0.0]));
+    uploadR8(gl, this.texVolA, 1, 1, new Uint8Array([0]));
+    uploadR8(gl, this.texVolB, 1, 1, new Uint8Array([0]));
+    uploadRGBA32F(gl, this.texRibbon, 1, 1, new Float32Array([0, 0, 0, 0]));
 
     // Fixed texture unit bindings
     gl.useProgram(this.program);
@@ -178,6 +208,9 @@ export class WebGLSdfRaymarcher {
     gl.uniform1i(this.u.uDCoarseTex, 4);
     gl.uniform1i(this.u.uWaveTexA, 5);
     gl.uniform1i(this.u.uWaveTexB, 6);
+    gl.uniform1i(this.u.uVolTexA, 7);
+    gl.uniform1i(this.u.uVolTexB, 8);
+    gl.uniform1i(this.u.uRibbonTex, 9);
 
     this.brick = null;
     this.poolLayout = { shift: 0, mask: 0, len: 1 };
@@ -197,6 +230,25 @@ export class WebGLSdfRaymarcher {
     this._waveBKey = null;
     this._waveATexDims = [1, 1];
     this._waveBTexDims = [1, 1];
+
+    this.volActive = false;
+    this.volDims = [1, 1, 1];
+    this.volOrigin = [0, 0, 0];
+    this.volSpacing = [1, 1, 1];
+    this.volBlend = 0.0;
+    this.volParams = [2.4, 0.05, 0.0, 0.0];
+    this._volAKey = null;
+    this._volBKey = null;
+    this._volATexDims = [1, 1];
+    this._volBTexDims = [1, 1];
+
+    this.ribbonCount = 0;
+    this.ribbonSegCount = 0;
+    this.ribbonCoreRadius = 0.03;
+    this.ribbonIntensity = 1.0;
+    this.ribbonBoxMin = [0, 0, 0];
+    this.ribbonBoxMax = [0, 0, 0];
+    this._ribbonTexDims = [1, 1];
   }
 
   _queryRendererInfo() {
@@ -324,6 +376,94 @@ export class WebGLSdfRaymarcher {
   clearWave() {
     this.waveActive = false;
     this.waveBlend = 0.0;
+  }
+
+  /**
+   * Uploads a 3D CFD scalar wake volume pair (R8 uint8, packed width = ny * nz, height = nx)
+   * with key caching so smooth 60fps playback only uploads when integer frame index changes.
+   */
+  setVolumePair(volA, volB = null, blend = 0.0, params = null) {
+    const gl = this.gl;
+    if (!volA || volA.nx < 2 || volA.ny < 2 || volA.nz < 2) {
+      this.volActive = false;
+      this.volBlend = 0.0;
+      return;
+    }
+    const texW = volA.ny * volA.nz;
+    const texH = volA.nx;
+    if (texW > this.maxTexSize || texH > this.maxTexSize) {
+      throw new Error(`Volume tex dims (${texW}x${texH}) exceed WebGL2 MAX_TEXTURE_SIZE (${this.maxTexSize})`);
+    }
+
+    const keyA = volA.key ?? volA.data;
+    if (this._volAKey !== keyA) {
+      const sameDims = this._volATexDims[0] === texW && this._volATexDims[1] === texH;
+      uploadR8(gl, this.texVolA, texW, texH, volA.data, !sameDims);
+      this._volATexDims = [texW, texH];
+      this._volAKey = keyA;
+    }
+
+    const useB = Boolean(
+      volB &&
+      blend > 1e-5 &&
+      volB.nx === volA.nx &&
+      volB.ny === volA.ny &&
+      volB.nz === volA.nz,
+    );
+    if (useB) {
+      const keyB = volB.key ?? volB.data;
+      if (this._volBKey !== keyB) {
+        const sameDims = this._volBTexDims[0] === texW && this._volBTexDims[1] === texH;
+        uploadR8(gl, this.texVolB, texW, texH, volB.data, !sameDims);
+        this._volBTexDims = [texW, texH];
+        this._volBKey = keyB;
+      }
+      this.volBlend = Math.max(0.0, Math.min(1.0, blend));
+    } else {
+      this.volBlend = 0.0;
+    }
+
+    this.volActive = true;
+    this.volDims = [volA.nx, volA.ny, volA.nz];
+    this.volOrigin = [volA.origin[0], volA.origin[1], volA.origin[2]];
+    this.volSpacing = [volA.spacing[0], volA.spacing[1], volA.spacing[2]];
+    this.volParams = [
+      Number(params?.densityScale ?? 2.4),
+      Number(params?.threshold ?? 0.05),
+      Number(params?.style ?? 0.0),
+      0.0,
+    ];
+  }
+
+  clearVolume() {
+    this.volActive = false;
+    this.volBlend = 0.0;
+  }
+
+  /**
+   * Uploads trailing 3D hydrofoil tip-vortex ribbon polylines (RGBA32F, width = segCount, height = 4).
+   */
+  setVortexRibbons(payload) {
+    const gl = this.gl;
+    if (!payload || !payload.data || payload.ribbonCount <= 0 || payload.segCount < 2) {
+      this.ribbonCount = 0;
+      return;
+    }
+    const w = payload.width;
+    const h = payload.height;
+    const sameDims = this._ribbonTexDims[0] === w && this._ribbonTexDims[1] === h;
+    uploadRGBA32F(gl, this.texRibbon, w, h, payload.data, !sameDims);
+    this._ribbonTexDims = [w, h];
+    this.ribbonCount = payload.ribbonCount;
+    this.ribbonSegCount = payload.segCount;
+    this.ribbonCoreRadius = payload.coreRadius ?? 0.032;
+    this.ribbonIntensity = payload.intensity ?? 1.15;
+    this.ribbonBoxMin = payload.boxMin;
+    this.ribbonBoxMax = payload.boxMax;
+  }
+
+  clearVortexRibbons() {
+    this.ribbonCount = 0;
   }
 
   /**
@@ -456,6 +596,9 @@ export class WebGLSdfRaymarcher {
     gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.texDCoarse);
     gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this.texWaveA);
     gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, this.texWaveB);
+    gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, this.texVolA);
+    gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, this.texVolB);
+    gl.activeTexture(gl.TEXTURE9); gl.bindTexture(gl.TEXTURE_2D, this.texRibbon);
 
     const u = this.u;
     gl.uniform1i(u.uPoolMask, this.poolLayout.mask);
@@ -544,6 +687,47 @@ export class WebGLSdfRaymarcher {
       gl.uniform4f(u.uPropSpin, 5, 0, 0, 0);
     }
 
+    gl.uniform1f(u.uVolBlend, this.volBlend);
+    gl.uniform1i(u.uVolActive, this.volActive ? 1 : 0);
+    gl.uniform3i(u.uVolDims, this.volDims[0], this.volDims[1], this.volDims[2]);
+    gl.uniform3f(u.uVolOrigin, this.volOrigin[0], this.volOrigin[1], this.volOrigin[2]);
+    gl.uniform3f(u.uVolSpacing, this.volSpacing[0], this.volSpacing[1], this.volSpacing[2]);
+    gl.uniform4f(u.uVolParams, this.volParams[0], this.volParams[1], this.volParams[2], this.volParams[3]);
+
+    gl.uniform4f(
+      u.uRibbonParams,
+      this.ribbonCount,
+      this.ribbonSegCount,
+      this.ribbonCoreRadius,
+      this.ribbonIntensity,
+    );
+    gl.uniform3f(u.uRibbonBoxMin, this.ribbonBoxMin[0], this.ribbonBoxMin[1], this.ribbonBoxMin[2]);
+    gl.uniform3f(u.uRibbonBoxMax, this.ribbonBoxMax[0], this.ribbonBoxMax[1], this.ribbonBoxMax[2]);
+
+    const wf = opts.wakeFx;
+    if (wf && wf.foamStrength > 0) {
+      const struts = Array.isArray(wf.struts) ? wf.struts : [];
+      gl.uniform4f(
+        u.uWakeParams,
+        wf.speedMps ?? 1.5,
+        wf.foamStrength ?? 0.8,
+        wf.hullHalfLen ?? 1.5,
+        wf.plumeDepth ?? 0.0,
+      );
+      gl.uniform4f(
+        u.uWakeExtra,
+        opts.simTime ?? 0.0,
+        wf.sternX ?? wf.hullHalfLen ?? 1.5,
+        wf.wakeHalfWidth ?? 0.25,
+        Math.min(2, struts.length),
+      );
+      gl.uniform2f(u.uStrutX, struts[0] ?? 0.0, struts[1] ?? 0.0);
+    } else {
+      gl.uniform4f(u.uWakeParams, 0, 0, 1, 0);
+      gl.uniform4f(u.uWakeExtra, 0, 1, 0.2, 0);
+      gl.uniform2f(u.uStrutX, 0, 0);
+    }
+
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return { width, height, hullScale, center: restCenter, localMin, localMax, bmin, bmax };
   }
@@ -568,6 +752,9 @@ export class WebGLSdfRaymarcher {
       gl.deleteTexture(this.texDCoarse);
       gl.deleteTexture(this.texWaveA);
       gl.deleteTexture(this.texWaveB);
+      gl.deleteTexture(this.texVolA);
+      gl.deleteTexture(this.texVolB);
+      gl.deleteTexture(this.texRibbon);
       gl.deleteVertexArray(this.vao);
       gl.deleteProgram(this.program);
       const loseExt = gl.getExtension('WEBGL_lose_context');
