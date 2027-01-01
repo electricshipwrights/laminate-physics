@@ -1,20 +1,50 @@
 {
- "command": "python3 scripts/validate_hullwave_rk4.py",
+ "command": "lamx validate run hullwave_rk4 --bench-gpu",
  "exit_code": 0,
- "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+ "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
  "host": {
   "cpu": "Apple M4 Max",
   "machine": "aarch64",
   "mem_gb": 36,
   "os": "Darwin 24.6.0"
  },
- "lam_bin_pinned": true,
+ "lam_bin_pinned": false,
  "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
- "sources_digest": "1fa0880793234e290a3d",
- "sources_dirty": true,
- "started_utc": "2026-12-31T18:08:01Z",
+ "runner": "rust",
+ "sources_digest": "911a692397fbe8a1a145",
+ "sources_dirty": false,
+ "started_utc": "2027-01-01T03:24:25Z",
  "status": "ok",
- "status_lines": [],
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "2.1 Linear standing wave (kA=1e-3, 3T): T_err=1.04e-5 (<5e-4), disc=2.13e-4 (<1e-2), E_drift=3.12e-5 (<1e-4), pcg_fb=0"
+  },
+  {
+   "status": "pass",
+   "text": "2.2 Steep standing wave (kA=0.1, 2T): E_drift(uw=0)=3.15e-6, E_drift(uw=1)=4.28e-4 (<1e-3), pcg_fb=0"
+  },
+  {
+   "status": "pass",
+   "text": "2.3 Upwind 2h saw-tooth decay: E1/E0(uw=0)=0.999997 (~1), log_rel_err(uw=1)=2.49e-4 (<5e-3), pcg_fb=0"
+  },
+  {
+   "status": "pass",
+   "text": "2.4 Sponge absorption (200 steps): E1/E0=0.0151 (<0.05), pcg_fb=0"
+  },
+  {
+   "status": "pass",
+   "text": "2.5 Head seas (U=1.33, 222 RK4 steps): amp=0.9987 (1+-0.02), lag=+0.0036 rad (<0.02), res=0.0145 (<0.04), pcg_fb=0"
+  },
+  {
+   "status": "pass",
+   "text": "Force Check A: Wigley calm hydrostatics (25mm) Fz_hydro=217.398 N (exact 218.000 N, err=0.28% <3%), Fx=-0.0010 N, pcg_fb=0"
+  },
+  {
+   "status": "pass",
+   "text": "Force Check B: Sphere d'Alembert U=1.0: Fx_steady=-0.0000 N (0.000% of qA <1%), Fz_hydro=327.884 N, pcg_fb=0"
+  }
+ ],
  "suite": "hullwave_rk4",
- "wall_s": 54.6
+ "wall_s": 42.1
 }

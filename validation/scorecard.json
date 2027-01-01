@@ -3012,24 +3012,24 @@
    "checks": [],
    "id": "hullwave_m1",
    "run": {
-    "command": "python3 scripts/validate_hullwave_m1.py",
+    "command": "lamx validate run hullwave_m1 --bench-gpu",
     "exit_code": 0,
-    "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+    "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
     "host": "Apple M4 Max",
-    "lam_bin_pinned": true,
+    "lam_bin_pinned": false,
     "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
-    "sources_digest": "f76c57623e05f7eee916",
-    "sources_dirty": true,
-    "started_utc": "2026-12-31T14:08:37Z",
+    "sources_digest": "46b9a52b98fd81937ebe",
+    "sources_dirty": false,
+    "started_utc": "2027-01-01T03:24:18Z",
     "status": "ok",
-    "wall_s": 30.8
+    "wall_s": 6.4
    },
    "script": "lamx validate run hullwave_m1",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,
     "failing": [],
-    "pass": 0
+    "pass": 9
    },
    "title": "M1 cut-cell Laplace solve",
    "vv": "code_verification"
@@ -3038,24 +3038,24 @@
    "checks": [],
    "id": "hullwave_rk4",
    "run": {
-    "command": "python3 scripts/validate_hullwave_rk4.py",
+    "command": "lamx validate run hullwave_rk4 --bench-gpu",
     "exit_code": 0,
-    "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+    "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
     "host": "Apple M4 Max",
-    "lam_bin_pinned": true,
+    "lam_bin_pinned": false,
     "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
-    "sources_digest": "1fa0880793234e290a3d",
-    "sources_dirty": true,
-    "started_utc": "2026-12-31T18:08:01Z",
+    "sources_digest": "911a692397fbe8a1a145",
+    "sources_dirty": false,
+    "started_utc": "2027-01-01T03:24:25Z",
     "status": "ok",
-    "wall_s": 54.6
+    "wall_s": 42.1
    },
    "script": "lamx validate run hullwave_rk4",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,
     "failing": [],
-    "pass": 0
+    "pass": 7
    },
    "title": "M2-M3 RK4 free surface and forces",
    "vv": "code_verification"
@@ -3090,17 +3090,17 @@
    "checks": [],
    "id": "hullwave_steady",
    "run": {
-    "command": "python3 scripts/validate_hullwave_steady.py",
+    "command": "lamx validate run hullwave_steady --bench-gpu",
     "exit_code": 0,
-    "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+    "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
     "host": "Apple M4 Max",
-    "lam_bin_pinned": true,
+    "lam_bin_pinned": false,
     "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
-    "sources_digest": "887730a7e462ec9f6ea3",
-    "sources_dirty": true,
-    "started_utc": "2026-12-31T18:09:00Z",
+    "sources_digest": "5e6e9075b420ec996683",
+    "sources_dirty": false,
+    "started_utc": "2027-01-01T03:25:07Z",
     "status": "ok",
-    "wall_s": 0.2
+    "wall_s": 0.5
    },
    "script": "lamx validate run hullwave_steady",
    "solver": "hullwave",
@@ -3622,24 +3622,24 @@
    "id": "hullwave_seakeeping",
    "measurement_level": "L1_global",
    "run": {
-    "command": "python3 scripts/validate_hullwave_seakeeping.py",
+    "command": "lamx validate run hullwave_seakeeping --bench-gpu",
     "exit_code": 0,
-    "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+    "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
     "host": "Apple M4 Max",
-    "lam_bin_pinned": true,
-    "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
-    "sources_digest": "7af474d4bb9173674aa9",
+    "lam_bin_pinned": false,
+    "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+    "sources_digest": "0f02ff4afcf88316f9af",
     "sources_dirty": false,
-    "started_utc": "2026-12-27T17:05:13Z",
+    "started_utc": "2027-01-01T03:50:45Z",
     "status": "ok",
-    "wall_s": 14949.2
+    "wall_s": 3209.7
    },
    "script": "lamx validate run hullwave_seakeeping",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,
     "failing": [],
-    "pass": 9
+    "pass": 10
    },
    "title": "M8 seakeeping: GZ, roll decay, oblique and irregular seas",
    "val_split": "calibration_dev",
@@ -4015,7 +4015,7 @@
    ],
    "checks": [
     {
-     "error": -0.00331897,
+     "error": -0.00331899,
      "id": "wadlin1955.h3p50",
      "kind": "rel",
      "label": "Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 3.5 (image method)",
@@ -4047,7 +4047,7 @@
      "vv": "code_verification"
     },
     {
-     "error": -0.0394563,
+     "error": -0.0394564,
      "id": "wadlin1955.h1p00",
      "kind": "rel",
      "label": "Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 1 (image method)",
@@ -4063,7 +4063,7 @@
      "vv": "code_verification"
     },
     {
-     "error": -0.0372887,
+     "error": -0.0372888,
      "id": "wadlin1955.h0p59",
      "kind": "rel",
      "label": "Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = 0.59 (image method)",
@@ -4075,15 +4075,15 @@
      "status": "met",
      "target": 0.1,
      "target_source": "scorecard_targets.lift_rel",
-     "v_metric": 0.962729,
+     "v_metric": 0.962728,
      "vv": "code_verification"
     },
     {
-     "error": -0.117128,
+     "error": -0.117134,
      "id": "hullvane.fn0327.hv0.rt",
      "kind": "rel",
      "label": "Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) total resistance",
-     "measured": 19.2583,
+     "measured": 19.2582,
      "measurement_level": "L1_global",
      "op": "<=",
      "ref": "efd",
@@ -4093,17 +4093,17 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "units": "N",
-     "v_metric": 0.883405,
+     "v_metric": 0.883399,
      "val_split": "blind_validation",
      "val_tier": "benchmark",
      "vv": "empirical_validation"
     },
     {
-     "error": 0.27162,
+     "error": 0.271625,
      "id": "hullvane.fn0327.hv0.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.327: bare hull (HV0) trim",
-     "measured": 0.0505444,
+     "measured": 0.0505501,
      "measurement_level": "L1_global",
      "ref": "efd",
      "reference": -0.221075,
@@ -4115,11 +4115,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -1.5974,
+     "error": -1.59747,
      "id": "hullvane.fn0327.hv3.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.327: HV3 change in resistance vs bare hull",
-     "measured": 3.82709,
+     "measured": 3.82703,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 5.42449,
@@ -4131,11 +4131,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 0.609203,
+     "error": 0.609224,
      "id": "hullvane.fn0327.hv3.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.327: HV3 trim",
-     "measured": 0.948303,
+     "measured": 0.948324,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 0.3391,
@@ -4147,11 +4147,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -1.87415,
+     "error": -1.87334,
      "id": "hullvane.fn0327.hv7.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.327: HV7 change in resistance vs bare hull",
-     "measured": 9.70945,
+     "measured": 9.71026,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 11.5836,
@@ -4163,11 +4163,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 0.96556,
+     "error": 0.965588,
      "id": "hullvane.fn0327.hv7.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.327: HV7 trim",
-     "measured": 1.38846,
+     "measured": 1.38849,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 0.4229,
@@ -4179,11 +4179,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -0.107032,
+     "error": -0.107003,
      "id": "hullvane.fn0457.hv0.rt",
      "kind": "rel",
      "label": "Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) total resistance",
-     "measured": 46.8503,
+     "measured": 46.8518,
      "measurement_level": "L1_global",
      "op": "<=",
      "ref": "efd",
@@ -4193,17 +4193,17 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "units": "N",
-     "v_metric": 0.893375,
+     "v_metric": 0.893404,
      "val_split": "blind_validation",
      "val_tier": "benchmark",
      "vv": "empirical_validation"
     },
     {
-     "error": 0.14213,
+     "error": 0.141954,
      "id": "hullvane.fn0457.hv0.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.457: bare hull (HV0) trim",
-     "measured": -1.27681,
+     "measured": -1.27699,
      "measurement_level": "L1_global",
      "ref": "efd",
      "reference": -1.41894,
@@ -4215,11 +4215,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -3.99732,
+     "error": -4.00164,
      "id": "hullvane.fn0457.hv3.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.457: HV3 change in resistance vs bare hull",
-     "measured": -11.8032,
+     "measured": -11.8076,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -7.80593,
@@ -4231,11 +4231,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 1.3522,
+     "error": 1.35221,
      "id": "hullvane.fn0457.hv3.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.457: HV3 trim",
-     "measured": 1.27656,
+     "measured": 1.27657,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -0.0756447,
@@ -4247,11 +4247,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -6.68185,
+     "error": -6.68419,
      "id": "hullvane.fn0457.hv7.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.457: HV7 change in resistance vs bare hull",
-     "measured": -8.82455,
+     "measured": -8.82689,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -2.1427,
@@ -4263,11 +4263,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 1.86142,
+     "error": 1.86132,
      "id": "hullvane.fn0457.hv7.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.457: HV7 trim",
-     "measured": 2.0574,
+     "measured": 2.0573,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 0.195978,
@@ -4279,11 +4279,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -0.117549,
+     "error": -0.117496,
      "id": "hullvane.fn0588.hv0.rt",
      "kind": "rel",
      "label": "Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) total resistance",
-     "measured": 68.5976,
+     "measured": 68.6017,
      "measurement_level": "L1_global",
      "op": "<=",
      "ref": "efd",
@@ -4293,17 +4293,17 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "units": "N",
-     "v_metric": 0.882989,
+     "v_metric": 0.883042,
      "val_split": "blind_validation",
      "val_tier": "benchmark",
      "vv": "empirical_validation"
     },
     {
-     "error": 0.738214,
+     "error": 0.738018,
      "id": "hullvane.fn0588.hv0.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.588: bare hull (HV0) trim",
-     "measured": -1.84229,
+     "measured": -1.84249,
      "measurement_level": "L1_global",
      "ref": "efd",
      "reference": -2.58051,
@@ -4315,11 +4315,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -2.51786,
+     "error": -2.52309,
      "id": "hullvane.fn0588.hv3.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.588: HV3 change in resistance vs bare hull",
-     "measured": -3.62823,
+     "measured": -3.63346,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -1.11037,
@@ -4331,11 +4331,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 2.45107,
+     "error": 2.45108,
      "id": "hullvane.fn0588.hv3.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.588: HV3 trim",
-     "measured": 1.40532,
+     "measured": 1.40534,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -1.04575,
@@ -4347,11 +4347,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -6.45256,
+     "error": -6.45781,
      "id": "hullvane.fn0588.hv7.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.588: HV7 change in resistance vs bare hull",
-     "measured": -2.51737,
+     "measured": -2.52262,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 3.93518,
@@ -4363,11 +4363,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 3.31822,
+     "error": 3.31832,
      "id": "hullvane.fn0588.hv7.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.588: HV7 trim",
-     "measured": 2.69261,
+     "measured": 2.69271,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -0.625611,
@@ -4379,11 +4379,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -0.0197482,
+     "error": -0.0197818,
      "id": "hullvane.fn0718.hv0.rt",
      "kind": "rel",
      "label": "Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) total resistance",
-     "measured": 83.1578,
+     "measured": 83.1549,
      "measurement_level": "L1_global",
      "op": "<=",
      "ref": "efd",
@@ -4393,17 +4393,17 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "units": "N",
-     "v_metric": 0.980254,
+     "v_metric": 0.980221,
      "val_split": "blind_validation",
      "val_tier": "benchmark",
      "vv": "empirical_validation"
     },
     {
-     "error": 0.451164,
+     "error": 0.451482,
      "id": "hullvane.fn0718.hv0.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.718: bare hull (HV0) trim",
-     "measured": -1.69755,
+     "measured": -1.69723,
      "measurement_level": "L1_global",
      "ref": "efd",
      "reference": -2.14871,
@@ -4415,11 +4415,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 2.22308,
+     "error": 2.22684,
      "id": "hullvane.fn0718.hv3.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.718: HV3 change in resistance vs bare hull",
-     "measured": 7.4452,
+     "measured": 7.44896,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 5.22211,
@@ -4431,11 +4431,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 1.5865,
+     "error": 1.58654,
      "id": "hullvane.fn0718.hv3.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.718: HV3 trim",
-     "measured": 1.02389,
+     "measured": 1.02392,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -0.562616,
@@ -4447,11 +4447,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -0.775724,
+     "error": -0.772159,
      "id": "hullvane.fn0718.hv7.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.718: HV7 change in resistance vs bare hull",
-     "measured": 8.47313,
+     "measured": 8.4767,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 9.24886,
@@ -4463,11 +4463,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 2.81335,
+     "error": 2.81334,
      "id": "hullvane.fn0718.hv7.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.718: HV7 trim",
-     "measured": 2.90779,
+     "measured": 2.90777,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 0.0944371,
@@ -4479,11 +4479,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -0.00432748,
+     "error": -0.00432826,
      "id": "hullvane.fn0784.hv0.rt",
      "kind": "rel",
      "label": "Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) total resistance",
-     "measured": 92.6203,
+     "measured": 92.6202,
      "measurement_level": "L1_global",
      "op": "<=",
      "ref": "efd",
@@ -4493,17 +4493,17 @@
      "target": 0.15,
      "target_source": "scorecard_targets.resistance_rel",
      "units": "N",
-     "v_metric": 0.995673,
+     "v_metric": 0.995672,
      "val_split": "blind_validation",
      "val_tier": "benchmark",
      "vv": "empirical_validation"
     },
     {
-     "error": 0.227488,
+     "error": 0.227508,
      "id": "hullvane.fn0784.hv0.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.784: bare hull (HV0) trim",
-     "measured": -1.67609,
+     "measured": -1.67607,
      "measurement_level": "L1_global",
      "ref": "efd",
      "reference": -1.90358,
@@ -4515,11 +4515,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 6.23499,
+     "error": 6.23514,
      "id": "hullvane.fn0784.hv3.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.784: HV3 change in resistance vs bare hull",
-     "measured": 9.24227,
+     "measured": 9.24243,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 3.00728,
@@ -4531,11 +4531,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 1.30548,
+     "error": 1.30547,
      "id": "hullvane.fn0784.hv3.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.784: HV3 trim",
-     "measured": 1.04048,
+     "measured": 1.04047,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -0.265,
@@ -4547,11 +4547,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -4.62995,
+     "error": -4.63008,
      "id": "hullvane.fn0784.hv7.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.784: HV7 change in resistance vs bare hull",
-     "measured": 9.75228,
+     "measured": 9.75215,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 14.3822,
@@ -4563,11 +4563,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": 2.66224,
+     "error": 2.6622,
      "id": "hullvane.fn0784.hv7.trim",
      "kind": "abs",
      "label": "Catamaran with Hull Vane, Fn = 0.784: HV7 trim",
-     "measured": 3.09554,
+     "measured": 3.0955,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": 0.4333,
@@ -4579,11 +4579,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -5.33173,
+     "error": -5.3308,
      "id": "hullvane.hump.hv1.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV1 change in resistance vs bare hull",
-     "measured": -13.1304,
+     "measured": -13.1294,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -7.79862,
@@ -4595,11 +4595,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -5.38718,
+     "error": -5.39059,
      "id": "hullvane.hump.hv2.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV2 change in resistance vs bare hull",
-     "measured": -12.4722,
+     "measured": -12.4756,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -7.08505,
@@ -4611,11 +4611,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -3.99732,
+     "error": -4.00164,
      "id": "hullvane.hump.hv3.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV3 change in resistance vs bare hull",
-     "measured": -11.8032,
+     "measured": -11.8076,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -7.80593,
@@ -4627,11 +4627,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -4.47012,
+     "error": -4.47396,
      "id": "hullvane.hump.hv4.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV4 change in resistance vs bare hull",
-     "measured": -11.0585,
+     "measured": -11.0623,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -6.58834,
@@ -4643,11 +4643,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -7.31682,
+     "error": -7.32636,
      "id": "hullvane.hump.hv5.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV5 change in resistance vs bare hull",
-     "measured": -10.5944,
+     "measured": -10.6039,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -3.27753,
@@ -4659,11 +4659,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -6.03586,
+     "error": -6.04214,
      "id": "hullvane.hump.hv6.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV6 change in resistance vs bare hull",
-     "measured": -9.69032,
+     "measured": -9.69661,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -3.65446,
@@ -4675,11 +4675,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -6.68046,
+     "error": -6.68496,
      "id": "hullvane.hump.hv7.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV7 change in resistance vs bare hull",
-     "measured": -8.82315,
+     "measured": -8.82765,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -2.1427,
@@ -4691,11 +4691,11 @@
      "vv": "empirical_validation"
     },
     {
-     "error": -5.59568,
+     "error": -5.60096,
      "id": "hullvane.hump.hv8.drt",
      "kind": "abs",
      "label": "Catamaran with Hull Vane at the wave hump (Fn = 0.457): HV8 change in resistance vs bare hull",
-     "measured": -7.84282,
+     "measured": -7.8481,
      "measurement_level": "L2_component",
      "ref": "efd",
      "reference": -2.24713,
@@ -4710,24 +4710,24 @@
    "id": "hullwave_foiling_efd",
    "measurement_level": "L2_component",
    "run": {
-    "command": "python3 scripts/validate_hullwave_foiling_efd.py --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json",
+    "command": "lamx validate run hullwave_foiling_efd --bench-gpu --json-out validation/results/scorecard/raw/hullwave_foiling_efd.json",
     "exit_code": 0,
-    "git_sha": "1623d916c16b2dca70edf666e5ee29885ffc73a4",
+    "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
     "host": "Apple M4 Max",
-    "lam_bin_pinned": true,
+    "lam_bin_pinned": false,
     "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
-    "sources_digest": "2911cb85058a82127473",
+    "sources_digest": "fbd41c7d803a168ff3b4",
     "sources_dirty": false,
-    "started_utc": "2026-12-31T13:50:11Z",
+    "started_utc": "2027-01-01T03:25:08Z",
     "status": "ok",
-    "wall_s": 579.7
+    "wall_s": 261.6
    },
    "script": "lamx validate run hullwave_foiling_efd",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,
     "failing": [],
-    "pass": 2
+    "pass": 5
    },
    "title": "Wadlin 1955 submerged foil and 2026 catamaran Hull Vane",
    "val_split": "blind_validation",
@@ -4736,10 +4736,10 @@
     "n_emp_v": 5,
     "n_v": 9,
     "n_verif_v": 4,
-    "v_emp_mean": 0.927139,
-    "v_emp_min": 0.882989,
-    "v_mean": 0.948781,
-    "v_min": 0.882989,
+    "v_emp_mean": 0.927148,
+    "v_emp_min": 0.883042,
+    "v_mean": 0.948786,
+    "v_min": 0.883042,
     "v_verif_mean": 0.975833
    },
    "vv": "empirical_validation"
@@ -4752,24 +4752,24 @@
    "id": "roll_hulme",
    "measurement_level": "L1_global",
    "run": {
-    "command": "python3 scripts/validate_roll_damping_and_hulme.py",
+    "command": "lamx validate run roll_hulme --bench-gpu",
     "exit_code": 0,
-    "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+    "git_sha": "e4e83c248d837d534affb7966e38b59b66dadc87",
     "host": "Apple M4 Max",
-    "lam_bin_pinned": true,
-    "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
-    "sources_digest": "77ba7e476c25ae80928c",
+    "lam_bin_pinned": false,
+    "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
+    "sources_digest": "b7f8b67ef6c47f9c4178",
     "sources_dirty": false,
-    "started_utc": "2026-12-27T22:44:36Z",
+    "started_utc": "2027-01-01T03:29:29Z",
     "status": "ok",
-    "wall_s": 3767.3
+    "wall_s": 1275.3
    },
    "script": "lamx validate run roll_hulme",
    "solver": "hullwave",
    "status_lines": {
     "fail": 0,
     "failing": [],
-    "pass": 0
+    "pass": 13
    },
    "title": "Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance",
    "val_split": "calibration_dev",
@@ -13007,14 +13007,14 @@
     "by_solver": {
      "hullwave": {
       "blind": {
-       "mean": 0.786268,
+       "mean": 0.786269,
        "n": 44
       },
       "calibration": {
        "mean": 0.818689,
        "n": 100
       },
-      "mean": 0.808782,
+      "mean": 0.808783,
       "n": 144
      },
      "hydro": {
@@ -13088,7 +13088,7 @@
       "n": 182
      }
     },
-    "mean": 0.837133,
+    "mean": 0.837134,
     "n": 334
    }
   },
