@@ -17,6 +17,7 @@ pub mod rhino_3dm_archive;
 pub mod rhino_3dm_reader;
 pub(crate) mod step_file;
 pub mod step_reader;
+pub mod step_writer;
 pub(crate) mod surface_sampling;
 pub mod tessellate;
 pub(crate) mod trim;

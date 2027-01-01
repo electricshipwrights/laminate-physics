@@ -236,9 +236,9 @@ jobs:
       matrix:
         include:
           - shard: core
-            targets: "-- //... -//scripts:demo_cad_foiling_codesign_step_test"
+            targets: "-- //... -//crates/lam-hullwave:cad_foiling_codesign_test"
           - shard: hullwave
-            targets: "-- //scripts:demo_cad_foiling_codesign_step_test"
+            targets: "-- //crates/lam-hullwave:cad_foiling_codesign_test"
     steps:
       - uses: actions/checkout@v4
 

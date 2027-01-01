@@ -19,6 +19,7 @@ pub use lam_gen_hullwave as hullwave_gen;
 pub use lam_gen_hullwave_coupled as hullwave_coupled_gen;
 pub use lam_gen_hullwave_grad as hullwave_grad_gen;
 pub use lam_gen_hullwave_grad_2dof as hullwave_grad_2dof_gen;
+pub use lam_gen_hullwave_grad_foiling as hullwave_grad_foiling_gen;
 pub use lam_gen_hullwave_grad_td as hullwave_grad_td_gen;
 pub use lam_gen_hullwave_rk4 as hullwave_rk4_gen;
 pub use lam_gen_hullwave_steady as hullwave_steady_gen;
