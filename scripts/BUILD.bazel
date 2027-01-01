@@ -40,15 +40,6 @@ lam_py_test(
     tags = ["fast", "focused"],
 )
 
-lam_py_test(
-    name = "test_seakeeping_6dof",
-    script = "test_seakeeping_6dof.py",
-    data = [":all_scripts"],
-    needs_lam = False,
-    size = "small",
-    tags = ["fast", "focused"],
-)
-
 # ---------------------------------------------------------------------------
 # Fixture reproducibility & Validation suites
 # ---------------------------------------------------------------------------

@@ -426,8 +426,7 @@ fn check_if_wall_clearance(
     Ok(gaps)
 }
 
-/// Checks whether the seakeeping hull SDF touches any tank wall (`gap = phi/dx - 0.5 < 0.5`,
-/// matching `WALL_CONTACT_C` in `scripts/seakeeping_helpers.py`).
+/// Checks whether the seakeeping hull SDF touches any tank wall (`gap = phi/dx - 0.5 < 0.5`).
 fn check_sk_wall_contact(cells: &[SkSCell], dims: [usize; 3], dx: f64) -> Option<(&'static str, f64)> {
     let [nx, ny, nz] = dims;
     if nx < 2 || ny < 2 || nz < 2 || cells.len() != nx * ny * nz || !dx.is_finite() || dx <= 0.0 {

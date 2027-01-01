@@ -976,38 +976,10 @@ def bake_two_level_sdf_brick_via_lamp(
 # ============================================================================
 
 def render_hull_turntable_video(brick_base: str, out_mp4: str, preview_png: str) -> None:
-    """Render 4-second 24 fps 4x SSAA live Metal GPU raymarched turntable of the `hull_cad.lamp` brick."""
-    from render_validation_videos import compile_mp4_raymarcher, _pack_raymarch_and_encode
-
-    rm_bin = compile_mp4_raymarcher()
-    n_frames = 96
-    fps = 24
-    # 6 m hull spans x in [-0.45, 6.0], z in [-0.55, +0.28]; center at x = 2.9 m, lifted gently above calm ocean
-    pivot = (2.9, 0.0, -0.10)
-    cg = (0.0, 0.0, 0.22)
-    frames_meta = []
-    for k in range(n_frames):
-        frac = k / float(n_frames)
-        # Full 360° smooth orbit starting from bow-quarter to showcase raked stem, razor-sharp hard chine, flare & flat transom
-        az = math.radians(-135.0 + 360.0 * frac)
-        dist = 6.2
-        eye = (dist * math.cos(az), dist * math.sin(az), 1.32 + 0.28 * math.sin(2.0 * math.pi * frac))
-        frames_meta.append({
-            "cg": cg, "pivot": pivot, "quat": (1.0, 0.0, 0.0, 0.0), "demi": 0.0,
-            "eye": eye, "look": (0.0, 0.0, 0.14), "tan_half_fov": 0.35,
-            "world_travel": 0.0, "ship_L": 6.0, "ref_dir": 1.0, "show_refs": False,
-        })
-
-    wnx, wny = 16, 16
-    wave_cfg = {
-        "nx": wnx, "ny": wny, "origin_x": -45.0, "origin_y": -45.0,
-        "dx": 90.0 / (wnx - 1), "dy": 90.0 / (wny - 1),
-        "max_amp": 0.004, "amp_scale": 1.0, "sym_y": False, "active": True,
-    }
-    wave_flat = np.zeros(wnx * wny, dtype=np.float32)
-    _pack_raymarch_and_encode(
-        rm_bin, brick_base, out_mp4, preview_png, frames_meta, wave_cfg, wave_flat,
-        dynamic_wave=False, width=640, height=360, fps=fps, ssaa=4, bitrate=1800000,
+    """Legacy Python video helper retired; render bricks with `lamx render`."""
+    raise RuntimeError(
+        f"Legacy Python MP4 raymarcher retired; render {brick_base} with `lamx render` "
+        f"(pass --no-video to skip video rendering; requested {out_mp4} / {preview_png})."
     )
 
 
@@ -1250,12 +1222,10 @@ def main() -> None:
         print(f"Saved 3-hull variational B-spline CAD figure -> {comp_svg}")
 
         if not args.no_video and plugin.has_metal and warped_brick_base:
-            out_mp4 = os.path.join(ROOT, "docs", "video_hull_cad_vbs.mp4")
-            preview_png = os.path.join(ROOT, "docs", "hull_cad_vbs_preview.png")
-            render_hull_turntable_video(warped_brick_base, out_mp4, preview_png)
-            summary["turntable_video"] = os.path.relpath(out_mp4, ROOT)
-            summary["turntable_preview"] = os.path.relpath(preview_png, ROOT)
-            print(f"Rendered 4x SSAA Metal GPU turntable -> {out_mp4}")
+            print(
+                f"  [info] Legacy Python video renderer retired; render {warped_brick_base} with `lamx render`.",
+                flush=True,
+            )
 
         res_path = os.path.join(ROOT, "validation", "results", "hull_cad_step_and_lamp_bridge.json")
         with open(res_path, "w", encoding="utf-8") as f:

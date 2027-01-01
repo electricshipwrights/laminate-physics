@@ -2095,3 +2095,254 @@ fn test_check_wall_clearance_and_tank_size() {
         assert!(!info_sp.has_free_surface && !info_sp.confined);
     }
 }
+
+#[test]
+fn test_fsi_6dof_gamma_damping_bias_clamps_and_roll_tare() {
+    use lam_seakeeping::{
+        ANG_LIMITS_RAD, POS_LIMITS_M, RigidState6Dof, acc_filter_damping_bias, advance_fsi_6dof,
+        euler_zyx_to_quat, quat_to_euler_zyx, validate_acc_filter_gamma,
+    };
+
+    // 1. Validation of acc_filter_gamma bounds
+    for bad in [0.0_f64, -0.25, 1.01, f64::NAN, f64::INFINITY] {
+        assert!(
+            validate_acc_filter_gamma(bad).is_err(),
+            "validate_acc_filter_gamma({bad}) should fail"
+        );
+    }
+
+    // 2. Quantitative harmonic-oscillator free-decay check for analytical phase-lag damping bias
+    // Journée (1992) Wigley Hull IV exact hydrostatics: L=3.00, B=0.60, T=0.1875, chine=0
+    let (l_h, b_h, t_h) = (3.00_f64, 0.60_f64, 0.1875_f64);
+    let vol = l_h * b_h * t_h * (4.0 / 9.0);
+    let mass = 1000.0 * vol;
+    let z_b = -t_h * 3.0 / 8.0;
+    let ixx_wp = (4.0 / 105.0) * l_h * b_h.powi(3);
+    let gm_t = z_b + ixx_wp / vol;
+    let c44_wig = 1000.0 * 9.81 * vol * gm_t;
+    let i44_wig = mass * (0.35 * b_h).powi(2);
+    let omega_n = (c44_wig.max(1.0e-6) / (1.20 * i44_wig)).sqrt();
+    let dt = 0.005_f64;
+    let zeta_true = 0.08_f64;
+
+    let measure_zeta = |gamma: f64| -> f64 {
+        let c44 = omega_n * omega_n;
+        let b44 = 2.0 * zeta_true * omega_n;
+        let mut st = RigidState6Dof {
+            quat: euler_zyx_to_quat(0.10, 0.0, 0.0),
+            ..RigidState6Dof::default()
+        };
+        let steps = 1600usize;
+        let mut ts = Vec::with_capacity(steps);
+        let mut phis = Vec::with_capacity(steps);
+        let mut wxs = Vec::with_capacity(steps);
+        for step in 0..steps {
+            let [roll, _, _] = quat_to_euler_zyx(st.quat);
+            let mx = -c44 * roll - b44 * st.omega[0];
+            advance_fsi_6dof(
+                &mut st,
+                1 << 3,
+                dt,
+                0.0,
+                1.0,
+                [1.0, 1.0, 1.0],
+                gamma,
+                [0.0; 3],
+                [mx, 0.0, 0.0],
+                [0.0; 4],
+            )
+            .expect("osc step");
+            let [roll_n, _, _] = quat_to_euler_zyx(st.quat);
+            ts.push(((step + 1) as f64) * dt);
+            phis.push(roll_n);
+            wxs.push(st.omega[0]);
+        }
+        let mut ext_t = Vec::new();
+        let mut ext_amp = Vec::new();
+        for i in 15..(steps - 2) {
+            if (wxs[i - 1] <= 0.0 && wxs[i] > 0.0) || (wxs[i - 1] >= 0.0 && wxs[i] < 0.0) {
+                let (y0, y1, y2) = (phis[i - 1], phis[i], phis[i + 1]);
+                let denom = y0 - 2.0 * y1 + y2;
+                let delta = if denom.abs() > 1.0e-18 {
+                    (0.5 * (y0 - y2) / denom).clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let t_pk = ts[i] + delta * dt;
+                let y_pk = y1 - 0.25 * (y0 - y2) * delta;
+                if ext_t.is_empty() || (t_pk - *ext_t.last().unwrap()) > 0.25 {
+                    ext_t.push(t_pk);
+                    ext_amp.push(y_pk.abs());
+                }
+            }
+        }
+        assert!(ext_amp.len() >= 9, "expected >= 9 extrema, got {}", ext_amp.len());
+        let tk = &ext_t[1..9];
+        let lk: Vec<f64> = ext_amp[1..9].iter().map(|a| a.ln()).collect();
+        let n = tk.len() as f64;
+        let mt = tk.iter().sum::<f64>() / n;
+        let ml = lk.iter().sum::<f64>() / n;
+        let cov: f64 = tk.iter().zip(&lk).map(|(t, l)| (t - mt) * (l - ml)).sum();
+        let var: f64 = tk.iter().map(|t| (t - mt) * (t - mt)).sum();
+        let slope = cov / var;
+        let mean_dt = tk.windows(2).map(|w| w[1] - w[0]).sum::<f64>() / ((tk.len() - 1) as f64);
+        let omega_d = std::f64::consts::PI / mean_dt;
+        let sigma = -slope;
+        sigma / sigma.hypot(omega_d)
+    };
+
+    let zeta_1 = measure_zeta(1.0);
+    let bias_1 = acc_filter_damping_bias(omega_n, dt, 1.0).unwrap();
+    assert!(bias_1.delta_zeta_filter.abs() < 1.0e-15);
+    assert!(((zeta_1 - zeta_true) - bias_1.delta_zeta_total).abs() < 5.0e-4);
+
+    for gamma in [0.45_f64, 0.40, 0.38] {
+        let zeta_g = measure_zeta(gamma);
+        let bias = acc_filter_damping_bias(omega_n, dt, gamma).unwrap();
+        assert!(zeta_g - zeta_1 < 0.0, "gamma={gamma} should reduce effective damping");
+        assert!(((zeta_g - zeta_1) - bias.delta_zeta_filter).abs() < 1.2e-3);
+        assert!(((zeta_g - zeta_true) - bias.delta_zeta_total).abs() < 1.5e-3);
+    }
+
+    // 3. Instrumented position/attitude limit detection + unit quaternion norm
+    for (mode, hit_idx, lim) in [
+        (0usize, 2usize, POS_LIMITS_M[2]),
+        (1, 3, ANG_LIMITS_RAD[0]),
+        (2, 4, ANG_LIMITS_RAD[1]),
+    ] {
+        let mut st = RigidState6Dof::default();
+        let f_w = if mode == 0 { [0.0, 0.0, 500.0] } else { [0.0; 3] };
+        let m_w = match mode {
+            1 => [200.0, 0.0, 0.0],
+            2 => [0.0, 200.0, 0.0],
+            _ => [0.0; 3],
+        };
+        for _ in 0..80 {
+            advance_fsi_6dof(
+                &mut st,
+                63,
+                0.005,
+                0.0,
+                10.0,
+                [2.0, 2.0, 2.0],
+                1.0,
+                f_w,
+                m_w,
+                [0.0; 4],
+            )
+            .unwrap();
+        }
+        assert!(st.clamp_hits[hit_idx] > 0, "mode={mode} expected clamp hit at {hit_idx}");
+        let qnorm = (st.quat[0].powi(2) + st.quat[1].powi(2) + st.quat[2].powi(2) + st.quat[3].powi(2)).sqrt();
+        assert!((qnorm - 1.0).abs() < 1.0e-10, "mode={mode} qnorm={qnorm}");
+        let [roll, pitch, _] = quat_to_euler_zyx(st.quat);
+        let val = match mode {
+            0 => st.pos[2],
+            1 => roll,
+            _ => pitch,
+        };
+        assert!((val - lim).abs() < 1.0e-6, "mode={mode} val={val} vs lim={lim}");
+    }
+
+    // 4. Roll tare (`mx_tare`) symmetry
+    let eval_tare = |bias: f64, pert: f64, tare: f64| -> (f64, f64) {
+        let mut st = RigidState6Dof::default();
+        for _ in 0..40 {
+            let [roll, _, _] = quat_to_euler_zyx(st.quat);
+            let mx = bias + pert - 120.0 * roll;
+            advance_fsi_6dof(
+                &mut st,
+                1 << 3,
+                0.005,
+                0.0,
+                150.0,
+                [5.0, 50.0, 50.0],
+                1.0,
+                [0.0; 3],
+                [mx, 0.0, 0.0],
+                [0.0, 0.0, tare, 0.0],
+            )
+            .unwrap();
+        }
+        (quat_to_euler_zyx(st.quat)[0], st.omega[0])
+    };
+    let (roll_eq, wx_eq) = eval_tare(12.5, 0.0, 12.5);
+    assert!(roll_eq.abs() < 1.0e-12 && wx_eq.abs() < 1.0e-12);
+    let (roll_pos, wx_pos) = eval_tare(12.5, 7.0, 12.5);
+    let (roll_neg, wx_neg) = eval_tare(12.5, -7.0, 12.5);
+    assert!((roll_pos + roll_neg).abs() < 1.0e-8 && (wx_pos + wx_neg).abs() < 1.0e-7);
+
+    // 5. Negative-side excursion clamps, mooring + Munk stiffness, 3D gyroscopic coupling & error guards
+    let mut st_neg = RigidState6Dof::default();
+    for _ in 0..80 {
+        advance_fsi_6dof(
+            &mut st_neg,
+            63,
+            0.005,
+            0.0,
+            10.0,
+            [2.0, 2.0, 2.0],
+            1.0,
+            [0.0, 0.0, -500.0],
+            [-200.0, 0.0, 0.0],
+            [0.0; 4],
+        )
+        .unwrap();
+    }
+    assert!(st_neg.clamp_hits[2] > 0 && (st_neg.pos[2] + POS_LIMITS_M[2]).abs() < 1.0e-6);
+    assert!(
+        st_neg.clamp_hits[3] > 0 && (quat_to_euler_zyx(st_neg.quat)[0] + ANG_LIMITS_RAD[0]).abs() < 1.0e-6
+    );
+
+    // Mooring + Munk yaw restoring torque drives yaw back toward 0
+    let mut st_moor = RigidState6Dof {
+        pos: [0.10, -0.05, 0.0],
+        quat: euler_zyx_to_quat(0.0, 0.0, 0.20),
+        k_munk_nm_per_rad: 50.0,
+        ..RigidState6Dof::default()
+    };
+    advance_fsi_6dof(
+        &mut st_moor,
+        63,
+        0.01,
+        1.15,
+        100.0,
+        [10.0, 40.0, 50.0],
+        1.0,
+        [0.0; 3],
+        [0.0; 3],
+        [0.0; 4],
+    )
+    .unwrap();
+    assert!(st_moor.vel[0] < 0.0 && st_moor.vel[1] > 0.0 && st_moor.omega[2] < 0.0);
+
+    // 3D Euler gyroscopic coupling (I_x != I_y != I_z) produces non-zero cross-axis acceleration
+    let mut st_gyro = RigidState6Dof {
+        omega: [0.5, 0.8, 0.4],
+        ..RigidState6Dof::default()
+    };
+    advance_fsi_6dof(
+        &mut st_gyro,
+        63,
+        0.005,
+        0.0,
+        10.0,
+        [2.0, 5.0, 9.0],
+        1.0,
+        [0.0; 3],
+        [0.0; 3],
+        [0.0; 4],
+    )
+    .unwrap();
+    assert!(st_gyro.alpha_b_eff[0].abs() > 1.0e-3 && st_gyro.alpha_b_eff[1].abs() > 1.0e-3);
+
+    // Error guards reject NaN/Inf/degenerate inputs without corrupting state
+    let mut st_bad = RigidState6Dof::default();
+    assert!(advance_fsi_6dof(&mut st_bad, 63, 0.005, 0.0, 10.0, [1.0; 3], 1.0, [f64::NAN, 0.0, 0.0], [0.0; 3], [0.0; 4]).is_err());
+    assert!(advance_fsi_6dof(&mut st_bad, 63, 0.005, -1.0, 10.0, [1.0; 3], 1.0, [0.0; 3], [0.0; 3], [0.0; 4]).is_err());
+    assert!(advance_fsi_6dof(&mut st_bad, 63, 0.005, f64::INFINITY, 10.0, [1.0; 3], 1.0, [0.0; 3], [0.0; 3], [0.0; 4]).is_err());
+    st_bad.quat = [0.0; 4];
+    assert!(advance_fsi_6dof(&mut st_bad, 63, 0.005, 0.0, 10.0, [1.0; 3], 1.0, [0.0; 3], [0.0; 3], [0.0; 4]).is_err());
+    assert!(acc_filter_damping_bias(-1.0, 0.005, 1.0).is_err());
+    assert!(acc_filter_damping_bias(3.0, 0.0, 1.0).is_err());
+}

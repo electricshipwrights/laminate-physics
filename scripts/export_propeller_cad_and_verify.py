@@ -1172,42 +1172,10 @@ def bake_propeller_sdf_brick(solids_m: list[np.ndarray], out_base: str, h_fine: 
 
 
 def render_spinning_propeller_video(brick_base: str, out_mp4: str, preview_png: str, z_body_offset: float = 0.20):
-    """Render 4-second 24 fps 4x SSAA live Metal GPU raymarched spinning 3D propeller video."""
-    from render_validation_videos import compile_mp4_raymarcher, _pack_raymarch_and_encode
-
-    rm_bin = compile_mp4_raymarcher()
-    n_frames = 96
-    fps = 24
-    # Center propeller at z = +0.165 m above calm water plane (z = 0), pivoting on its shaft axis
-    # at `pivot = (0, 0, z_body_offset)`, viewed from aft-quarter (+x) to showcase conical spinner & blades!
-    cg = (0.0, 0.0, 0.165)
-    pivot = (0.0, 0.0, z_body_offset)
-    frames_meta = []
-    for k in range(n_frames):
-        frac = k / float(n_frames)
-        # 2 full right-handed shaft revolutions (`omega` along -x) while camera orbits smoothly around aft-quarter
-        theta_shaft = -2.0 * math.pi * 2.0 * frac
-        q = (math.cos(0.5 * theta_shaft), math.sin(0.5 * theta_shaft), 0.0, 0.0)
-        az = math.radians(38.0 + 38.0 * math.sin(2.0 * math.pi * frac))
-        dist = 0.46
-        eye = (dist * math.cos(az), dist * math.sin(az), 0.245 + 0.030 * math.cos(2.0 * math.pi * frac))
-        frames_meta.append({
-            "cg": cg, "pivot": pivot, "quat": q, "demi": 0.0,
-            "eye": eye, "look": (0.0, 0.0, 0.160), "tan_half_fov": 0.34,
-            "world_travel": 0.0, "ship_L": 0.25, "ref_dir": 1.0, "show_refs": False,
-        })
-
-    # Gentle ripple-free water surface beneath propeller
-    wnx, wny = 16, 16
-    wave_cfg = {
-        "nx": wnx, "ny": wny, "origin_x": -1.0, "origin_y": -1.0,
-        "dx": 2.0 / (wnx - 1), "dy": 2.0 / (wny - 1),
-        "max_amp": 0.002, "amp_scale": 1.0, "sym_y": False, "active": True,
-    }
-    wave_flat = np.zeros(wnx * wny, dtype=np.float32)
-    _pack_raymarch_and_encode(
-        rm_bin, brick_base, out_mp4, preview_png, frames_meta, wave_cfg, wave_flat,
-        dynamic_wave=False, width=640, height=360, fps=fps, ssaa=4, bitrate=1800000,
+    """Legacy Python video helper retired; render bricks with `lamx render`."""
+    raise RuntimeError(
+        f"Legacy Python MP4 raymarcher retired; render {brick_base} with `lamx render` "
+        f"(pass --no-video to skip video rendering; requested {out_mp4} / {preview_png})."
     )
 
 
@@ -1280,15 +1248,14 @@ def main():
         summary["independent_m7_unsteady_vlm_crosscheck"] = m7_rows
 
     if not args.no_video:
-        print("\n=== Direct-Mesh Asymmetric SDFBrick Bake & Metal GPU Spinning Propeller Render ===")
+        print("\n=== Direct-Mesh Asymmetric SDFBrick Bake ===")
         brick_base = os.path.join(ROOT, "validation", "bricks", "prop_grad_opt_b")
         brick_info = bake_propeller_sdf_brick(stl_solids_b_m, brick_base, h_fine=0.0012, z_body_offset=0.20)
-        out_mp4 = os.path.join(ROOT, "docs", "video_propeller_grad_opt_b.mp4")
-        preview_png = os.path.join(ROOT, "docs", "propeller_grad_opt_b_cad.png")
-        render_spinning_propeller_video(brick_base, out_mp4, preview_png, z_body_offset=0.20)
         summary["sdf_brick"] = brick_info
-        summary["video_mp4_bytes"] = os.path.getsize(out_mp4)
-        print(f"  Rendered spinning propeller video -> {os.path.relpath(out_mp4, ROOT)} ({os.path.getsize(out_mp4)/1024:.1f} KB)")
+        print(
+            f"  [info] Legacy Python video renderer retired; render {brick_base} with `lamx render`.",
+            flush=True,
+        )
 
     out_json = os.path.join(ROOT, "validation", "results", "propeller_cad_export_and_verify.json")
     with open(out_json, "w", encoding="utf-8") as f:
