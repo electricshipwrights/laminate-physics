@@ -1485,9 +1485,7 @@ pub fn build_naca4_stretched_geom_2d(
             let pll_x = phi2[idx(im, k)];
             let pr_x = phi2[idx(ip, k)];
             let prr_x = phi2[idx(ip2, k)];
-            let seal_x = (pl > 0.0 && pr_x > 0.0 && fc_x[id] <= 0.0)
-                || (pl <= 0.0 && pll_x > 0.0 && pr_x > 0.0 && pr_x <= pll_x + eps_tie)
-                || (pr_x <= 0.0 && pl > 0.0 && prr_x > 0.0 && pl <= prr_x + eps_tie);
+            let seal_x = thin_sheet_face_sealed(pll_x, pl, pr_x, prr_x, fc_x[id], eps_tie);
             ox2[id] = if seal_x { 0.0 } else { area_x[id] / 25.0 };
 
             // +y face (periodic extrusion)
@@ -1497,9 +1495,7 @@ pub fn build_naca4_stretched_geom_2d(
             let pll_z = phi2[idx(i, km)];
             let pr_z = phi2[idx(i, kp)];
             let prr_z = phi2[idx(i, kp2)];
-            let seal_z = (pl > 0.0 && pr_z > 0.0 && fc_z[id] <= 0.0)
-                || (pl <= 0.0 && pll_z > 0.0 && pr_z > 0.0 && pr_z <= pll_z + eps_tie)
-                || (pr_z <= 0.0 && pl > 0.0 && prr_z > 0.0 && pl <= prr_z + eps_tie);
+            let seal_z = thin_sheet_face_sealed(pll_z, pl, pr_z, prr_z, fc_z[id], eps_tie);
             oz2[id] = if seal_z { 0.0 } else { area_z[id] / 25.0 };
         }
     }
@@ -3516,6 +3512,105 @@ fn unpack_sdf_volume_field<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Thin-sheet impermeability face-sealing predicate shared by 2D/3D InterFoam SDF
+/// cut-cell builders (`gen_lam_interfoam.sdf_face_openings`).
+///
+/// Seals the face between `L` and `R` when:
+/// 1. Both centers are fluid (`phi_l > 0 && phi_r > 0`) but the sub-cell segment crosses solid (`fc_min <= 0`), or
+/// 2. A 1-cell-thin solid layer sits at `L` or `R` and the nearer fluid neighbor must be sealed (with `eps_tie` tie-breaker).
+#[inline]
+pub fn thin_sheet_face_sealed(
+    phi_ll: f64,
+    phi_l: f64,
+    phi_r: f64,
+    phi_rr: f64,
+    fc_min: f64,
+    eps_tie: f64,
+) -> bool {
+    let thin_between = phi_l > 0.0 && phi_r > 0.0 && fc_min <= 0.0;
+    let thin_at_l = phi_l <= 0.0 && phi_ll > 0.0 && phi_r > 0.0 && phi_r <= phi_ll + eps_tie;
+    let thin_at_r = phi_r <= 0.0 && phi_l > 0.0 && phi_rr > 0.0 && phi_l <= phi_rr + eps_tie;
+    thin_between || thin_at_l || thin_at_r
+}
+
+/// 5x5 sub-cell linear-ramp + thin-sheet-seal face openings on a uniform 3D grid
+/// (`dims = [nx, ny, nz]`, spacing `dx`), matching `gen_lam_interfoam.sdf_face_openings`.
+pub fn sdf_face_openings<F: Fn(usize, usize, usize, [f64; 3]) -> f64>(
+    phi_at: &F,
+    dims: [usize; 3],
+    dx: f64,
+) -> Vec<[f64; 3]> {
+    let [nx, ny, nz] = dims;
+    let idx = |i: usize, j: usize, k: usize| (i * ny + j) * nz + k;
+    let wrap = |i: usize, j: usize, k: usize, di: isize, dj: isize, dk: isize| {
+        let ni = (i as isize + di).rem_euclid(nx as isize) as usize;
+        let nj = (j as isize + dj).rem_euclid(ny as isize) as usize;
+        let nk = (k as isize + dk).rem_euclid(nz as isize) as usize;
+        idx(ni, nj, nk)
+    };
+    let mut phi = vec![0.0_f64; nx * ny * nz];
+    for i in 0..nx {
+        for j in 0..ny {
+            for k in 0..nz {
+                phi[idx(i, j, k)] = phi_at(i, j, k, [0.0, 0.0, 0.0]);
+            }
+        }
+    }
+    let steps = [-0.4_f64, -0.2, 0.0, 0.2, 0.4];
+    let seg_ts = [1.0 / 6.0, 2.0 / 6.0, 0.5, 4.0 / 6.0, 5.0 / 6.0];
+    let eps_tie = 1.0e-4 * dx;
+    let mut out = vec![[0.0_f64; 3]; nx * ny * nz];
+
+    for i in 0..nx {
+        for j in 0..ny {
+            for k in 0..nz {
+                let id = idx(i, j, k);
+                let phi_l = phi[id];
+                let mut ops = [0.0_f64; 3];
+                for ax in 0..3 {
+                    let a1 = (ax + 1) % 3;
+                    let a2 = (ax + 2) % 3;
+                    let mut area = 0.0_f64;
+                    for &u in &steps {
+                        for &v in &steps {
+                            let mut off = [0.0_f64; 3];
+                            off[ax] = 0.5;
+                            off[a1] = u;
+                            off[a2] = v;
+                            area += (0.5 + phi_at(i, j, k, off) * 5.0 / dx).clamp(0.0, 1.0);
+                        }
+                    }
+                    let mut fc_min = f64::INFINITY;
+                    for &t in &seg_ts {
+                        let mut off = [0.0_f64; 3];
+                        off[ax] = t;
+                        let v = phi_at(i, j, k, off);
+                        if v < fc_min || v.is_nan() {
+                            fc_min = v;
+                        }
+                    }
+                    let nbr_phi = |delta: isize| -> f64 {
+                        let mut d = [0isize; 3];
+                        d[ax] = delta;
+                        phi[wrap(i, j, k, d[0], d[1], d[2])]
+                    };
+                    let sealed = thin_sheet_face_sealed(
+                        nbr_phi(-1),
+                        phi_l,
+                        nbr_phi(1),
+                        nbr_phi(2),
+                        fc_min,
+                        eps_tie,
+                    );
+                    ops[ax] = if sealed { 0.0 } else { area / 25.0 };
+                }
+                out[id] = ops;
+            }
+        }
+    }
+    out
+}
+
 pub fn make_sdf_cell(
     alpha: f64,
     nu_t: f64,

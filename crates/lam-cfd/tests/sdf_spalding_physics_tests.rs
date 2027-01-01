@@ -17,6 +17,7 @@ use std::f64::consts::PI;
 
 use lam_cfd::interfoam::{
     GRAV, IfSdfSCell, InterfoamSolver, make_sdf_cell, pack_dims as if_pack_dims, pack_if_cfg,
+    sdf_face_openings,
 };
 use lam_cfd::interfoam_gen as ifg;
 use lam_cfd::les::{
@@ -67,78 +68,6 @@ fn wrap_idx(i: usize, j: usize, k: usize, di: isize, dj: isize, dk: isize, dims:
     let nj = (j as isize + dj).rem_euclid(dims[1] as isize) as usize;
     let nk = (k as isize + dk).rem_euclid(dims[2] as isize) as usize;
     idx3(ni, nj, nk, dims[1], dims[2])
-}
-
-/// Exact 5x5 sub-cell linear-ramp + thin-sheet-seal face openings matching
-/// `gen_lam_interfoam.sdf_face_openings`.
-fn sdf_face_openings<F: Fn(usize, usize, usize, [f64; 3]) -> f64>(
-    phi_at: &F,
-    dims: [usize; 3],
-    dx: f64,
-) -> Vec<[f64; 3]> {
-    let [nx, ny, nz] = dims;
-    let mut phi = vec![0.0_f64; nx * ny * nz];
-    for i in 0..nx {
-        for j in 0..ny {
-            for k in 0..nz {
-                phi[idx3(i, j, k, ny, nz)] = phi_at(i, j, k, [0.0, 0.0, 0.0]);
-            }
-        }
-    }
-    let steps = [-0.4_f64, -0.2, 0.0, 0.2, 0.4];
-    let seg_ts = [1.0 / 6.0, 2.0 / 6.0, 0.5, 4.0 / 6.0, 5.0 / 6.0];
-    let eps_tie = 1.0e-4 * dx;
-    let mut out = vec![[0.0_f64; 3]; nx * ny * nz];
-
-    for i in 0..nx {
-        for j in 0..ny {
-            for k in 0..nz {
-                let id = idx3(i, j, k, ny, nz);
-                let phi_l = phi[id];
-                let mut ops = [0.0_f64; 3];
-                for ax in 0..3 {
-                    let a1 = (ax + 1) % 3;
-                    let a2 = (ax + 2) % 3;
-                    let mut area = 0.0_f64;
-                    for &u in &steps {
-                        for &v in &steps {
-                            let mut off = [0.0_f64; 3];
-                            off[ax] = 0.5;
-                            off[a1] = u;
-                            off[a2] = v;
-                            area += (0.5 + phi_at(i, j, k, off) * 5.0 / dx).clamp(0.0, 1.0);
-                        }
-                    }
-                    let mut fc_min = f64::INFINITY;
-                    for &t in &seg_ts {
-                        let mut off = [0.0_f64; 3];
-                        off[ax] = t;
-                        fc_min = min_or_nan_f64(fc_min, phi_at(i, j, k, off));
-                    }
-                    let nbr_phi = |delta: isize| -> f64 {
-                        let mut d = [0isize; 3];
-                        d[ax] = delta;
-                        phi[wrap_idx(i, j, k, d[0], d[1], d[2], dims)]
-                    };
-                    let phi_ll = nbr_phi(-1);
-                    let phi_r = nbr_phi(1);
-                    let phi_rr = nbr_phi(2);
-                    let thin_between = phi_l > 0.0 && phi_r > 0.0 && fc_min <= 0.0;
-                    let thin_at_l =
-                        phi_l <= 0.0 && phi_ll > 0.0 && phi_r > 0.0 && phi_r <= phi_ll + eps_tie;
-                    let thin_at_r =
-                        phi_r <= 0.0 && phi_l > 0.0 && phi_rr > 0.0 && phi_l <= phi_rr + eps_tie;
-                    ops[ax] = if thin_between || thin_at_l || thin_at_r {
-                        0.0
-                    } else {
-                        area / 25.0
-                    };
-                }
-                out[id] = ops;
-            }
-        }
-    }
-    out
 }
 
 fn wrap_scell(c: lam_cfd::interfoam::IfSdfCell, dx: f64) -> IfSdfSCell {
@@ -423,7 +352,12 @@ fn test_interfoam_sdf_newtons_third_law() {
 
     let bg0 = rt.buffer_from_slice(&cells).expect("upload");
     let d0 = solver.read_stretched_forces(&bg0, if_pack_dims(dims), cfg).expect("if6");
-    assert!((d0.px_kg_mps - p0_x).abs() < 1.0e-4 && (d0.pz_kg_mps - p0_z).abs() < 1.0e-4);
+    assert!(
+        (d0.px_kg_mps - p0_x).abs() < 1.0e-4 && (d0.pz_kg_mps - p0_z).abs() < 1.0e-4,
+        "3a if6 momentum mismatch: got ({}, {}) vs expected ({p0_x}, {p0_z})",
+        d0.px_kg_mps,
+        d0.pz_kg_mps
+    );
 
     let st1 = if_k
         .if2_sdf_stretched_mom_les_predict(&bg0, if_pack_dims(dims), cfg)
@@ -440,7 +374,10 @@ fn test_interfoam_sdf_newtons_third_law() {
     let fz_mom = -(p1_z - p0_z) / dt;
     let err_x = (d0.fx_n - fx_mom).abs() / fx_mom.abs().max(1.0e-6);
     let err_z = (d0.fz_n - fz_mom).abs() / fz_mom.abs().max(1.0e-6);
-    assert!(fx_mom.abs() > 1.0e-2 && fz_mom.abs() > 1.0e-2);
+    assert!(
+        fx_mom.abs() > 1.0e-2 && fz_mom.abs() > 1.0e-2,
+        "3a unexpected near-zero wall shear: fx_mom={fx_mom}, fz_mom={fz_mom}"
+    );
     assert!(
         err_x.is_finite() && err_x < 5.0e-4 && err_z.is_finite() && err_z < 5.0e-4,
         "3a Newton's 3rd law mismatch: if6=({}, {}), mom=({fx_mom}, {fz_mom}), err=({err_x:.3e}, {err_z:.3e})",
@@ -499,6 +436,7 @@ fn test_interfoam_sdf_newtons_third_law() {
 
     for step in 0..25 {
         let st_star = if_step_les_pre(&rt, &if_k, &ecur, edims, ecfg);
+        assert_all_if_cells_finite(&st_star, "3b_star");
         let mut st_pres = st_star.clone();
         for c in &mut st_pres {
             c._1._2._1 = ifg::Vec3::default();
@@ -506,6 +444,7 @@ fn test_interfoam_sdf_newtons_third_law() {
         let bpres = rt.buffer_from_slice(&st_pres).expect("upload pres");
         let d_p = solver.read_stretched_forces(&bpres, if_pack_dims(edims), ecfg).expect("if6 p");
         let st_new = if_step_vel_correct(&rt, &if_k, &st_star, edims, ecfg);
+        assert_all_if_cells_finite(&st_new, "3b_new");
 
         let mut dpx = 0.0_f64;
         let mut dpz = 0.0_f64;
@@ -569,10 +508,29 @@ fn test_interfoam_sdf_newtons_third_law() {
     }
     let bconst = rt.buffer_from_slice(&last_pres).expect("upload const");
     let d_const = solver.read_stretched_forces(&bconst, if_pack_dims(edims), ecfg).expect("if6 const");
-    assert!(fz_a.abs() > 1.0 && fx_a.abs() > 1.0);
-    assert!(ez_bin.is_finite() && ez_bin < 1.0e-4 && ex_bin.is_finite() && ex_bin < 1.0e-4);
-    assert!(d_const.fx_n.hypot(d_const.fz_n) < 1.0e-3);
-    assert!(0.5 * fz_a < fz_r && fz_r < 1.3 * fz_a && 0.5 * fx_a < fx_r && fx_r < 1.3 * fx_a);
+    assert!(
+        fz_a.is_finite() && fx_a.is_finite() && fz_a.abs() > 1.0 && fx_a.abs() > 1.0,
+        "3b unexpected small ellipse force: fx_a={fx_a}, fz_a={fz_a}"
+    );
+    assert!(
+        ez_bin.is_finite() && ez_bin < 1.0e-4 && ex_bin.is_finite() && ex_bin < 1.0e-4,
+        "3b binary face pressure vs -dP/dt mismatch: ex_bin={ex_bin:.3e}, ez_bin={ez_bin:.3e}"
+    );
+    assert!(
+        d_const.fx_n.is_finite() && d_const.fz_n.is_finite() && d_const.fx_n.hypot(d_const.fz_n) < 1.0e-3,
+        "3b constant-pressure zero-force failed: fx={}, fz={}",
+        d_const.fx_n,
+        d_const.fz_n
+    );
+    assert!(
+        fz_r.is_finite()
+            && fx_r.is_finite()
+            && 0.5 * fz_a < fz_r
+            && fz_r < 1.3 * fz_a
+            && 0.5 * fx_a < fx_r
+            && fx_r < 1.3 * fx_a,
+        "3b if6 force out of range: fx_r={fx_r} vs {fx_a}, fz_r={fz_r} vs {fz_a}"
+    );
 
     // 3c. MG-PCG pressure projection residual & Newton's 3rd law
     let st_pcg = if_step_les_pre(&rt, &if_k, &ecur, edims, ecfg);
@@ -876,11 +834,22 @@ fn test_interfoam_sdf_coupled_conservation_and_stillwater() {
                 );
             }
         }
-        assert!((d_c1.fz_n - exact_hs_fz).abs() / exact_hs_fz < 0.05);
-        assert!(d_c1.fx_n.abs() < 0.05 && max_uc < 0.02);
+        assert!(
+            d_c1.fz_n.is_finite() && (d_c1.fz_n - exact_hs_fz).abs() / exact_hs_fz < 0.05,
+            "4c off={off_cells}: fz={} vs exact={exact_hs_fz}",
+            d_c1.fz_n
+        );
+        assert!(
+            d_c1.fx_n.is_finite() && max_uc.is_finite() && d_c1.fx_n.abs() < 0.05 && max_uc < 0.02,
+            "4c off={off_cells}: fx={}, max_u={max_uc}",
+            d_c1.fx_n
+        );
         fz_offs[oi] = d_c1.fz_n;
     }
-    assert!((fz_offs[2] - fz_offs[0]).abs() / exact_hs_fz < 0.01);
+    assert!(
+        (fz_offs[2] - fz_offs[0]).abs() / exact_hs_fz < 0.01,
+        "4c z_ref invariance drift too large: {fz_offs:?} vs exact={exact_hs_fz}"
+    );
 }
 
 // ============================================================================
@@ -1060,7 +1029,10 @@ fn test_interfoam_sdf_thin_plate_and_shift() {
     }
     let fmax = fxs_sh.iter().copied().fold(f64::NEG_INFINITY, max_or_nan_f64);
     let fmin = fxs_sh.iter().copied().fold(f64::INFINITY, min_or_nan_f64);
-    assert!(fmax.is_finite() && fmin.is_finite() && fmin > 0.5 && (fmax - fmin) / fmin.max(1.0e-6) < 0.20);
+    assert!(
+        fmax.is_finite() && fmin.is_finite() && fmin > 0.5 && (fmax - fmin) / fmin.max(1.0e-6) < 0.20,
+        "6c shifted hull drag spread out of range: {fxs_sh:?}"
+    );
 
     // 6d. Thin 7%-thick NACA 0007 horizontal hydrofoil sub-cell z-shift symmetry & lift
     let fdims = [64usize, 3, 32];
@@ -1186,11 +1158,20 @@ fn test_interfoam_sdf_thin_plate_and_shift() {
         let cl_min = cls.iter().copied().fold(f64::INFINITY, min_or_nan_f64);
         let span_cl = cl_max - cl_min;
         let mean_cl = cls.iter().sum::<f64>() / (cls.len() as f64);
-        assert!(cl_max.is_finite() && cl_min.is_finite() && mean_cl.is_finite());
+        assert!(
+            cl_max.is_finite() && cl_min.is_finite() && mean_cl.is_finite(),
+            "6d alpha={alpha_deg}: non-finite Cls={cls:?}"
+        );
         if alpha_deg == 0.0 {
-            assert!(cls[0].abs() < 1.0e-3 && cls[2].abs() < 1.0e-2 && span_cl < 0.14);
+            assert!(
+                cls[0].abs() < 1.0e-3 && cls[2].abs() < 1.0e-2 && span_cl < 0.14,
+                "6d alpha=0 symmetry/shift failed: cls={cls:?}, span={span_cl}"
+            );
         } else {
-            assert!(mean_cl > 0.30 && span_cl < 0.14);
+            assert!(
+                mean_cl > 0.30 && span_cl < 0.14,
+                "6d alpha={alpha_deg} lift/shift failed: cls={cls:?}, mean={mean_cl}, span={span_cl}"
+            );
         }
     }
 }
@@ -1367,7 +1348,10 @@ fn test_interfoam_sdf_wall_contact() {
         let contact = PI * (radius * radius - (zc - 1.0).powi(2));
         let fz_ex = RHO_W * GRAV * (vol - contact * (wl_s - 1.0)) * dx.powi(3);
         let (fx, fz) = still_water_force("sphere", wl_s, [0.0; 3], [0.0; 3], Some(([12.0, 10.0, zc], radius)));
-        assert!(fx.abs() < tol && (fz - fz_ex).abs() < sphere_tol);
+        assert!(
+            fx.is_finite() && fz.is_finite() && fx.abs() < tol && (fz - fz_ex).abs() < sphere_tol,
+            "7a sphere zc={zc}: ({fx}, {fz}) vs (0, {fz_ex}) tol=({tol}, {sphere_tol})"
+        );
     }
 
     // 7b. Moving water pressure drag on wall-mounted bodies
@@ -1384,11 +1368,13 @@ fn test_interfoam_sdf_wall_contact() {
         let (mut fx_rep, mut fx_bin, mut fx_app) = (Vec::new(), Vec::new(), Vec::new());
         for step in 0..15 {
             let star = if_step_les_pre(&rt, &if_k, &cur, fdims, fcfg);
+            assert_all_if_cells_finite(&star, "7b_star");
             let mut still = star.clone();
             for c in &mut still {
                 c._1._2._1 = ifg::Vec3::default();
             }
             let new = if_step_vel_correct(&rt, &if_k, &star, fdims, fcfg);
+            assert_all_if_cells_finite(&new, "7b_new");
             if step >= 5 {
                 let bstill = rt.buffer_from_slice(&still).expect("upload still");
                 fx_rep.push(solver.read_stretched_forces(&bstill, fd, fcfg).expect("if6 7b").fx_n);
