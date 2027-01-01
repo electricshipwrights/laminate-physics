@@ -135,7 +135,6 @@ class ParamSpec:
     is_buf: bool
     is_const: bool
     dim_expr: str = ""
-    elem_bytes: int = 0
 
 
 @dataclass

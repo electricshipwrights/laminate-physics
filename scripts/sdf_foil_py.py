@@ -6,8 +6,7 @@ derivatives. The section is reparameterised by xi = u^2, u in [-1, 1], with
 negative u on the lower surface, so the whole contour is one smooth curve
 P(u) through the leading edge.
 
-Two distance routines:
-  sdf_reference(q)  global search on a dense u grid, then Newton to convergence
+Distance routine:
   sdf_kernel(q)     mirror of `h105Sdf2` in `stdlib/sdf_foil.lam`: on each side, the nearest
                     2 of 4 cell-centre samples start 10 trust-region Newton steps; the
                     nearest foot or trailing-edge corner wins, then the open-TE segment
@@ -19,7 +18,6 @@ on far-field points below the TE; Gauss-Newton in non-convex stretches crawls; o
 side can settle on the wrong one of several near-equal local feet below a reflex section.
 """
 import math
-import numpy as np
 
 
 # ---------------------------------------------------------------- jets
@@ -73,19 +71,10 @@ def val(x):
     return x.v if isinstance(x, J) else float(x)
 
 
-def ipow(x, n):
-    r = 1.0
-    for _ in range(n):
-        r = r * x
-    return r
-
-
 # ---------------------------------------------------------------- H105
 BT = [0.095931, 0.101461, 0.207744, 0.141241, 0.214563, 0.105691]
 BNOSE = 0.199820
 BC = [0.080249, -0.003853, 0.105852, 0.032940, 0.154909]
-C5 = [1, 5, 10, 10, 5, 1]
-C4 = [1, 4, 6, 4, 1]
 ETA_T0 = 0.379438116534871
 T0 = 0.125780798001186
 ETA_C0 = 0.645935633293794
@@ -95,7 +84,6 @@ F0 = 0.016827654576420
 HPC = [0.080249, -0.336408, 1.162842, -1.505696, 0.753922]
 HDC = [0.080249, -0.833314, 4.497750, -10.674152, 11.298090, -4.523532]
 HPT = [0.095931, 0.027650, 1.007530, -2.735390, 2.930750, -1.220780]
-HD2C1 = -1.285570
 
 
 class H105:
@@ -150,30 +138,6 @@ class H105:
             return yc, dyc
         return yc_v, dyc
 
-    # Independent Bernstein camber line (original Chine Swift formulation, used by `sdf_reference`).
-    def camber_line_bernstein(self, xi):
-        g = self.gC
-        den = 1 + (g - 1) * xi
-        eta = g * xi / den
-        deta = g / (den * den)
-        om = 1 - eta
-        s = 0.0; ds = 0.0
-        for k in range(5):
-            b = BC[k] * C4[k] * ipow(eta, k) * ipow(om, 4 - k)
-            s = s + b
-            ds = ds + b * (k + 1.0 - 6.0 * eta)
-        yc = self.sC * (eta * om * s)
-        dyc = self.sC * ds
-        if val(eta) <= ETA_C0:
-            q = 1 - eta / ETA_C0
-            yc = yc + self.dmLE * eta * q * q * q
-            dyc = dyc + self.dmLE * q * q * (1 - 4 * eta / ETA_C0)
-        else:
-            sg = (eta - ETA_C0) / (1 - ETA_C0)
-            yc = yc + self.dmTE * (1 - eta) * sg * sg * sg
-            dyc = dyc + self.dmTE * sg * sg * (3 - 4 * sg)
-        return yc, dyc * deta
-
     # Signed half thickness at u (Horner monomials + shared-warp modifiers, mirroring `h105SignedHalfThickness`).
     def signed_half_thickness(self, u):
         g = self.gT
@@ -193,28 +157,6 @@ class H105:
         m_base = sse if is_l else om
         return y + (m_base * w3) * (self.daLE if is_l else sgn * self.dsTE)
 
-    # Independent Bernstein signed half thickness (original Chine Swift formulation, used by `sdf_reference`).
-    def signed_half_thickness_bernstein(self, u):
-        g = self.gT
-        xi = u * u
-        den = 1 + (g - 1) * xi
-        eta = g * xi / den
-        om = 1 - eta
-        sgn = 1.0 if val(u) >= 0 else -1.0
-        su_sqrt_eta = u * jsqrt(g / den) if isinstance(u, J) else u * math.sqrt(g / den)
-        s = 0.0
-        for k in range(6):
-            s = s + BT[k] * C5[k] * ipow(eta, k) * ipow(om, 5 - k)
-        y = self.sT * (su_sqrt_eta * om * s + sgn * BNOSE * eta * ipow(om, 6))
-        y = y + sgn * 0.5 * self.teThickness * xi
-        if val(eta) <= ETA_T0:
-            q = 1 - eta / ETA_T0
-            y = y + self.daLE * su_sqrt_eta * q * q * q
-        else:
-            sg = (eta - ETA_T0) / (1 - ETA_T0)
-            y = y + sgn * self.dsTE * (1 - eta) * sg * sg * sg
-        return y
-
     # Surface point P(u) as (x, z), each a jet if u is (Horner form matching `stdlib/sdf_foil.lam`).
     def P(self, u):
         xi = u * u
@@ -222,14 +164,6 @@ class H105:
         Y = self.signed_half_thickness(u)
         inv_h = (jsqrt(1.0 + dyc * dyc).recip() if isinstance(u, J) else (1.0 / math.sqrt(1.0 + dyc * dyc)))
         return xi - Y * dyc * inv_h, yc + Y * inv_h
-
-    # Independent Bernstein surface point P(u) (used by `sdf_reference` and Horner equivalence checks).
-    def P_bernstein(self, u):
-        xi = u * u
-        yc, dyc = self.camber_line_bernstein(xi)
-        Y = self.signed_half_thickness_bernstein(u)
-        h = jsqrt(1 + dyc * dyc) if isinstance(u, J) else math.sqrt(1 + dyc * dyc)
-        return xi - Y * dyc / h, yc + Y / h
 
     # Closed-form TE segment metadata (cancellation-free, matching `h105TeMeta` in `stdlib/sdf_foil.lam`).
     def te_meta(self):
@@ -244,17 +178,6 @@ class H105:
         tl = max(self.teThickness, 1e-12)
         n_seg = (inv_h, dyc * inv_h)
         return p_u, p_l, t_unit, tl, n_seg
-
-    # Same ordering as H105Section.contour, for the fixture check.
-    def contour(self, n):
-        beta = np.linspace(0, math.pi, n + 1)
-        xi = 0.5 * (1 - np.cos(beta))
-        pts = []
-        for k in range(n, 0, -1):
-            pts.append(self.P(-math.sqrt(xi[k])))
-        for k in range(n + 1):
-            pts.append(self.P(math.sqrt(xi[k])))
-        return np.array(pts)
 
 
 # ---------------------------------------------------------------- distance
@@ -297,17 +220,16 @@ def _foot_polish(sec, q, u):
     return u
 
 
-def _classify(sec, q, u, d2_floor=1e-24, eval_fn=None):
+def _classify(sec, q, u, d2_floor=1e-24):
     """Signed distance and gradient from foot point u on the curve (plus TE corners).
 
     At an interior foot point q - P is along the normal, so phi = (q - P) . n: the sign comes for free and
     there is no sqrt(|q - P|^2) to differentiate at |q - P| = 0."""
-    p_fn = eval_fn if eval_fn is not None else sec.P
-    x, z = p_fn(J(u, 1.0, 0.0))
+    x, z = sec.P(J(u, 1.0, 0.0))
     dx, dz = q[0] - x.v, q[1] - z.v
     # Outward normal of the curve run lower TE -> LE -> upper TE: (-z', x').
     def nrm(uu):
-        a, b = p_fn(J(uu, 1.0, 0.0))
+        a, b = sec.P(J(uu, 1.0, 0.0))
         l = math.hypot(a.d, b.d)
         return -b.d / l, a.d / l
     if abs(u) < 1.0:

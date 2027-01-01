@@ -13,7 +13,7 @@ Laminate Physics includes a Bazel 8 (Bzlmod) build and test graph designed to el
 
 [`.bazelrc`](../.bazelrc) configures three shared caches under `~/.cache/laminate-physics-bazel/`:
 
-1. **`--disk_cache=~/.cache/laminate-physics-bazel/disk-cache`** — content-addressed cache of all build outputs (prebuilt `lam_kernel` / `lam_pipeline` binaries, `lam_rust_codegen` / `rules_rust` crates) and test verdicts (`vm`, `c99`, `metal`, `grad`, `rust`, focused tests, validations).
+1. **`--disk_cache=~/.cache/laminate-physics-bazel/disk-cache`** — content-addressed cache of all build outputs (prebuilt `lam_kernel` binaries, `lam_rust_codegen` / `rules_rust` crates) and test verdicts (`vm`, `c99`, `metal`, `grad`, `rust`, focused tests, validations).
 2. **`--repository_cache=~/.cache/laminate-physics-bazel/repo-cache`** — shared download cache for external repositories and the SHA-256–pinned Laminate compiler source tarball (pinned in [`laminate.toml`](../laminate.toml)).
 3. **`lam-bin/`** — compiled pinned `lam` CLI binary keyed by `<os>-<arch>-<commit>` so new worktrees skip `go build`.
 

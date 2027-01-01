@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """
 Zero-speed bare-hull viscous roll damping (Kato skin friction + Ikeda 1977 sectional
-eddy-making + Kawahara 2009 simplified whole-hull regression) with an explicit
-Force-Ownership Ledger to prevent double-counting wave-radiation damping when coupled
-with 3D potential-flow solvers (`lam_hullwave`).
+eddy-making + Kawahara 2009 simplified whole-hull regression) reference formulas for
+fixture generation.
 
 Primary sources (equations verified directly from original PDFs):
   - Kato (1958), J. SNAJ 102:115-122

@@ -1,4 +1,4 @@
-"""Starlark build & test rules for Laminate v2 solvers, kernels, pipelines, Rust crates, and Python tests."""
+"""Starlark build & test rules for Laminate v2 solvers, kernels, Rust crates, and Python tests."""
 
 load("@rules_cc//cc:defs.bzl", "CcInfo", "cc_common")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
@@ -13,10 +13,9 @@ LamLibraryInfo = provider(
 )
 
 LamPrebuiltInfo = provider(
-    doc = "Prebuilt relocatable Laminate kernel and pipeline runner directories.",
+    doc = "Prebuilt relocatable Laminate kernel runner directories.",
     fields = {
         "kernels": "Depset of structs describing prebuilt `lam_kernel` artifacts.",
-        "pipelines": "Depset of structs describing prebuilt `lam_pipeline` artifacts.",
         "dirs": "Depset of output directory TreeArtifacts.",
     },
 )
@@ -407,14 +406,12 @@ def _lam_kernel_impl(ctx):
         io_dtype = ctx.attr.io_dtype,
         allow_cli_dims = ctx.attr.allow_cli_dims,
         build_sim = ctx.attr.build_sim,
-        has_metal = False,
         dir_short_path = out_dir.short_path,
     )
     return [
         DefaultInfo(files = depset([out_dir])),
         LamPrebuiltInfo(
             kernels = depset([meta]),
-            pipelines = depset([]),
             dirs = depset([out_dir]),
         ),
     ]
@@ -650,7 +647,6 @@ def _lam_py_common_impl(ctx):
     script = ctx.file.script
 
     kernels_list = []
-    pipelines_list = []
     prebuilt_dirs = []
     for p in ctx.attr.prebuilt:
         info = p[LamPrebuiltInfo]
@@ -663,16 +659,7 @@ def _lam_py_common_impl(ctx):
                 "io_dtype": k.io_dtype,
                 "allow_cli_dims": k.allow_cli_dims,
                 "build_sim": k.build_sim,
-                "has_metal": k.has_metal,
                 "dir": k.dir_short_path,
-            })
-        for pl in info.pipelines.to_list():
-            pipelines_list.append({
-                "corpus": pl.corpus,
-                "schedule": pl.schedule,
-                "n_cells": pl.n_cells,
-                "has_metal": pl.has_metal,
-                "dir": pl.dir_short_path,
             })
 
     direct_files = [ctx.file._laminate_toml, ctx.file._host_fingerprint, ctx.executable._python3, script] + ctx.files.data
@@ -683,13 +670,12 @@ def _lam_py_common_impl(ctx):
         direct_files.append(lam_bin)
         body.append('export LAM_BIN="$WS/{lam}"'.format(lam = lam_bin.short_path))
 
-    if kernels_list or pipelines_list:
+    if kernels_list:
         manifest = ctx.actions.declare_file(ctx.label.name + "_prebuilt_manifest.json")
         ctx.actions.write(
             output = manifest,
             content = json.encode_indent({
                 "kernels": kernels_list,
-                "pipelines": pipelines_list,
             }) + "\n",
         )
         direct_files.append(manifest)

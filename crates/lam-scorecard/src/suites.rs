@@ -142,7 +142,7 @@ pub fn role_short(role: &str) -> &'static str {
 
 pub const RUN_FAILED: &str = " — run failed";
 
-pub const SHARED_SOURCES: &[&str] = &["stdlib", "scripts/lam_sim.py", "laminate.toml"];
+pub const SHARED_SOURCES: &[&str] = &["stdlib", "laminate.toml"];
 
 pub const SOLVER_ORDER: &[(&str, &str)] = &[
     ("hydro", "`lam_hydro` — hydrostatics"),
