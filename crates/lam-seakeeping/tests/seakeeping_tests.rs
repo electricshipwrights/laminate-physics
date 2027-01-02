@@ -1361,4 +1361,56 @@ fn stretched_frame_kinematics_inertial_parity_ramp_and_turn_invariance() {
         nu_t_off.is_finite() && nu_t_off < 1.0e-5,
         "GPU rotating-frame rigid rotation generated spurious eddy viscosity nu_t = {nu_t_off:.3e}"
     );
+
+    // 4. Active regular wave + smooth turn invariance (exercises `stokesWaveVelFrame` on active
+    // `bc > 0` lateral wave-maker walls in `sk3` and `latWallCut` in `sk5`).
+    let mut wave_turn_cfg = StretchedWaveTankConfig::auto_for_brick(&empty_brick, dims, 1.5, Some(0.5));
+    wave_turn_cfg.dt = Some(0.01);
+    wave_turn_cfg.wave.amp_m = 0.08;
+    wave_turn_cfg.wave.wavelength_m = 6.0;
+    wave_turn_cfg.wave.ramp_s = 0.2;
+    wave_turn_cfg.turn_deg = 25.0;
+    wave_turn_cfg.turn_start_s = 0.05;
+    wave_turn_cfg.turn_dur_s = 0.8;
+    wave_turn_cfg.tare_static = false;
+    let (wt_res, _, wt_vf, _) = solver
+        .run_stretched_simulation_with_field(&empty_brick, &tank, &wave_turn_cfg, None, 45)
+        .expect("GPU active-wave turning run");
+    let dvol_wt = ((wt_res.final_water_vol_m3 - wt_res.initial_water_vol_m3)
+        / wt_res.initial_water_vol_m3.max(1.0e-9))
+    .abs();
+    let max_eta_wt = max_interior_eta(&wt_vf);
+    assert!(
+        dvol_wt < 1.5e-2 && max_eta_wt > 0.02 && max_eta_wt < 0.25,
+        "active-wave turn basin anomaly: dVol={dvol_wt:.3e}, max|eta_int|={max_eta_wt:.4} m"
+    );
+
+    // 5. Validation edge case (`turn_dur_s <= 1e-9` must error cleanly when `turn_deg != 0`).
+    let mut bad_turn = turn_cfg.clone();
+    bad_turn.turn_dur_s = 1.0e-12;
+    assert!(
+        solver
+            .run_stretched_simulation(&empty_brick, &tank, &bad_turn, None, 5)
+            .is_err(),
+        "expected turn_dur_s <= 1e-9 to be rejected"
+    );
+
+    // 6. Exact ZYX Lagrangian 4-DOF frame-rotation coupling torques:
+    //    - Isotropic sphere (I_xx = I_yy = I_zz = I): zero pitch from alpha_turn, zero centrifugal heel,
+    //      exact gyroscopic precession (+I*r*wy, -I*r*wx) and Euler yaw inertia -I*alpha_turn.
+    //    - Asymmetric ship at heel: positive pitch coupling +(I_zz - I_yy)*alpha*sin(phi)*cos(phi).
+    let iso = lam_seakeeping::compute_frame_rot_couplings(500.0, 500.0, 500.0, 0.35, 0.2, -0.15, -0.4, 0.25);
+    assert!((iso[0] - (500.0 * (-0.4) * (-0.15))).abs() < 1.0e-12);
+    assert!((iso[1] - (-500.0 * (-0.4) * 0.2)).abs() < 1.0e-12);
+    assert!((iso[2] - (-500.0 * 0.25)).abs() < 1.0e-12);
+
+    let zero_turn = lam_seakeeping::compute_frame_rot_couplings(1200.0, 8500.0, 9775.0, 0.3, 0.1, 0.2, 0.0, 0.0);
+    assert_eq!(zero_turn, [0.0, 0.0, 0.0]);
+
+    let phi = 0.25f64;
+    let asym = lam_seakeeping::compute_frame_rot_couplings(1200.0, 8500.0, 9775.0, phi, 0.0, 0.0, -0.35, 0.20);
+    let exp_mx = -(9775.0 - 8500.0) * (-0.35f64).powi(2) * phi.sin() * phi.cos();
+    let exp_my = (9775.0 - 8500.0) * 0.20 * phi.sin() * phi.cos();
+    assert!((asym[0] - exp_mx).abs() < 1.0e-12 && (asym[1] - exp_my).abs() < 1.0e-12);
+    assert!((asym[2] - (-9775.0 * 0.20)).abs() < 1.0e-12);
 }

@@ -614,13 +614,31 @@ kernel def std42_frame_kinematics(
     fr.accXY.im - alpha * pos.x - (u + r * pos.y) * r,
     0.0,
   )
-  // Also verify `framePrevStep` exact step-secant recovery: `u_prev + ax*dt == u_next`, `r_prev + alpha*dt == r_next`.
+  // Also verify `framePrevStep` exact step-secant recovery (`u_prev + ax*dt == u_next`, `r_prev + alpha*dt == r_next`),
+  // `frameGradUInertial` objectivity on rigid-body ocean rotation `gradU_frame = ((0,-r,0),(r,0,0),(0,0,0))`,
+  // and exact cancellation with nonzero lateral sway `(vTest, ayTest)`.
   val dt = tPair.im - tPair.re
   val frPrev = framePrevStep(fr, dt)
   val uPrevExp = frameSpeedRampRaw(sched.uTarget, sched.rampT, tPair.re).re
   val rPrevExp = frameTurnBellRaw(sched.turnRad, sched.turnStartS, sched.turnDurS, tPair.re).y
-  val prevResid = Vec3(frPrev.velXY.re - uPrevExp, frPrev.yawRateAcc.re - rPrevExp, 0.0)
-  val cancelResid = (aFr - duDt) + prevResid
+  val gradUFrame = Mat3(Vec3(0.0, -r, 0.0), Vec3(r, 0.0, 0.0), Vec3(0.0, 0.0, 0.0))
+  val gradUInert = frameGradUInertial(gradUFrame, fr)
+  val vTest = 0.75
+  val ayTest = -0.45
+  val uOcSway = frameOceanVelRaw(pos, u, vTest, r)
+  val aFrSway = frameInertialAccelRaw(pos, uOcSway, u, vTest, fr.accXY.re, ayTest, r, alpha)
+  val duDtSway = Vec3(
+    fr.accXY.re + alpha * pos.y + (vTest - r * pos.x) * r,
+    ayTest - alpha * pos.x - (u + r * pos.y) * r,
+    0.0,
+  )
+  val swayResid = (aFrSway - duDtSway).x + (aFrSway - duDtSway).y
+  val extraResid = Vec3(
+    frPrev.velXY.re - uPrevExp,
+    frPrev.yawRateAcc.re - rPrevExp,
+    gradUInert.r0.y + gradUInert.r1.x + swayResid,
+  )
+  val cancelResid = (aFr - duDt) + extraResid
   val wRot = frameWaveRotate(kEarth, wParam.re, wParam.im, fr, tPair.im)
   (uOc, (cancelResid, (wRot, (fr.heading, fr.posXY))))
 }

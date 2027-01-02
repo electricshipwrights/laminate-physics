@@ -1286,6 +1286,36 @@ fn quat_rot(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+/// Computes exact small-pitch ZYX Euler Lagrangian non-inertial frame-rotation coupling torques
+/// `[mx_coup, my_coup, mz_coup]` in tank axes for a vessel with effective principal inertias
+/// `(i_xx, i_yy, i_zz)` at heel `roll_rad`, tank-frame roll/pitch rates `(wx, wy)`, and frame
+/// yaw kinematics `(r_turn, alpha_turn)`.
+///
+/// Properties:
+/// - Identically `[0, 0, 0]` when `r_turn == 0 && alpha_turn == 0`.
+/// - For an isotropic sphere (`i_xx == i_yy == i_zz == I`), pitch acceleration from `alpha_turn`
+///   and centrifugal heel from `r_turn^2` both vanish identically while gyroscopic precession
+///   `(+I*r*wy, -I*r*wx)` and Euler yaw inertia `-I*alpha_turn` are exact.
+#[inline]
+pub fn compute_frame_rot_couplings(
+    i_xx: f64,
+    i_yy: f64,
+    i_zz: f64,
+    roll_rad: f64,
+    wx: f64,
+    wy: f64,
+    r_turn: f64,
+    alpha_turn: f64,
+) -> [f64; 3] {
+    let (sr, cr) = roll_rad.sin_cos();
+    let c2m_s2 = cr * cr - sr * sr;
+    let d_zy = i_zz - i_yy;
+    let mx_coup = -d_zy * r_turn * r_turn * sr * cr - (d_zy * c2m_s2 - i_xx) * r_turn * wy;
+    let my_coup = -(i_xx - d_zy * c2m_s2) * r_turn * wx + d_zy * alpha_turn * sr * cr;
+    let mz_coup = -i_zz * alpha_turn;
+    [mx_coup, my_coup, mz_coup]
+}
+
 /// Evaluates coupled sub-grid 3D spanwise lifting-line hydrofoils & vertical struts
 /// `(fx, fy, fz, mx, my, mz, a33, a35, a44, a55, a66)` in the VOF tank's `-x = bow, +y = stbd, +z = up`
 /// frame with 8-strip spanwise integration, 3D incident wave orbital kinematics, smooth wingtip
@@ -2209,7 +2239,8 @@ impl SeakeepingWaveTankSolver {
             }
             // Pass `[wx, wy, wz_drift]` to VOF `hullBodyVel` (exact time derivative of VOF hull
             // quaternion `euler_zyx_to_quat(roll, pitch, yaw_drift)`, preventing hull transpiration),
-            // while passing full `[wx, wy, wz_drift + r_turn]` to analytical sub-grid wings & struts.
+            // and pass `r_turn` separately from `wz_drift` to `eval_subgrid_foils` so foil strips and
+            // struts see the exact tank-origin rotating ocean flow `u_ocean(xw, yw) = (U + r*yw, -r*xw, 0)`.
             let omega_vof = [wx, wy, wz_drift];
             let sk_cfg = make_sk_cfg_full(
                 u_next,
@@ -2320,14 +2351,14 @@ impl SeakeepingWaveTankSolver {
                 let m55 = i_yy + a55_foil;
                 let i_xx_tot = i_xx_eff.unwrap_or(1.0) + a44_foil;
                 let i_zz_eff = 1.15 * i_yy + a66_foil;
-                let (sr, cr) = roll_rad.sin_cos();
-                // Non-inertial frame-rotation rigid-body coupling (identically 0 when `r_turn == alpha_turn == 0`):
-                // Euler angular-acceleration inertia `-I_zz * alpha_turn`, plus roll/pitch gyroscopic &
-                // centrifugal-inertia coupling under simultaneous heel and turn rate `r_turn`.
-                let my_frame_coup = if enable_4dof {
-                    -(i_xx_tot - i_zz_eff + m55) * r_turn * wx - m55 * alpha_turn * sr
+                // Exact small-pitch ZYX Lagrangian frame-rotation coupling torques
+                // (identically `[0, 0, 0]` when `r_turn == alpha_turn == 0`).
+                let [mx_frame_coup, my_frame_coup, mz_frame_coup] = if enable_4dof {
+                    compute_frame_rot_couplings(
+                        i_xx_tot, m55, i_zz_eff, roll_rad, wx, wy, r_turn, alpha_turn,
+                    )
                 } else {
-                    0.0
+                    [0.0; 3]
                 };
                 let fz_net = (force[2] - fz_tare_eff) * ramp;
                 let my_net = (moment[1] - my_tare_eff + my_frame_coup) * ramp;
@@ -2341,8 +2372,6 @@ impl SeakeepingWaveTankSolver {
                 if enable_4dof {
                     // Roll 3rd DOF (coupled to 3D VOF + 8-strip foil roll torque, added mass, and
                     // frame-rotation gyroscopic/centrifugal inertia coupling).
-                    let mx_frame_coup = -(i_zz_eff - m55) * r_turn * r_turn * sr * cr
-                        - (i_zz_eff - m55 - i_xx_tot) * r_turn * wy;
                     let mx_net = (moment[0] - mx_tare_eff + mx_frame_coup) * ramp;
                     let ax_raw = mx_net / i_xx_tot;
                     step_1dof(&mut roll_rad, &mut wx, &mut ax_f, ax_raw, 0.0, 0.65);
@@ -2363,7 +2392,7 @@ impl SeakeepingWaveTankSolver {
                     let c_psi = 10.0 * i_zz_eff;
                     let ki_psi = 18.0 * i_zz_eff;
                     let mz_rudder = -k_psi * yaw_err - c_psi * wz_drift - ki_psi * yaw_err_int;
-                    let mz_net = (moment[2] - mz_tare_eff + mz_rudder - i_zz_eff * alpha_turn) * ramp;
+                    let mz_net = (moment[2] - mz_tare_eff + mz_rudder + mz_frame_coup) * ramp;
                     let awz_raw = mz_net / i_zz_eff;
                     step_1dof(&mut yaw_drift_rad, &mut wz_drift, &mut awz_f, awz_raw, 0.0, 0.22);
                 }

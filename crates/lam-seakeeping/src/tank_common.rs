@@ -66,10 +66,13 @@ pub type SkFrame = sk::FrameKin_lay_F32;
 /// Packs a non-inertial moving/turning tank-frame `SkFrame` (`stdlib.frame.FrameKin[F32]`).
 /// Convention (`-x = bow`, `+x = aft/freestream`, `+y = stbd`, `+z = up`):
 /// - `vel_xy = [U, V]` [m/s]: undisturbed calm-ocean velocity at tank origin (`u_ocean = (U + r*y, V - r*x, 0)`).
-/// - `acc_xy = [dU/dt, dV/dt]` [m/s^2]: frame origin acceleration over the current step `dt`.
-/// - `yaw_rate_acc = [r, dr/dt]` [rad/s, rad/s^2]: yaw angular rate & acceleration about `+z` (negative = starboard).
+/// - `acc_xy = [dU/dt, dV/dt]` [m/s^2]: step-secant frame origin acceleration over the current step `dt`.
+/// - `yaw_rate_acc = [r, dr/dt]` [rad/s, rad/s^2]: yaw angular rate & step-secant acceleration about `+z` (negative = starboard).
 /// - `heading_rad`: cumulative course heading `psi` [rad] about `+z`.
 /// - `pos_xy = [X_earth, Y_earth]` [m]: Earth-frame tank-origin position.
+///
+/// Precondition: when `r != 0` or `V != 0`, all 4 lateral boundary rings of the basin grid must
+/// have nonzero sponge tags (`bc != 0`) so the open lateral wall fluxes in `sk3`/`sk5` activate.
 pub fn pack_sk_frame(
     vel_xy: [f64; 2],
     acc_xy: [f64; 2],

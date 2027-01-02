@@ -49,9 +49,13 @@ def frameInertialAccelRaw(pos, vel, u, v, ax, ay, r, alpha) = {
   frameTemporalAccelRaw(pos, ax, ay, alpha) + frameRotationalAccelRaw(pos, vel, u, v, r)
 }
 
-// Converts tank-frame velocity gradient `gradU` (rows = `du/dx, du/dy, du/dz`) into the
-// frame-invariant inertial velocity gradient by removing rigid-body frame rotation `r`:
-// leaves symmetric strain `S_ij` unchanged while restoring exact objective vorticity `Omega_ij`
+// Converts tank-frame velocity gradient `gradU` into the frame-invariant inertial velocity
+// gradient by removing rigid-body frame rotation `r`.
+// Row-major convention (matching `seakeeping.lam` and `stdlib/turbulence.lam`):
+//   `gradU.r0 = d(vel)/dx = (du/dx, dv/dx, dw/dx)`  (`r0.y = dv/dx`)
+//   `gradU.r1 = d(vel)/dy = (du/dy, dv/dy, dw/dy)`  (`r1.x = du/dy`)
+//   `gradU.r2 = d(vel)/dz = (du/dz, dv/dz, dw/dz)`
+// Leaves symmetric strain `S_ij` unchanged while restoring exact objective vorticity `Omega_ij`
 // (so Menter SST + Larsen-Fuhrman irrotational wave-stability limiting stays frame-indifferent).
 def frameGradUInertialRaw(gradU, r) = {
   Mat3(
@@ -164,8 +168,9 @@ def frameStepManeuverRaw(uTarget, rampT, turnRad, turnStartS, turnDurS, prevX, p
   val uAcc = frameSpeedRampRaw(uTarget, rampT, tNext)
   val rPrev = frameTurnBellRaw(turnRad, turnStartS, turnDurS, tPrev).y
   val turn = frameTurnBellRaw(turnRad, turnStartS, turnDurS, tNext)
-  val duStep = if (dt.abs > 1.0e-12) (uAcc.re - uPrev) / dt else uAcc.im
-  val alphaStep = if (dt.abs > 1.0e-12) (turn.y - rPrev) / dt else turn.z
+  val dtEps = selectPrec(1.0e-5, 1.0e-12)
+  val duStep = if (dt.abs > dtEps) (uAcc.re - uPrev) / dt else uAcc.im
+  val alphaStep = if (dt.abs > dtEps) (turn.y - rPrev) / dt else turn.z
   val heading = Complex(turn.x.cos, turn.x.sin)
   (
     (Complex(uAcc.re, 0.0), Complex(duStep, 0.0)),

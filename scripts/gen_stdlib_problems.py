@@ -2435,6 +2435,80 @@ def main():
     assert std41_tests[0]["out"] < 1e-3, f"sublayer must recover no-slip, got {std41_tests[0]['out']}"
     assert 0.85 < std41_tests[3]["out"] < 0.96, f"high-Re log layer slipFrac out of range: {std41_tests[3]['out']}"
 
+    # std42_frame_kinematics: non-inertial moving/turning reference-frame kinematics (`stdlib.frame`)
+    def _frame_speed_ramp(u_tgt, ramp_t, t):
+        if ramp_t > 1e-9:
+            if t <= 0.0:
+                return (0.0, 0.0)
+            if t < ramp_t:
+                arg = math.pi * t / ramp_t
+                return (0.5 * u_tgt * (1.0 - math.cos(arg)), 0.5 * u_tgt * (math.pi / ramp_t) * math.sin(arg))
+            return (u_tgt, 0.0)
+        return (u_tgt, 0.0)
+
+    def _frame_turn_bell(turn_rad, start_s, dur_s, t):
+        if dur_s > 1e-9:
+            if t <= start_s:
+                return (0.0, 0.0, 0.0)
+            if t < start_s + dur_s:
+                u = (t - start_s) / dur_s
+                two_pi = 2.0 * math.pi
+                tau = two_pi * u
+                psi = turn_rad * (u - math.sin(tau) / two_pi)
+                r = (turn_rad / dur_s) * (1.0 - math.cos(tau))
+                alpha = (turn_rad * two_pi / (dur_s * dur_s)) * math.sin(tau)
+                return (psi, r, alpha)
+            return (turn_rad, 0.0, 0.0)
+        return (0.0, 0.0, 0.0)
+
+    def _std42_case(sched, prev_xy, t_pair, pos, k_earth, w_param):
+        u_tgt, ramp_t, turn_rad, start_s, dur_s = sched
+        px, py = prev_xy
+        t_prev, t_next = t_pair
+        dt = t_next - t_prev
+        t_mid = 0.5 * (t_prev + t_next)
+        u_mid = _frame_speed_ramp(u_tgt, ramp_t, t_mid)[0]
+        psi_mid = _frame_turn_bell(turn_rad, start_s, dur_s, t_mid)[0]
+        nx_p = px - u_mid * math.cos(psi_mid) * dt
+        ny_p = py - u_mid * math.sin(psi_mid) * dt
+
+        u_prev = _frame_speed_ramp(u_tgt, ramp_t, t_prev)[0]
+        u_n, du_an = _frame_speed_ramp(u_tgt, ramp_t, t_next)
+        r_prev = _frame_turn_bell(turn_rad, start_s, dur_s, t_prev)[1]
+        psi_n, r_n, al_an = _frame_turn_bell(turn_rad, start_s, dur_s, t_next)
+        du_n = (u_n - u_prev) / dt if abs(dt) > 1e-12 else du_an
+        al_n = (r_n - r_prev) / dt if abs(dt) > 1e-12 else al_an
+        ch, sh = math.cos(psi_n), math.sin(psi_n)
+
+        u_oc = (u_n + r_n * pos[1], -r_n * pos[0], 0.0)
+        cancel_resid = (0.0, 0.0, 0.0)
+        kx_e, ky_e = k_earth
+        om0, eps = w_param
+        kx_b = kx_e * ch + ky_e * sh
+        ky_b = -kx_e * sh + ky_e * ch
+        phase = om0 * t_next - (kx_e * nx_p + ky_e * ny_p) + eps
+        sched_j = jpair(u_tgt, jpair(ramp_t, jpair(turn_rad, jpair(start_s, dur_s))))
+        return {
+            "in": [sched_j, jpair(px, py), jpair(t_prev, t_next), j_v3(pos), jpair(kx_e, ky_e), jpair(om0, eps)],
+            "out": jpair(
+                j_v3(u_oc),
+                jpair(
+                    j_v3(cancel_resid),
+                    jpair(
+                        jpair(jpair(kx_b, ky_b), phase),
+                        jpair(jpair(ch, sh), jpair(nx_p, ny_p)),
+                    ),
+                ),
+            ),
+        }
+
+    std42_tests = [
+        _std42_case((6.5, 0.0, 0.0, 4.0, 9.0), (-13.0, 0.0), (2.0, 2.005), (1.5, -0.8, -0.2), (0.25, 0.0), (1.566, 0.3)),
+        _std42_case((7.6, 4.0, 0.0, 4.0, 9.0), (-3.8, 0.0), (1.995, 2.0), (-2.1, 1.4, -0.5), (0.3, -0.1), (1.72, -0.4)),
+        _std42_case((6.5, 0.0, -0.5 * math.pi, 4.0, 9.0), (-42.0, 8.5), (8.495, 8.5), (3.2, -1.7, -0.3), (0.22, 0.05), (1.47, 0.8)),
+        _std42_case((7.6, 6.0, 0.35, 1.0, 5.0), (-9.4, -1.2), (3.2, 3.21), (-1.8, 2.3, -0.4), (0.18, 0.12), (1.39, 1.1)),
+    ]
+
 
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
@@ -2511,6 +2585,7 @@ def main():
         {"id": "std39_vreman_aniso", "max_dispatches": 1, "max_w_dyn": 1050.0, "tests": std39_tests},
         {"id": "std40_vertical_eddy_damping", "max_dispatches": 1, "max_w_dyn": 950.0, "tests": std40_tests},
         {"id": "std41_spalding_slip_frac", "max_dispatches": 1, "max_w_dyn": 1550.0, "tests": std41_tests},
+        {"id": "std42_frame_kinematics", "max_dispatches": 1, "max_w_dyn": 1550.0, "tests": std42_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

@@ -288,6 +288,8 @@ kernel def sk3_stretched_prgh_rhs_init[N](
 }
 
 // Non-inertial moving/turning frame Stage-3 pressure RHS with open far-field lateral wall fluxes.
+// Precondition: for rotating or swaying frames (`r != 0` or `V != 0`), all 4 lateral boundary rings
+// should carry nonzero sponge tags (`bc != 0`) so open lateral wall fluxes activate cleanly.
 kernel def sk3_stretched_prgh_rhs_frame_init[N](
   grid:  Buf[SkSCell, N],
   dims:  (I32, I32, I32),
@@ -483,6 +485,8 @@ kernel def sk5_stretched_vof_vel_step[N](
   sk5StretchedVofVelStepCore(grid, dims, cfg, sea, frameInertial(cfg._1._1._2._1.re), false)
 
 // Non-inertial moving/turning frame Stage-5 VOF advection & velocity projection (`stdlib.frame`).
+// Precondition: pair with `sk3_stretched_prgh_rhs_frame_init` and sponged (`bc != 0`) lateral rings
+// when `r != 0` or `V != 0` so open lateral-wall MULES dilatation cancellation (`latWallCut`) matches `sk3`.
 kernel def sk5_stretched_vof_vel_frame_step[N](
   grid:  Buf[SkSCell, N],
   dims:  (I32, I32, I32),

@@ -1572,10 +1572,43 @@ def _tvd_lw_face_py(q_l, q_r, dq_pos, dq_neg, u_fn, w_f):
     return out_f
 
 
+def _frame_ocean_vel_py(pos, fr):
+    u, v, _, _, r, _ = fr
+    return (u + r * pos[1], v - r * pos[0], 0.0)
+
+
+def _frame_prev_step_py(fr, dt):
+    u, v, ax, ay, r, alpha = fr
+    return (u - ax * dt, v - ay * dt, ax, ay, r - alpha * dt, alpha)
+
+
+def _frame_stokes_wave_vel_py(pos, cfg, sea, sp_in, fr, stokes_wave):
+    u_base = _frame_ocean_vel_py(pos, fr)
+    w_amp = cfg[6]
+    use_sea = sea[0] > 0.5 and sp_in > 0.0
+    if w_amp != 0.0 or use_sea:
+        _, _, v_w, _ = stokes_wave(pos[0], pos[1], pos[2], cfg, sea, sp_in)
+        u_inf_cfg = cfg[2]
+        return (v_w[0] - u_inf_cfg + u_base[0], v_w[1] + u_base[1], v_w[2] + u_base[2])
+    return u_base
+
+
+def _apply_vel_sponge_frame_py(vel, bc, pos, cfg, sea, fr, stokes_wave):
+    if bc > 0.0:
+        sp_in = min(bc, 1.0)
+        vt = _frame_stokes_wave_vel_py(pos, cfg, sea, sp_in, fr, stokes_wave)
+        return tuple(lerp_py(vel[k], vt[k], sp_in) for k in range(3))
+    if bc < 0.0:
+        sp_out = min(-bc, 1.0)
+        vt = _frame_ocean_vel_py(pos, fr)
+        return tuple(lerp_py(vel[k], vt[k], sp_out) for k in range(3))
+    return tuple(vel)
+
+
 def _sk2_stretched_mom_step_py(
     vel_c, alpha, rho_c, inv_rho_c, mu_c, d_c, dt,
     scm1, scp1, scm2, scp2, am, ap, op_m, op_p,
-    d_area, u_tau, t_hat, dv, include_adv: bool, w_quick=None,
+    d_area, u_tau, t_hat, dv, include_adv: bool, w_quick=None, pos=None, frame=None,
 ):
     adv_tot = [0.0, 0.0, 0.0]
     vf_tot = [0.0, 0.0, 0.0]
@@ -1633,7 +1666,22 @@ def _sk2_stretched_mom_step_py(
     if include_adv:
         co3d = (abs(vel_c[0]) / d_c[0] + abs(vel_c[1]) / d_c[1] + abs(vel_c[2]) / d_c[2]) * dt
         denom_adv = 1.0 + max(0.0, co3d - 0.55)
-        vel_pred = [vel_c[j] + (vf_tot[j] * (inv_rho_c / denom_visc) - adv_tot[j] / denom_adv) * dt for j in range(3)]
+        if frame is not None:
+            fr_prev = _frame_prev_step_py(frame, dt)
+            up, vp, ax_f, ay_f, rp, al_f = fr_prev
+            a_temp = (ax_f + al_f * pos[1], ay_f - al_f * pos[0], 0.0)
+            r2 = rp * rp
+            a_rot = (
+                -rp * vp + 2.0 * rp * vel_c[1] + r2 * pos[0],
+                rp * up - 2.0 * rp * vel_c[0] + r2 * pos[1],
+                0.0,
+            )
+            vel_pred = [
+                vel_c[j] + (vf_tot[j] * (inv_rho_c / denom_visc) + (a_rot[j] - adv_tot[j]) / denom_adv + a_temp[j]) * dt
+                for j in range(3)
+            ]
+        else:
+            vel_pred = [vel_c[j] + (vf_tot[j] * (inv_rho_c / denom_visc) - adv_tot[j] / denom_adv) * dt for j in range(3)]
     else:
         vel_pred = [vel_c[j] + vf_tot[j] * (inv_rho_c * dt / denom_visc) for j in range(3)]
     if d_area > 0.0:
@@ -1642,7 +1690,7 @@ def _sk2_stretched_mom_step_py(
     return vel_pred
 
 
-def oracle_sk3_stretched_prgh_rhs_init(sgrid, dims, cfg, sea, helpers):
+def oracle_sk3_stretched_prgh_rhs_init(sgrid, dims, cfg, sea, helpers, frame=None):
     dt, dx_ref = cfg[0], cfg[1]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -1662,6 +1710,7 @@ def oracle_sk3_stretched_prgh_rhs_init(sgrid, dims, cfg, sea, helpers):
         alpha_c = c[0]
         rho_c = rho_of(alpha_c)
         gz_c = gz_of(c[7])
+        pos_c = (c[5], c[6], c[7])
         div_q = 0.0
         for ax in range(3):
             scm, scp = nm1[ax][i], np1[ax][i]
@@ -1695,7 +1744,25 @@ def oracle_sk3_stretched_prgh_rhs_init(sgrid, dims, cfg, sea, helpers):
                 hp = hap_p * cut_face_interp(ubc, hull_body_vel(cp[5], cp[6], cp[7], cfg)[ax], d_ax, d_p) if hap_p > 0.0 else 0.0
                 hm = hap_m * cut_face_interp(hull_body_vel(cm[5], cm[6], cm[7], cfg)[ax], ubc, d_m, d_ax) if hap_m > 0.0 else 0.0
                 hull_diff = hp - hm
-            div_q += cut_face_area(d_c, ax) * ((uf_p - uf_m) + hull_diff)
+            wall_diff = 0.0
+            if frame is not None and ax < 2 and bc != 0.0 and (nw_p < 0.5 or nw_m < 0.5):
+                step_f = (0.5 * d_ax, 0.0, 0.0) if ax == 0 else (0.0, 0.5 * d_ax, 0.0)
+                w_p = 0.0
+                if nw_p < 0.5:
+                    if bc > 0.0:
+                        pf = (pos_c[0] + step_f[0], pos_c[1] + step_f[1], pos_c[2])
+                        w_p = _frame_stokes_wave_vel_py(pf, cfg, sea, 1.0, frame, stokes_wave)[ax]
+                    else:
+                        w_p = _frame_ocean_vel_py(pos_c, frame)[ax]
+                w_m = 0.0
+                if nw_m < 0.5:
+                    if bc > 0.0:
+                        pf = (pos_c[0] - step_f[0], pos_c[1] - step_f[1], pos_c[2])
+                        w_m = _frame_stokes_wave_vel_py(pf, cfg, sea, 1.0, frame, stokes_wave)[ax]
+                    else:
+                        w_m = _frame_ocean_vel_py(pos_c, frame)[ax]
+                wall_diff = w_p - w_m
+            div_q += cut_face_area(d_c, ax) * ((uf_p - uf_m) + hull_diff + wall_diff)
         rhs_new = div_q / max(dt * dx_ref, 1.0e-18)
         p_rgh = c[11]
         if bc > 0.0:
@@ -1776,13 +1843,14 @@ def oracle_sk4_stretched_prgh_poisson_pcg(sgrid, dims, cfg, sea, helpers):
     ]
 
 
-def _sk5_stretched_vel_correct(sgrid, dims, cfg, sea, helpers):
+def _sk5_stretched_vel_correct(sgrid, dims, cfg, sea, helpers, frame=None):
     dt = cfg[0]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     np1 = [shift3d_grid(sgrid, dims, d) for d in axes]
     apply_vel_sponge = helpers["apply_vel_bc_py"]
     hull_body_vel = helpers["hull_body_vel_py"]
+    stokes_wave = helpers["stokes_wave_py"]
     gz_of = helpers["gz_of"]
 
     out = []
@@ -1795,12 +1863,21 @@ def _sk5_stretched_vel_correct(sgrid, dims, cfg, sea, helpers):
             out.append(((*c[:8], *vel_out, *c[11:17]), d_c))
             continue
         if phi <= -0.45 * min(d_c):
-            vel_out = apply_vel_sponge(hull_body_vel(*pos, cfg), phi, bc, *pos, zm_vel, cfg, sea)
+            hbv = hull_body_vel(*pos, cfg)
+            vel_out = (
+                _apply_vel_sponge_frame_py(hbv, bc, pos, cfg, sea, frame, stokes_wave)
+                if frame is not None
+                else apply_vel_sponge(hbv, phi, bc, *pos, zm_vel, cfg, sea)
+            )
             out.append(((*c[:8], *vel_out, *c[11:17]), d_c))
             continue
         gp = _sk_stretched_pgrad_cell(c, d_c, nm1, np1, i, dt, gz_of)
         v_corr = [clamp_py(c[8 + ax] - gp[ax], -2.5 * d_c[ax] / max(dt, 1.0e-12), 2.5 * d_c[ax] / max(dt, 1.0e-12)) for ax in range(3)]
-        vel_out = apply_vel_sponge(v_corr, phi, bc, *pos, zm_vel, cfg, sea)
+        vel_out = (
+            _apply_vel_sponge_frame_py(v_corr, bc, pos, cfg, sea, frame, stokes_wave)
+            if frame is not None
+            else apply_vel_sponge(v_corr, phi, bc, *pos, zm_vel, cfg, sea)
+        )
         out.append(((*c[:8], *vel_out, *c[11:17]), d_c))
     return out
 
@@ -1889,13 +1966,14 @@ def _sk_vof_finalize(sgrid, a_cur, vel_list, gz_of):
     return out
 
 
-def oracle_sk5_stretched_vof_vel_step(sgrid, dims, cfg, sea, helpers):
+def oracle_sk5_stretched_vof_vel_step(sgrid, dims, cfg, sea, helpers, frame=None):
     dt, dx_ref, _, c_alpha = cfg[0], cfg[1], cfg[2], cfg[3]
     dx_ref3 = max(dx_ref ** 3, 1.0e-18)
     w_cic = clamp_py(c_alpha, 0.0, 1.0)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     np1 = [shift3d_grid(sgrid, dims, d) for d in axes]
+    not_wall = helpers["not_wall_of"]
     gz_of = helpers["gz_of"]
     sk_vol_frac = helpers["sk_cell_vol_frac"]
     stokes_eta = helpers["stokes_eta_py"]
@@ -1932,6 +2010,12 @@ def oracle_sk5_stretched_vof_vel_step(sgrid, dims, cfg, sea, helpers):
                     cp[2] > -1.125 and (cp[3] <= -0.45 * min(dp) or c[14 + ax] < 1.0)
                 ):
                     is_cut = True
+            if frame is not None and c[2] != 0.0:
+                if (
+                    not_wall(nm1[0][i][0][2]) < 0.5 or not_wall(np1[0][i][0][2]) < 0.5
+                    or not_wall(nm1[1][i][0][2]) < 0.5 or not_wall(np1[1][i][0][2]) < 0.5
+                ):
+                    is_cut = True
             body_cut.append(1.0 if is_cut else 0.0)
         else:
             body_cut.append(0.0)
@@ -1942,7 +2026,7 @@ def oracle_sk5_stretched_vof_vel_step(sgrid, dims, cfg, sea, helpers):
         a_fluid = [a_cur[i] - div_v[i] / max(vol_eff[i], 1.0e-12) for i in range(len(sgrid))]
         a_cur = _sk_vof_alpha_sub(sgrid, a_cur, a_fluid, nm1, np1, dims, cfg, sea, stokes_eta)
 
-    vel_list = [cv[8:11] for cv, _ in _sk5_stretched_vel_correct(sgrid, dims, cfg, sea, helpers)]
+    vel_list = [cv[8:11] for cv, _ in _sk5_stretched_vel_correct(sgrid, dims, cfg, sea, helpers, frame=frame)]
     return _sk_vof_finalize(sgrid, a_cur, vel_list, gz_of)
 
 
@@ -2306,8 +2390,10 @@ def oracle_if5_sdf_stretched_plic_vof_vel_step(sgrid, dims, cfg, helpers):
     return _if5_stretched_vof_finalize(sgrid, a_cur, nm1, np1, dims, cfg, helpers)
 
 
-def _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_adv: bool, hybrid: bool = False):
+def _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_adv: bool, hybrid: bool = False, frame=None):
     dt, _, u_inf = cfg[0], cfg[1], cfg[2]
+    if frame is not None:
+        u_inf = frame[0] if frame[1] == 0.0 else math.hypot(frame[0], frame[1])
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nm1 = [shift3d_grid(sgrid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     np1 = [shift3d_grid(sgrid, dims, d) for d in axes]
@@ -2318,6 +2404,7 @@ def _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_ad
     wall_probe = _skh_wall_probe_grid_py(sgrid, dims) if hybrid else None
     apply_vel_sponge = helpers["apply_vel_bc_py"]
     hull_body_vel = helpers["hull_body_vel_py"]
+    stokes_wave = helpers["stokes_wave_py"]
 
     out_grid, out_kw = [], []
     for idx, sc in enumerate(sgrid):
@@ -2336,7 +2423,12 @@ def _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_ad
         d_min = max(min(d_c), 1.0e-6)
         neg_cut = -0.45 * d_min
         if phi <= neg_cut:
-            vel_out = apply_vel_sponge(hull_body_vel(*pos, cfg), phi, bc, *pos, scm1[2][0][8:11], cfg, sea)
+            hbv = hull_body_vel(*pos, cfg)
+            vel_out = (
+                _apply_vel_sponge_frame_py(hbv, bc, pos, cfg, sea, frame, stokes_wave)
+                if frame is not None
+                else apply_vel_sponge(hbv, phi, bc, *pos, scm1[2][0][8:11], cfg, sea)
+            )
             out_grid.append(((alpha, 0.0, bc, phi, chi, *pos, *vel_out, *c[11:17]), d_c))
             out_kw.append((0.0, 0.0))
             continue
@@ -2384,6 +2476,14 @@ def _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_ad
             gkw += ((dk_p - dk_m) * inv_span) * ((dw_p - dw_m) * inv_span)
             g_rows.append([((cp1[8 + j] - vel_c[j]) * op_p[ax] - (cm1[8 + j] - vel_c[j]) * op_m[ax]) * inv_span for j in range(3)])
 
+        if frame is not None:
+            r_prev = _frame_prev_step_py(frame, dt)[4]
+            g_rows = [
+                [g_rows[0][0], g_rows[0][1] + r_prev, g_rows[0][2]],
+                [g_rows[1][0] - r_prev, g_rows[1][1], g_rows[1][2]],
+                g_rows[2],
+            ]
+
         grad_a_sq = sum(da_axes)
         d_fs2 = max((da_axes[0] * d_c[0] ** 2 + da_axes[1] * d_c[1] ** 2 + da_axes[2] * d_c[2] ** 2) / grad_a_sq, d_min2) if grad_a_sq > 1.0e-12 else d_min2
         d_fs = math.sqrt(d_fs2)
@@ -2414,8 +2514,13 @@ def _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_ad
             vel_c, alpha, rho_c, inv_rho_c, mu_c, d_c, dt,
             scm1, scp1, scm2, scp2, am, ap, op_m, op_p,
             d_area, u_tau, t_hat, dv, include_adv=include_adv, w_quick=w_quick,
+            pos=pos, frame=frame,
         )
-        vel_out = apply_vel_sponge(vel_pred, phi, bc, *pos, scm1[2][0][8:11], cfg, sea)
+        vel_out = (
+            _apply_vel_sponge_frame_py(vel_pred, bc, pos, cfg, sea, frame, stokes_wave)
+            if frame is not None
+            else apply_vel_sponge(vel_pred, phi, bc, *pos, scm1[2][0][8:11], cfg, sea)
+        )
         out_grid.append(((alpha, nu_new, bc, phi, chi, *pos, *vel_out, *c[11:17]), d_c))
         out_kw.append(kw_out)
     return out_grid, out_kw
@@ -2581,8 +2686,8 @@ def _vof_quick_tvd_face_vec3_py(q_l, q_r, dq, dup_pos, dup_neg, u_fn, w_f, w_q, 
     return out
 
 
-def oracle_sk2_stretched_mom_sst_hybrid_predict(sgrid, kw_in, dims, cfg, sea, helpers):
-    return _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_adv=True, hybrid=True)
+def oracle_sk2_stretched_mom_sst_hybrid_predict(sgrid, kw_in, dims, cfg, sea, helpers, frame=None):
+    return _sk2_stretched_sst_core_py(sgrid, kw_in, dims, cfg, sea, helpers, include_adv=True, hybrid=True, frame=frame)
 
 
 def oracle_sk6_stretched_forces_moments_hybrid(sgrid, dims, cfg, helpers):

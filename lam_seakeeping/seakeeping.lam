@@ -576,7 +576,7 @@ def sk2StretchedMomSstHybridCellFrame(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, wa
       (((((Complex(alpha, 0.0), bc), c._1._2), (pos, (velOut, c._2._2._2))), dC), zeroKw)
     } else {
       val dt = sim6._1.re
-      val uInf = sim6._2._1.re
+      val uInf = if (fr._1._1.im == 0.0) fr._1._1.re else (fr._1._1.re.sq + fr._1._1.im.sq).sqrt
       val dMin2 = dMin.sq
       val dv = cutCellVol(dC).max(1.0e-18)
 
