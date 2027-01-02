@@ -1,5 +1,5 @@
 {
-  "version": 18,
+  "version": 19,
   "generatedBy": "lamx",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
@@ -1157,7 +1157,7 @@
     },
     {
       "id": "larry-vof-storm",
-      "title": "Larry 7.25 m Bare Catamaran in Storm Seas — Two-Phase VOF CFD (Hs = 0.85 m, A/B)",
+      "title": "Larry 7.25 m Bare Catamaran in Storm Seas — Two-Phase VOF CFD (24 s, Hs = 0.85 m, A/B)",
       "shortTitle": "Larry Storm (Bare VOF)",
       "category": "cfd",
       "categoryLabel": "Two-Phase CFD · Storm A/B",
@@ -1166,11 +1166,11 @@
       "brickId": "larry_2t",
       "brickUrl": "results-data/bricks/larry_2t.json",
       "traceUrl": "results-data/traces/larry_vof_storm.6dof.json",
-      "bytesGz": 4763695,
-      "solveWallS": 32.6,
-      "simDurationS": 8.0,
+      "bytesGz": 9867715,
+      "solveWallS": 90.1,
+      "simDurationS": 24.0,
       "tankWidthM": 20.6,
-      "runtimeNote": "1,600 Metal GPU steps (84×56×36, dx=0.28 m) · dVol/Vol 0.078% · 0 clips",
+      "runtimeNote": "4,800 Metal GPU steps (84×56×36, 24 s) · dVol/Vol 0.11% · 0 clips",
       "compareWith": "larry-vof-storm-tfoil",
       "compareLabel": "Compare: T-Foil Larry Storm ⇄",
       "cameraAnchor": {
@@ -1189,39 +1189,39 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "3D two-phase viscous CFD (k-ω SST + 5-level MG + MYC-PLIC) pushing the bare 7.25 m Larry bridgedeck catamaran (2.0 t, T = 0.39 m) into steep 3D directional JONSWAP storm seas (Hs = 0.85 m, Tp = 3.4 s, 18° spread, 1.84 m max peak-to-trough) at U = 6.5 m/s (12.6 kt) on the refined 84×56×36 stretched GPU basin (169k cells, 1,600 steps in 32.6 s on Metal, 0.078% volume error, 0 clip hits). Bare hulls suffer 841 mm heave, +12.8° bow-up crest launches (16.0° pitch ptp, 16.3° pitch Hs), bridgedeck slamming, and 3.25 kN mean storm drag (42.0 kW electric battery draw). Open Side-by-side to compare against T-Foil Larry in the exact same storm sea.",
-      "reproCommand": "lamx seakeeping tank --brick larry_2t.json --stretched --free-heave-pitch --mass-kg 2000 --iyy-kg-m2 6800 --speed 6.5 --hs 0.85 --tp 3.4 --spread-deg 18 --sea-components 24 --nx 84 --ny 56 --nz 36 --dx-core 0.28 --steps 1600 --frame-every 20 --snapshots-dir vof_storm_bare_snaps",
+      "summary": "3D two-phase viscous CFD (k-ω SST + 5-level MG + MYC-PLIC) pushing the bare 7.25 m Larry bridgedeck catamaran (2.0 t, T = 0.39 m) through 24.0 s of steep 3D directional JONSWAP storm seas (Hs = 0.85 m, Tp = 3.4 s, 18° spread, 2.33 m max peak-to-trough) at U = 6.5 m/s (12.6 kt) on the refined 84×56×36 stretched GPU basin (169k cells, 4,800 steps in 90.1 s on Metal, 0.11% volume drift, 0 clip hits). Bare hulls suffer 930 mm heave (Hs 889 mm), +15.2° bow-up crest launches (21.3° pitch ptp, 18.4° pitch Hs), bridgedeck slamming, and 3.43 kN mean storm drag (44.6 kW electric battery draw). Open Side-by-side to compare against T-Foil Larry in the exact same 24 s storm sea.",
+      "reproCommand": "lamx seakeeping tank --brick larry_2t.json --stretched --free-heave-pitch --mass-kg 2000 --iyy-kg-m2 6800 --speed 6.5 --hs 0.85 --tp 3.4 --spread-deg 18 --sea-components 24 --nx 84 --ny 56 --nz 36 --dx-core 0.28 --steps 4800 --frame-every 30 --snapshots-dir vof_storm_bare_24s_snaps",
       "metrics": [
         {
           "label": "3D JONSWAP storm sea",
-          "value": "Hs = 0.85 m, Tp = 3.4 s, 18° spread · U = 6.5 m/s"
+          "value": "24.0 s · Hs = 0.85 m, Tp = 3.4 s, 18° spread · U = 6.5 m/s"
         },
         {
           "label": "Wave peak-to-trough",
-          "value": "-0.90 to +0.94 m (1.84 m max · 4.7× draft)"
+          "value": "-0.98 to +1.35 m (2.33 m max · 5.9× draft)"
         },
         {
           "label": "Heave range / Hs",
-          "value": "-357 to +484 mm (841 mm ptp · Hs 887 mm · +66 mm mean)"
+          "value": "-366 to +563 mm (930 mm ptp · Hs 889 mm · +74 mm mean)"
         },
         {
           "label": "Pitch range / Hs",
-          "value": "-3.21° to +12.82° (16.0° ptp · Hs 16.3° · slamming)"
+          "value": "-6.14° to +15.15° (21.3° ptp · Hs 18.4° · slamming)"
         },
         {
           "label": "Storm drag / battery",
-          "value": "3.25 kN mean Fx · 42.0 kW battery (3.32 kWh/nm)"
+          "value": "3.43 kN mean Fx · 44.6 kW battery (3.53 kWh/nm)"
         },
         {
           "label": "Grid / wake / stability",
-          "value": "84×56×36 (169k cells) · 0.078% err · Co 0.19 · 60×28×16 SST"
+          "value": "84×56×36 (169k cells, 160f) · 0.11% err · Co 0.20 · 60×28×16 SST"
         }
       ],
       "tableRow": {
-        "geometry": "Larry 7.25 m bare cat (2.0 t, VOF storm)",
+        "geometry": "Larry 7.25 m bare cat (2.0 t, 24 s storm)",
         "regime": "U = 6.5 m/s, 3D JONSWAP Hs = 0.85 m, VOF CFD",
-        "keyResult": "Heave 841 mm ptp, pitch +12.8° (16.0° ptp), 3.25 kN",
-        "grid": "84×56×36 (169k cells, 80f)"
+        "keyResult": "Heave 930 mm ptp, pitch +15.2° (21.3° ptp), 44.6 kW",
+        "grid": "84×56×36 (169k cells, 160f)"
       },
       "volParams": {
         "densityScale": 0.72,
@@ -1245,7 +1245,7 @@
     },
     {
       "id": "larry-vof-storm-tfoil",
-      "title": "Larry 7.25 m T-Foil Catamaran in Storm Seas — Two-Phase VOF CFD (Hs = 0.85 m, A/B)",
+      "title": "Larry 7.25 m T-Foil Catamaran in Storm Seas — Two-Phase VOF CFD (24 s, Hs = 0.85 m, A/B)",
       "shortTitle": "Larry Storm (T-Foil VOF)",
       "category": "cfd",
       "categoryLabel": "Two-Phase CFD · Storm A/B",
@@ -1254,11 +1254,11 @@
       "brickId": "larry_tfoil_2t",
       "brickUrl": "results-data/bricks/larry_tfoil_2t.json",
       "traceUrl": "results-data/traces/larry_vof_storm_tfoil.6dof.json",
-      "bytesGz": 4738539,
-      "solveWallS": 34.6,
-      "simDurationS": 8.0,
+      "bytesGz": 9794177,
+      "solveWallS": 85.0,
+      "simDurationS": 24.0,
       "tankWidthM": 20.6,
-      "runtimeNote": "1,600 Metal GPU steps (84×56×36) · -52% pitch Hs · -37% battery power",
+      "runtimeNote": "4,800 Metal GPU steps (84×56×36, 24 s) · -53% pitch Hs · -42% battery",
       "compareWith": "larry-vof-storm",
       "compareLabel": "Compare: Bare Larry Storm ⇄",
       "cameraAnchor": {
@@ -1277,39 +1277,39 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "7.25 m Larry catamaran with tandem spanning T-foils (3.20×0.22 m bow at 5.1° / 2.60×0.24 m aft at 6.1°, z = -1.05 m, twin struts) running through the exact same steep 3D JONSWAP storm sea (Hs = 0.85 m, Tp = 3.4 s, 18° spread, 1.84 m max waves, U = 6.5 m/s) on the identical 84×56×36 stretched GPU k-ω SST VOF basin (34.6 s on Metal, 0.11% volume error, 0 clips). Bare hull forces are resolved by VOF while sub-grid 3D lifting-line foils couple incident wave orbital velocities, smooth trough-breach ventilation taper, and 2×2 heave-pitch added mass. Compared to bare Larry, the foils raise mean ride height +117 mm higher (+183 vs +66 mm), slash heave ptp by 36% (541 vs 841 mm), cut pitch ptp by 49% (8.2° vs 16.0°; pitch Hs -52% with zero +12.8° crest launches), and cut storm drag by 35% (2.11 vs 3.25 kN; electric battery draw 26.3 vs 42.0 kW, -37%).",
-      "reproCommand": "lamx seakeeping tank --brick larry_2t.json --tfoil-spec larry_tfoil_takeoff_vof_spec.json --stretched --free-heave-pitch --mass-kg 2000 --iyy-kg-m2 6800 --speed 6.5 --hs 0.85 --tp 3.4 --spread-deg 18 --sea-components 24 --nx 84 --ny 56 --nz 36 --dx-core 0.28 --steps 1600 --frame-every 20 --snapshots-dir vof_storm_tfoil_snaps",
+      "summary": "7.25 m Larry catamaran with tandem spanning T-foils (3.20×0.22 m bow at 5.1° / 2.60×0.24 m aft at 6.1°, z = -1.05 m, twin struts) flying through the exact same 24.0 s steep 3D JONSWAP storm sea (Hs = 0.85 m, Tp = 3.4 s, 18° spread, 2.33 m max waves, U = 6.5 m/s) on the identical 84×56×36 stretched GPU k-ω SST VOF basin (4,800 steps in 85.0 s on Metal, 0.082% volume drift, 0 clips). Bare hull forces are resolved by VOF while sub-grid 3D lifting-line foils couple incident wave orbital velocities, smooth trough-breach ventilation taper, and 2×2 heave-pitch added mass. Over the full 24 s storm encounter, the foils raise mean ride height +101 mm higher (+175 vs +74 mm), cut heave Hs by 37% (557 vs 889 mm), slash pitch Hs by 53% (8.6° vs 18.4°; max pitch +5.7° vs +15.2°), and cut storm drag by 39% (2.08 vs 3.43 kN; electric battery draw 26.0 vs 44.6 kW, -41.6%).",
+      "reproCommand": "lamx seakeeping tank --brick larry_2t.json --tfoil-spec larry_tfoil_takeoff_vof_spec.json --stretched --free-heave-pitch --mass-kg 2000 --iyy-kg-m2 6800 --speed 6.5 --hs 0.85 --tp 3.4 --spread-deg 18 --sea-components 24 --nx 84 --ny 56 --nz 36 --dx-core 0.28 --steps 4800 --frame-every 30 --snapshots-dir vof_storm_tfoil_24s_snaps",
       "metrics": [
         {
           "label": "Hybrid VOF + sub-grid foils",
-          "value": "k-ω SST VOF bare hull + wave-orbital 3D T-foils (5.1° / 6.1°)"
+          "value": "24.0 s · k-ω SST VOF bare hull + wave-orbital 3D T-foils (5.1° / 6.1°)"
         },
         {
           "label": "Ride height (vs bare)",
-          "value": "+183 mm mean (+117 mm higher · range -79..+462 mm)"
+          "value": "+175 mm mean (+101 mm higher · range -111..+543 mm)"
         },
         {
           "label": "Heave reduction",
-          "value": "541 mm ptp (-35.7% vs 841 mm) · Hs 586 mm (-33.9%)"
+          "value": "653 mm ptp (-29.7% vs 930 mm) · Hs 557 mm (-37.3%)"
         },
         {
           "label": "Pitch reduction",
-          "value": "-5.0°..+3.2° (8.2° ptp, -48.7%) · Hs 7.9° (-51.5%)"
+          "value": "-6.5°..+5.7° (12.2° ptp, -42.9%) · Hs 8.6° (-52.9%)"
         },
         {
           "label": "Storm drag / battery",
-          "value": "2.11 kN (-35.2%) · 26.3 kW (-37.4% vs 42.0 kW · 2.08 kWh/nm)"
+          "value": "2.08 kN (-39.2%) · 26.0 kW (-41.6% vs 44.6 kW · 2.06 kWh/nm)"
         },
         {
           "label": "Grid / wake / stability",
-          "value": "84×56×36 (169k cells) · 0.11% err · Co 0.18 · 60×28×16 SST"
+          "value": "84×56×36 (169k cells, 160f) · 0.082% err · Co 0.19 · 60×28×16 SST"
         }
       ],
       "tableRow": {
-        "geometry": "Larry 7.25 m + T-Foils (2.0 t, VOF storm)",
+        "geometry": "Larry 7.25 m + T-Foils (2.0 t, 24 s storm)",
         "regime": "U = 6.5 m/s, 3D JONSWAP Hs = 0.85 m, VOF CFD",
-        "keyResult": "Heave -36% (541 mm), pitch -49% (8.2°), -37% battery",
-        "grid": "84×56×36 + sub-grid foils (80f)"
+        "keyResult": "Heave Hs -37% (557 mm), pitch Hs -53% (8.6°), -42% battery",
+        "grid": "84×56×36 + sub-grid foils (160f)"
       },
       "volParams": {
         "densityScale": 0.72,
