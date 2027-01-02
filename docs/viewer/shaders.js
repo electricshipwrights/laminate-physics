@@ -788,8 +788,13 @@ vec2 waterMicroGrad(vec3 wp, float sceneScale, float pxWorld) {
   float r4 = 4.5 * pxWorld / l4; float aa4 = 1.0 / (1.0 + r4 * r4);
   float r5 = 4.5 * pxWorld / l5; float aa5 = 1.0 / (1.0 + r5 * r5);
 
-  float wx = wp.x + 0.03 * sc * sin(wp.y * (TWO_PI / (0.35 * sc)));
-  float wy = wp.y + 0.03 * sc * cos(wp.x * (TWO_PI / (0.31 * sc)));
+  float cH = (uEnvParams.x > 0.5) ? uEnvPose.x : 1.0;
+  float sH = (uEnvParams.x > 0.5) ? uEnvPose.y : 0.0;
+  float ex = (uEnvParams.x > 0.5) ? (uEnvPose.z + wp.x * cH - wp.y * sH) : wp.x;
+  float ey = (uEnvParams.x > 0.5) ? (uEnvPose.w + wp.x * sH + wp.y * cH) : wp.y;
+
+  float wx = ex + 0.03 * sc * sin(ey * (TWO_PI / (0.35 * sc)));
+  float wy = ey + 0.03 * sc * cos(ex * (TWO_PI / (0.31 * sc)));
 
   float p0 = (TWO_PI / l0) * ( 0.92 * wx + 0.39 * wy);
   float p1 = (TWO_PI / l1) * (-0.54 * wx + 0.84 * wy + 0.7);
@@ -805,15 +810,19 @@ vec2 waterMicroGrad(vec3 wp, float sceneScale, float pxWorld) {
   float a4 = 0.0045 * aa4 * cos(p4);
   float a5 = 0.0035 * aa5 * cos(p5);
 
-  float gx = 0.92 * a0 - 0.54 * a1 - 0.29 * a2 + 0.79 * a3 + 0.17 * a4 - 0.98 * a5;
-  float gy = 0.39 * a0 + 0.84 * a1 - 0.96 * a2 - 0.61 * a3 + 0.98 * a4 - 0.19 * a5;
-  return vec2(gx, gy);
+  float gxE = 0.92 * a0 - 0.54 * a1 - 0.29 * a2 + 0.79 * a3 + 0.17 * a4 - 0.98 * a5;
+  float gyE = 0.39 * a0 + 0.84 * a1 - 0.96 * a2 - 0.61 * a3 + 0.98 * a4 - 0.19 * a5;
+  return vec2(gxE * cH + gyE * sH, -gxE * sH + gyE * cH);
 }
 
 float waterFoamNoise(vec3 wp, float sceneScale) {
   float s = 1.0 / (0.045 * max(sceneScale, 0.5));
-  float x = wp.x * s;
-  float y = wp.y * s;
+  float cH = (uEnvParams.x > 0.5) ? uEnvPose.x : 1.0;
+  float sH = (uEnvParams.x > 0.5) ? uEnvPose.y : 0.0;
+  float ex = (uEnvParams.x > 0.5) ? (uEnvPose.z + wp.x * cH - wp.y * sH) : wp.x;
+  float ey = (uEnvParams.x > 0.5) ? (uEnvPose.w + wp.x * sH + wp.y * cH) : wp.y;
+  float x = ex * s;
+  float y = ey * s;
   float n1 = sin(x * 1.1 + y * 0.7) * cos(x * 0.6 - y * 1.3);
   float n2 = sin(x * 2.4 - y * 1.9 + 0.8) * cos(x * 1.8 + y * 2.3);
   float n3 = sin(x * 4.7 + y * 3.8 + 2.1) * cos(x * 3.5 - y * 4.9);

@@ -306,6 +306,7 @@ export function createSdfViewportNode(runtime: SdfRaymarchRuntime): ExtensionNod
         ssaa,
         propwash: activePw,
         wakeFx: activeWake,
+        courseYawRad: sample?.courseYawRad ?? 0.0,
         envMotion:
           showEnv && baseWake
             ? {

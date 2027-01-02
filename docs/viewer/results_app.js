@@ -6,7 +6,7 @@ import {
   computeLocalBrickBounds,
   loadBrickFromUrl,
 } from './sdf_brick.js?v=17';
-import { WebGLSdfRaymarcher } from './raymarch_gl.js?v=17';
+import { WebGLSdfRaymarcher } from './raymarch_gl.js?v=18';
 import {
   buildFoilRibbonTexData,
   loadTraceFromUrl,
@@ -346,6 +346,7 @@ function buildPaneRenderOptions(c, trace, paneEl, simT, override = {}) {
       ssaa,
       propwash: activePw,
       wakeFx: activeWake,
+      courseYawRad: sample?.courseYawRad ?? 0.0,
       envMotion: (state.showEnv && baseWake)
         ? {
             enabled: true,
@@ -1461,7 +1462,7 @@ async function init() {
   requestAnimationFrame(tick);
 
   try {
-    const res = await fetch('results-data/manifest.json?v=17', { cache: 'no-cache' });
+    const res = await fetch('results-data/manifest.json?v=18', { cache: 'no-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     state.manifest = await res.json();
     buildCasePickerAndTable(state.manifest);

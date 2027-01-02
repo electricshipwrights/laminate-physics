@@ -538,7 +538,23 @@ export class WebGLSdfRaymarcher {
       center = restCenter;
     }
 
-    const panOffset = opts.panOffset ?? [0, 0, 0];
+    const courseYawRad = Number.isFinite(opts.courseYawRad)
+      ? opts.courseYawRad
+      : (opts.envMotion && Number.isFinite(opts.envMotion.courseYawRad)
+          ? opts.envMotion.courseYawRad
+          : 0.0);
+
+    const panIn = opts.panOffset ?? [0, 0, 0];
+    let panOffset = panIn;
+    if (camMode !== 'body' && Math.abs(courseYawRad) > 1e-6) {
+      const cY = Math.cos(courseYawRad);
+      const sY = Math.sin(courseYawRad);
+      panOffset = [
+        panIn[0] * cY + panIn[1] * sY,
+        -panIn[0] * sY + panIn[1] * cY,
+        panIn[2],
+      ];
+    }
     const lookAt = v3Add(center, panOffset);
     const hullScale = (camMode !== 'body' && hasAnchorScale)
       ? anchor.scale
@@ -549,7 +565,11 @@ export class WebGLSdfRaymarcher {
           1e-3,
         );
 
-    const az = ((opts.azimuthDeg ?? -130.0) * Math.PI) / 180.0;
+    // Keep camera compass azimuth anchored in the Earth frame (`az_tank = az_earth - courseYaw`)
+    // in non-body modes so coastline, buoys, and incoming wave crests stay steady on screen
+    // while the boat visibly swings through its turn.
+    const azBase = ((opts.azimuthDeg ?? -130.0) * Math.PI) / 180.0;
+    const az = camMode === 'body' ? azBase : (azBase - courseYawRad);
     const el = (Math.max(-85.0, Math.min(85.0, opts.elevationDeg ?? 22.0)) * Math.PI) / 180.0;
     const dist = Math.max(0.35, opts.distanceScale ?? 1.75) * hullScale;
     const tanHalfFov = opts.tanHalfFov ?? 0.42;
