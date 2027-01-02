@@ -1,0 +1,60 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "lam_docs",
+    srcs = [
+        "src/assets.rs",
+        "src/data.rs",
+        "src/lib.rs",
+        "src/markdown.rs",
+        "src/render.rs",
+        "src/results.rs",
+    ],
+    edition = "2024",
+    deps = [
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:toml",
+    ],
+)
+
+rust_binary(
+    name = "lam_docs_bin",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    deps = [
+        ":lam_docs",
+        "@crates//:clap",
+    ],
+)
+
+rust_test(
+    name = "lam_docs_unit_test",
+    size = "small",
+    crate = ":lam_docs",
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+)
+
+rust_test(
+    name = "wiki_test",
+    size = "small",
+    srcs = ["tests/wiki_test.rs"],
+    data = [
+        "//:docs/results-data/manifest.json",
+        "//:laminate.toml",
+        "//validation:scorecard_data",
+        "//wiki:wiki_srcs",
+    ],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [":lam_docs"],
+)

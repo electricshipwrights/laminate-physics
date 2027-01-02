@@ -1,0 +1,6 @@
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "wiki_srcs",
+    srcs = glob(["*.md"]),
+)

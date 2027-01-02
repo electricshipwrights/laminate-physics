@@ -4,6 +4,7 @@ exports_files([
     "requirements.txt",
     ".github/workflows/ci.yml",
     "docs/scorecard.html",
+    "docs/results-data/manifest.json",
 ])
 
 # Convenience aliases for the unified cross-platform Rust CLI (`lamx`).

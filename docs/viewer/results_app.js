@@ -683,11 +683,11 @@ function fmtSolveTime(sec) {
 }
 
 function renderCaseDetails(c, brickMeta) {
-  $('caseTitle').textContent = c.title;
-  $('caseBadge').textContent = c.categoryLabel;
-  $('caseSolver').textContent = c.solver;
-  $('caseSummary').textContent = c.summary;
-  $('reproCmd').textContent = c.reproCommand;
+  if ($('caseTitle')) $('caseTitle').textContent = c.title;
+  if ($('caseBadge')) $('caseBadge').textContent = c.categoryLabel;
+  if ($('caseSolver')) $('caseSolver').textContent = c.solver;
+  if ($('caseSummary')) $('caseSummary').textContent = c.summary;
+  if ($('reproCmd')) $('reproCmd').textContent = c.reproCommand;
 
   // Prominent runtime banner above viewport (breaks out @grad optimization time when present)
   const hasOpt = Number.isFinite(c.optWallS) && c.optWallS > 0;
@@ -733,26 +733,28 @@ function renderCaseDetails(c, brickMeta) {
   }
 
   const dl = $('caseMetrics');
-  dl.innerHTML = '';
-  for (const m of c.metrics) {
-    const tr = document.createElement('tr');
-    const th = document.createElement('th');
-    th.textContent = m.label;
-    const td = document.createElement('td');
-    td.textContent = m.value;
-    tr.append(th, td);
-    dl.append(tr);
-  }
-  if (brickMeta) {
-    const tr = document.createElement('tr');
-    const th = document.createElement('th');
-    th.textContent = 'SDF brick / trace';
-    const td = document.createElement('td');
-    td.textContent =
-      `${brickMeta.dims.join('×')} (h = ${brickMeta.spacing_mm} mm, ${fmtKB(brickMeta.bytes_gz)} gz) · ` +
-      `trace ${fmtKB(c.bytesGz)} gz`;
-    tr.append(th, td);
-    dl.append(tr);
+  if (dl) {
+    dl.innerHTML = '';
+    for (const m of c.metrics) {
+      const tr = document.createElement('tr');
+      const th = document.createElement('th');
+      th.textContent = m.label;
+      const td = document.createElement('td');
+      td.textContent = m.value;
+      tr.append(th, td);
+      dl.append(tr);
+    }
+    if (brickMeta) {
+      const tr = document.createElement('tr');
+      const th = document.createElement('th');
+      th.textContent = 'SDF brick / trace';
+      const td = document.createElement('td');
+      td.textContent =
+        `${brickMeta.dims.join('×')} (h = ${brickMeta.spacing_mm} mm, ${fmtKB(brickMeta.bytes_gz)} gz) · ` +
+        `trace ${fmtKB(c.bytesGz)} gz`;
+      tr.append(th, td);
+      dl.append(tr);
+    }
   }
 }
 
@@ -1022,67 +1024,66 @@ async function selectCase(caseId, { updateUrl = true, scrollIntoView = false, pr
 function buildCasePickerAndTable(manifest) {
   const picker = $('casePicker');
   const tbody = $('casesTbody');
-  picker.innerHTML = '';
-  tbody.innerHTML = '';
+  if (!picker && !tbody) return;
+  if (picker) picker.innerHTML = '';
+  if (tbody) tbody.innerHTML = '';
 
   for (const c of manifest.cases) {
-    // Picker button
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'case-pill';
-    btn.dataset.caseId = c.id;
-    btn.dataset.category = c.category;
-    btn.setAttribute('aria-pressed', 'false');
-    btn.innerHTML =
-      `<span class="case-pill-title"></span>` +
-      `<span class="case-pill-meta"></span>`;
-    btn.querySelector('.case-pill-title').textContent = c.shortTitle;
-    btn.querySelector('.case-pill-meta').textContent =
-      `${c.categoryLabel} · ${c.kind === 'transient' ? 'animated' : 'steady'}`;
-    btn.addEventListener('click', () => selectCase(c.id));
-    picker.append(btn);
+    if (picker) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'case-pill';
+      btn.dataset.caseId = c.id;
+      btn.dataset.category = c.category;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.innerHTML =
+        `<span class="case-pill-title"></span>` +
+        `<span class="case-pill-meta"></span>`;
+      btn.querySelector('.case-pill-title').textContent = c.shortTitle;
+      btn.querySelector('.case-pill-meta').textContent =
+        `${c.categoryLabel} · ${c.kind === 'transient' ? 'animated' : 'steady'}`;
+      btn.addEventListener('click', () => selectCase(c.id));
+      picker.append(btn);
+    }
 
-    // Summary table row
-    const b = manifest.bricks[c.brickId];
-    const tr = document.createElement('tr');
-    tr.dataset.category = c.category;
-    const cols = [
-      c.title,
-      c.solver,
-      c.tableRow.geometry,
-      c.tableRow.regime,
-      c.tableRow.keyResult,
-      c.tableRow.grid,
-      (Number.isFinite(c.optWallS) && c.optWallS > 0)
-        ? `${fmtSolveTime(c.optWallS)} opt · ${fmtSolveTime(c.solveWallS)} sim`
-        : fmtSolveTime(c.solveWallS),
-      fmtKB((b?.bytes_gz ?? 0) + c.bytesGz),
-    ];
-    const labels = ['Case', 'Solver', 'Geometry', 'Regime', 'Key result', 'Grid / Tank', 'Solve time', 'Size (gz)'];
-    cols.forEach((val, idx) => {
-      const td = document.createElement('td');
-      td.dataset.l = labels[idx];
-      if (idx === 0) {
-        const a = document.createElement('a');
-        a.href = `?case=${encodeURIComponent(c.id)}`;
-        a.textContent = val;
-        a.style.fontWeight = '600';
-        a.addEventListener('click', (e) => {
-          e.preventDefault();
-          selectCase(c.id, { scrollIntoView: true });
-        });
-        td.append(a);
-      } else if (idx === 1) {
-        const code = document.createElement('code');
-        code.textContent = val;
-        td.append(code);
-      } else {
-        td.textContent = val;
-        if (idx === 6 || idx === 7) td.className = 'num';
-      }
-      tr.append(td);
-    });
-    tbody.append(tr);
+    if (tbody) {
+      const b = manifest.bricks[c.brickId];
+      const tr = document.createElement('tr');
+      tr.dataset.category = c.category;
+      const cols = [
+        c.title,
+        c.solver,
+        c.tableRow.geometry,
+        c.tableRow.regime,
+        c.tableRow.keyResult,
+        c.tableRow.grid,
+        (Number.isFinite(c.optWallS) && c.optWallS > 0)
+          ? `${fmtSolveTime(c.optWallS)} opt · ${fmtSolveTime(c.solveWallS)} sim`
+          : fmtSolveTime(c.solveWallS),
+        fmtKB((b?.bytes_gz ?? 0) + c.bytesGz),
+      ];
+      const labels = ['Case', 'Solver', 'Geometry', 'Regime', 'Key result', 'Grid / Tank', 'Solve time', 'Size (gz)'];
+      cols.forEach((val, idx) => {
+        const td = document.createElement('td');
+        td.dataset.l = labels[idx];
+        if (idx === 0) {
+          const a = document.createElement('a');
+          a.href = `result-${encodeURIComponent(c.id)}.html`;
+          a.textContent = val;
+          a.style.fontWeight = '600';
+          td.append(a);
+        } else if (idx === 1) {
+          const code = document.createElement('code');
+          code.textContent = val;
+          td.append(code);
+        } else {
+          td.textContent = val;
+          if (idx === 6 || idx === 7) td.className = 'num';
+        }
+        tr.append(td);
+      });
+      tbody.append(tr);
+    }
   }
 }
 
@@ -1160,7 +1161,10 @@ function bindUI() {
   // Paired A/B comparison toggle & side-by-side split mode
   $('compareBtn').addEventListener('click', () => {
     const target = $('compareBtn').dataset.targetCase;
-    if (target) {
+    if (!target) return;
+    if (window.__LOCKED_CASE_ID__) {
+      window.location.href = `result-${encodeURIComponent(target)}.html`;
+    } else {
       selectCase(target, { preserveViewAndTime: true });
     }
   });
@@ -1467,12 +1471,13 @@ async function init() {
     state.manifest = await res.json();
     buildCasePickerAndTable(state.manifest);
 
+    const locked = window.__LOCKED_CASE_ID__ || null;
     const params = new URLSearchParams(window.location.search);
-    const requested = params.get('case') || window.location.hash.replace(/^#/, '');
+    const requested = locked || params.get('case') || window.location.hash.replace(/^#/, '');
     const initialId = state.manifest.cases.some((c) => c.id === requested)
       ? requested
       : state.manifest.cases[0]?.id;
-    await selectCase(initialId, { updateUrl: Boolean(requested) });
+    await selectCase(initialId, { updateUrl: Boolean(!locked && requested) });
   } catch (err) {
     setLoading(false);
     showError(`Failed to load results-data/manifest.json: ${err.message ?? err}`);
