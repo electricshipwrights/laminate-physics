@@ -407,7 +407,8 @@ pub struct CoupledSeakeepingConfig {
     #[serde(default = "default_transom_nx_thresh")]
     pub transom_nx_thresh: f64,
     /// Enable opt-in sectional vertical/pitch cross-flow eddy damping (Faltinsen 1990 / Ikeda
-    /// bilge-radius geometry, `B_W` excluded via `VerticalForceLedger`; default `false`).
+    /// bilge-radius geometry, `B_W` excluded via `VerticalForceLedger`; default `false`,
+    /// matching `CALIBRATION_MANIFEST.json`).
     #[serde(default)]
     pub vertical_eddy_damping: bool,
     /// Forward-speed linear cross-flow coefficient `c_speed` when `vertical_eddy_damping` is
@@ -415,9 +416,9 @@ pub struct CoupledSeakeepingConfig {
     #[serde(default = "default_vertical_eddy_c_speed")]
     pub vertical_eddy_c_speed: f64,
     /// Prevent sub-grid free-surface air-pocket unzipping beneath flat downward-facing hull
-    /// overhangs (e.g., cruiser sterns) during explicit RK4 waterplane classification. Leave
-    /// `false` (default) for shallow flat transoms that genuinely pitch clear of the water surface.
-    #[serde(default)]
+    /// overhangs (e.g., cruiser sterns) during explicit RK4 waterplane classification (default
+    /// `true`; automatically disabled on hulls with a submerged flat transom).
+    #[serde(default = "default_true")]
     pub overhang_cavity_guard: bool,
 }
 
@@ -475,7 +476,7 @@ impl Default for CoupledSeakeepingConfig {
             transom_nx_thresh: default_transom_nx_thresh(),
             vertical_eddy_damping: false,
             vertical_eddy_c_speed: default_vertical_eddy_c_speed(),
-            overhang_cavity_guard: false,
+            overhang_cavity_guard: true,
         }
     }
 }
@@ -1093,6 +1094,7 @@ struct WaveComp {
 #[derive(Clone, Copy, Debug)]
 struct VerticalEddyStation {
     r_x_body: f64,
+    r_y_body: f64,
     b_quad: f64,
 }
 
@@ -1282,29 +1284,46 @@ impl<'a> CoupledWorkspace<'a> {
                     cfg.vertical_eddy_c_speed,
                     &VerticalForceLedger::default(),
                 )?;
-                let demi_mult = if rigid.demihull_offset.abs() > 1.0e-9 {
+                let mirror_demihull = if rigid.demihull_offset.abs() > 1.0e-9 {
                     let y_max = m_art
                         .tris
                         .iter()
                         .flat_map(|t| [t[1].abs(), t[4].abs(), t[7].abs()])
                         .fold(0.0f32, f32::max) as f64;
-                    if y_max <= 1.01 * rigid.demihull_offset.abs() {
-                        2.0
-                    } else {
-                        1.0
-                    }
+                    y_max <= 1.01 * rigid.demihull_offset.abs()
                 } else {
-                    1.0
+                    false
                 };
-                sections
-                    .iter()
-                    .zip(rows.iter())
-                    .filter(|(_, r)| r[2] > 0.0)
-                    .map(|(_, r)| VerticalEddyStation {
-                        r_x_body: r[0],
-                        b_quad: r[2] * demi_mult,
-                    })
-                    .collect()
+                let mut stations = Vec::with_capacity(if mirror_demihull {
+                    rows.len() * 2
+                } else {
+                    rows.len()
+                });
+                for r in &rows {
+                    if r[2] <= 0.0 {
+                        continue;
+                    }
+                    if mirror_demihull {
+                        let dy = rigid.demihull_offset.abs();
+                        stations.push(VerticalEddyStation {
+                            r_x_body: r[0],
+                            r_y_body: dy,
+                            b_quad: r[2],
+                        });
+                        stations.push(VerticalEddyStation {
+                            r_x_body: r[0],
+                            r_y_body: -dy,
+                            b_quad: r[2],
+                        });
+                    } else {
+                        stations.push(VerticalEddyStation {
+                            r_x_body: r[0],
+                            r_y_body: 0.0,
+                            b_quad: r[2],
+                        });
+                    }
+                }
+                stations
             } else {
                 Vec::new()
             }
@@ -1840,6 +1859,8 @@ impl<'a> CoupledWorkspace<'a> {
                 }
                 let px = q.pos.x as f64;
                 let py = q.pos.y as f64;
+                // Clamp elevation to `z <= 0` (matching linear Airy domain of validity,
+                // avoiding unphysical `exp(k*z)` overshoot above the mean waterline `z = 0`).
                 let pz = (q.pos.z as f64).max(-self.h_depth).min(0.0);
                 let th = kx * px + ky * py + ph_base;
                 let ekz = (w.k * pz).exp();
@@ -2042,8 +2063,13 @@ impl<'a> CoupledWorkspace<'a> {
         let bphi_t = rt.buffer_from_slice(&phi_t).map_err(|e| e.to_string())?;
         let cw = self.wave_transparency(t);
 
-        // 1. Waterplane fill (2 passes, matching `sc_eval_stage`)
+        // 1. Waterplane fill (2 passes, matching `sc_eval_stage`).
+        //    Guard against sub-grid overhang air-pocket unzipping beneath downward-facing
+        //    hull overhangs (`guard_overhang`) during explicit RK4 time-stepping.
         let rk4_pose = self.rk4_pose(&s);
+        let guard_overhang = self.overhang_cavity_guard
+            && !self.surf.has_transom
+            && !matches!(self.transom_mode, TransomMode::Dry);
         let mut bwp_rk4 = None;
         for _ in 0..2 {
             let be = rt.buffer_from_slice(&self.eta).map_err(|e| e.to_string())?;
@@ -2053,7 +2079,7 @@ impl<'a> CoupledWorkspace<'a> {
                 &be,
                 &bp,
                 rk4_pose,
-                self.overhang_cavity_guard,
+                guard_overhang,
             )?;
             let wp_vec = bwp.to_vec();
             for i in 0..self.nf {
@@ -2088,7 +2114,7 @@ impl<'a> CoupledWorkspace<'a> {
         let bcut_surf = rt.buffer_from_slice(&cut_surf_vec).map_err(|e| e.to_string())?;
 
         // 3. Clip surface triangles once per stage if M6 surface WLS enabled and evaluate live
-        //    Doctors (2003) stern-transom ventilation state (with smooth depth ramp in Auto mode).
+        //    Doctors (2003) stern-transom ventilation state.
         let bwet_opt = if self.has_hull && self.use_surface_wls && self.surf.nt > 0 {
             Some(
                 self.surf
@@ -3006,9 +3032,9 @@ impl<'a> CoupledWorkspace<'a> {
             let r_d = quat_to_rot(s.q);
             let u_fwd = (u_spd + s.v_g[0]).max(0.0);
             for st in &self.vertical_eddy_stations {
-                let rx_w = r_d[0] * st.r_x_body;
-                let ry_w = r_d[3] * st.r_x_body;
-                // Strictly passive sectional vertical cross-flow eddy damping (`w_loc = w_body - r_x*q`,
+                let rx_w = r_d[0] * st.r_x_body + r_d[1] * st.r_y_body;
+                let ry_w = r_d[3] * st.r_x_body + r_d[4] * st.r_y_body;
+                // Strictly passive sectional vertical cross-flow eddy damping (`w_loc = w_body + p*r_y - q*r_x`,
                 // matching `roll_damping::heave_pitch_section_force_moment` & `CALIBRATION_MANIFEST.json`):
                 // never injects external wave-orbital work into the potential-flow surge energy balance.
                 let w_hull = s.v_g[2] + (s.omega[0] * ry_w - s.omega[1] * rx_w);

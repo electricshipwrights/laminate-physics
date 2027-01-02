@@ -532,8 +532,8 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             * 1.0e-3;
         let t_ramp = 1.50_f64;
         let ak_cap = 0.020_f64;
-        let amp_cap = 0.035_f64;
-        let dt_base = 0.028_f64;
+        let amp_cap = 0.025_f64;
+        let dt_base = 0.032_f64;
 
         struct KcsSpec<'a> {
             c: &'a Value,
@@ -597,13 +597,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             steps: n_c0,
             upwind: 1.0,
             rtol: 1.0e-7,
-            max_pcg_it: 60,
+            max_pcg_it: 40,
             use_surface_wls: true,
             transom_mode: TransomMode::Auto,
             transom_nx_thresh: 0.85,
             superpose_waves: false,
-            vertical_eddy_damping: true,
-            overhang_cavity_guard: true,
             ..CoupledSeakeepingConfig::default()
         };
         let t0_c0 = Instant::now();
@@ -676,13 +674,11 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
                 t_fade: 1.5 * sp.te,
                 upwind: 1.0,
                 rtol: 1.0e-7,
-                max_pcg_it: 60,
+                max_pcg_it: 40,
                 use_surface_wls: true,
                 transom_mode: TransomMode::Auto,
                 transom_nx_thresh: 0.85,
                 superpose_waves: true,
-                vertical_eddy_damping: true,
-                overhang_cavity_guard: true,
                 ..CoupledSeakeepingConfig::default()
             };
             let t0_w = Instant::now();

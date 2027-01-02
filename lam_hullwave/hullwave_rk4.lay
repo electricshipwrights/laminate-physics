@@ -169,6 +169,7 @@ def hwFsWaterplaneFillCore[T: Float, NX, NY, NF, P, S, C](
   val (nx, ny) = dims2
   val zeroT: T = 0.0
   val oneT: T = 1.0
+  val maxGapFrac: T = 0.50
   val probeFrac: T = 0.15
   val negOverhangNz: T = -0.6
   val zeroC = Complex(zeroT, zeroT)
@@ -180,23 +181,31 @@ def hwFsWaterplaneFillCore[T: Float, NX, NY, NF, P, S, C](
     Vec3(x(ix), y(iy), eIn)
   }
 
-  val sTop = sampleTwoLevelPoints(pool, slots, coarse, pts, brickDims, brickGeom, pose)
+  val sTop = sampleTwoLevelPoints(pool, slots, coarse, pts, brickDims, brickGeom, pose).toBuf
 
-  // Opt-in overhang-cavity guard (`guardOverhang != 0`, for overhanging cruiser sterns in time-domain RK4):
-  // prevents a single-valued free surface z = eta(x, y) from unzipping a spurious air cavity
-  // underneath a downward-facing hull overhang (`s.phi > 0` with `s.dPhi.z < -0.6` and solid hull
-  // within `h_loc` directly above). Leaves vertical walls, <=35-deg bow flares, submerged bulbous
-  // bows (`dPhi.z > 0`), and fully emerged overhangs (`dzHit > h_loc`) untouched; disabled (`0`)
-  // for steady JFNK and shallow flat transoms that genuinely pitch/trim clear of the free surface.
+  // Overhang-cavity guard (`guardOverhang != 0`, enabled automatically for non-transom hulls in
+  // time-domain RK4): prevents a single-valued free surface z = eta(x, y) from unzipping a spurious
+  // air cavity underneath a downward-facing hull overhang (`s.phi > 0` with `s.dPhi.z < -0.6` and
+  // solid hull within `0.5 * h_loc` directly above). Leaves vertical walls, <=35-deg bow flares,
+  // submerged bulbous bows (`dPhi.z > 0`), and emerged overhangs (`dzHit > 0.5 * h_loc`) untouched;
+  // disabled (`0`) for steady JFNK and flat-transom hulls that genuinely pitch/trim clear of water.
   val ptsUp = View.map(0 until NF, etaIn, sTop) { (idx, eIn, s) =>
     val ix = idx / ny
     val iy = idx - ix * ny
-    val dxL = if (ix + 1 < nx) { x(ix + 1) - x(ix) } else if (ix > 0) { x(ix) - x(ix - 1) } else { oneT }
-    val dyL = if (iy + 1 < ny) { y(iy + 1) - y(iy) } else if (iy > 0) { y(iy) - y(iy - 1) } else { oneT }
+    val halfT: T = 0.5
+    // Mirror-symmetric centered cell spacing so stretched symmetric grids preserve exact port/starboard symmetry.
+    val dxL = if (ix > 0 && ix + 1 < nx) { halfT * (x(ix + 1) - x(ix - 1)) }
+              else if (ix + 1 < nx) { x(ix + 1) - x(ix) }
+              else if (ix > 0) { x(ix) - x(ix - 1) }
+              else { oneT }
+    val dyL = if (iy > 0 && iy + 1 < ny) { halfT * (y(iy + 1) - y(iy - 1)) }
+              else if (iy + 1 < ny) { y(iy + 1) - y(iy) }
+              else if (iy > 0) { y(iy) - y(iy - 1) }
+              else { oneT }
     val hLoc = dxL.max(dyL)
     val isUnder = guardOverhang != 0 && s.phi > zeroT && s.dPhi.z < negOverhangNz
     val dzHit = if (isUnder) { s.phi / (-s.dPhi.z) } else { zeroT }
-    val doProbe = isUnder && dzHit <= hLoc
+    val doProbe = isUnder && dzHit <= maxGapFrac * hLoc
     val zProbe = if (doProbe) { eIn + dzHit + probeFrac * hLoc } else { eIn }
     (Vec3(x(ix), y(iy), zProbe), doProbe)
   }

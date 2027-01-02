@@ -386,11 +386,11 @@ def main():
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_rk4.json")
     perf_budgets = {
-        "hw_fs_waterplane_fill_f32": (43, 1290.0),
+        "hw_fs_waterplane_fill_f32": (43, 793.44),
         "hw1_cutcell_rhs_f32": (2, 26.06),
         "hw_fs_rhs_f32": (5, 289.16),
         "hw1_cutcell_forces_f32": (3, 82.07),
-        "hw_fs_waterplane_fill_f64": (43, 4735.0),
+        "hw_fs_waterplane_fill_f64": (43, 2704.31),
         "hw_fs_rhs_f64": (5, 958.75),
     }
     for prob in problems:

@@ -3591,6 +3591,33 @@ fn test_coupled_vertical_eddy_damping_and_wave_fade_wls() {
     );
     assert!(rep_yaw.diagnostics.last_n_wet > 0);
 
+    // 2b. Verify strictly passive pitch eddy damping (`My < 0` when pitching with `+q` rate)
+    let rigid_pitch = TdRigidSpec {
+        vel0: [0.0; 3],
+        omega0: [0.0, 0.4, 0.0],
+        ..rigid
+    };
+    let mut my_inviscid = 0.0_f64;
+    let mut my_eddy = 0.0_f64;
+    solver
+        .rollout_with_observer(&tank, &brick, Some(&mesh), None, &rigid_pitch, &[], &base_cfg, |s| {
+            if s.step == 0 {
+                my_inviscid = s.f0_hydro[4];
+            }
+        })
+        .expect("inviscid pitch rollout");
+    solver
+        .rollout_with_observer(&tank, &brick, Some(&mesh), None, &rigid_pitch, &[], &eddy_cfg, |s| {
+            if s.step == 0 {
+                my_eddy = s.f0_hydro[4];
+            }
+        })
+        .expect("eddy pitch rollout");
+    assert!(
+        my_eddy < my_inviscid - 0.5,
+        "expected vertical eddy damping to oppose +q pitch rate: inv={my_inviscid:.2} N*m vs eddy={my_eddy:.2} N*m"
+    );
+
     // 3. Wave-transparency fade-in (`t < t_fade`) with WLS active produces finite, well-conditioned forces
     let rigid_rest = TdRigidSpec {
         vel0: [0.0; 3],
