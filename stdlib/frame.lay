@@ -1,0 +1,116 @@
+// Typed `.lay` companion for `stdlib.frame` — precision-polymorphic non-inertial reference-frame
+// kinematics (`FrameKin`) and maneuver schedules (`FrameManeuver`) shared across marine CFD solvers.
+package stdlib.frame
+
+import stdlib.vec.*
+
+// Instantaneous non-inertial moving/turning tank-frame kinematics (10 scalars).
+case class FrameKin[T: Float](
+  velXY:      Complex[T],
+  accXY:      Complex[T],
+  yawRateAcc: Complex[T],
+  heading:    Complex[T],
+  posXY:      Complex[T],
+)
+
+// Parameterized maneuver schedule (cosine speed ramp + C^2 cosine-bell heading turn).
+case class FrameManeuver[T: Float](
+  uTarget:    T,
+  rampT:      T,
+  turnRad:    T,
+  turnStartS: T,
+  turnDurS:   T,
+)
+
+def frameInertial[T: Float](uInf: T): FrameKin[T] =
+  FrameKin(
+    Complex(uInf, 0.0),
+    Complex(0.0, 0.0),
+    Complex(0.0, 0.0),
+    Complex(1.0, 0.0),
+    Complex(0.0, 0.0),
+  )
+
+def frameOceanVel[T: Float](pos: Vec3[T], fr: FrameKin[T]): Vec3[T] =
+  frameOceanVelRaw(pos, fr.velXY.re, fr.velXY.im, fr.yawRateAcc.re)
+
+def frameTemporalAccel[T: Float](pos: Vec3[T], fr: FrameKin[T]): Vec3[T] =
+  frameTemporalAccelRaw(pos, fr.accXY.re, fr.accXY.im, fr.yawRateAcc.im)
+
+def frameRotationalAccel[T: Float](pos: Vec3[T], vel: Vec3[T], fr: FrameKin[T]): Vec3[T] =
+  frameRotationalAccelRaw(pos, vel, fr.velXY.re, fr.velXY.im, fr.yawRateAcc.re)
+
+def frameInertialAccel[T: Float](pos: Vec3[T], vel: Vec3[T], fr: FrameKin[T]): Vec3[T] =
+  frameInertialAccelRaw(
+    pos, vel,
+    fr.velXY.re, fr.velXY.im,
+    fr.accXY.re, fr.accXY.im,
+    fr.yawRateAcc.re, fr.yawRateAcc.im,
+  )
+
+def frameGradUInertial[T: Float](gradU: Mat3[Vec3[T]], fr: FrameKin[T]): Mat3[Vec3[T]] =
+  frameGradUInertialRaw(gradU, fr.yawRateAcc.re)
+
+def frameToKin[T: Float](fr: FrameKin[T]): ((Complex[T], Complex[T]), Complex[T]) =
+  ((fr.velXY, fr.accXY), fr.yawRateAcc)
+
+// Rewinds all `FrameKin` fields (velocities, yaw rate, heading, and Earth position) from `t_{n+1}`
+// back to `t_n` over step `dt` using exact midpoint kinematics, so callers passing the result to
+// either explicit predictors (`aFrameRot`, `frameGradUInertial`) or `frameWaveRotate` stay consistent.
+def framePrevStep[T: Float](fr: FrameKin[T], dt: T): FrameKin[T] = {
+  val uPrev = fr.velXY.re - fr.accXY.re * dt
+  val vPrev = fr.velXY.im - fr.accXY.im * dt
+  val rPrev = fr.yawRateAcc.re - fr.yawRateAcc.im * dt
+  val dPsi = (fr.yawRateAcc.re - 0.5 * fr.yawRateAcc.im * dt) * dt
+  val cD = dPsi.cos
+  val sD = dPsi.sin
+  val hPrev = Complex(
+    fr.heading.re * cD + fr.heading.im * sD,
+    -fr.heading.re * sD + fr.heading.im * cD,
+  )
+  val halfD = 0.5 * dPsi
+  val cH2 = halfD.cos
+  val sH2 = halfD.sin
+  val hMidRe = fr.heading.re * cH2 + fr.heading.im * sH2
+  val hMidIm = -fr.heading.re * sH2 + fr.heading.im * cH2
+  val uMid = fr.velXY.re - 0.5 * fr.accXY.re * dt
+  val vMid = fr.velXY.im - 0.5 * fr.accXY.im * dt
+  val posPrev = Complex(
+    fr.posXY.re + (uMid * hMidRe - vMid * hMidIm) * dt,
+    fr.posXY.im + (uMid * hMidIm + vMid * hMidRe) * dt,
+  )
+  FrameKin(
+    Complex(uPrev, vPrev),
+    fr.accXY,
+    Complex(rPrev, fr.yawRateAcc.im),
+    hPrev,
+    posPrev,
+  )
+}
+
+def frameWaveRotate[T: Float](
+  kEarth: Complex[T],
+  om0:    T,
+  eps:    T,
+  fr:     FrameKin[T],
+  t:      T,
+): (Complex[T], T) =
+  frameWaveRotateRaw(
+    kEarth.re, kEarth.im, om0, eps,
+    fr.heading.re, fr.heading.im,
+    fr.posXY.re, fr.posXY.im,
+    t,
+  )
+
+def frameStepManeuver[T: Float](
+  sched:  FrameManeuver[T],
+  prevXY: Complex[T],
+  tPrev:  T,
+  tNext:  T,
+): FrameKin[T] = {
+  val ((velXY, accXY), (yawRateAcc, (heading, posXY))) = frameStepManeuverRaw(
+    sched.uTarget, sched.rampT, sched.turnRad, sched.turnStartS, sched.turnDurS,
+    prevXY.re, prevXY.im, tPrev, tNext,
+  )
+  FrameKin(velXY, accXY, yawRateAcc, heading, posXY)
+}

@@ -61,6 +61,54 @@ pub type SkDims = sk::Tuple2_19;
 pub type SkCfg = sk::Tuple2_8;
 pub type SkSea = sk::Tuple2_21;
 pub type SkWrench8 = sk::Tuple2_22;
+pub type SkFrame = sk::FrameKin_lay_F32;
+
+/// Packs a non-inertial moving/turning tank-frame `SkFrame` (`stdlib.frame.FrameKin[F32]`).
+/// Convention (`-x = bow`, `+x = aft/freestream`, `+y = stbd`, `+z = up`):
+/// - `vel_xy = [U, V]` [m/s]: undisturbed calm-ocean velocity at tank origin (`u_ocean = (U + r*y, V - r*x, 0)`).
+/// - `acc_xy = [dU/dt, dV/dt]` [m/s^2]: step-secant frame origin acceleration over the current step `dt`.
+/// - `yaw_rate_acc = [r, dr/dt]` [rad/s, rad/s^2]: yaw angular rate & step-secant acceleration about `+z` (negative = starboard).
+/// - `heading_rad`: cumulative course heading `psi` [rad] about `+z`.
+/// - `pos_xy = [X_earth, Y_earth]` [m]: Earth-frame tank-origin position.
+///
+/// Precondition: when `r != 0` or `V != 0`, all 4 lateral boundary rings of the basin grid must
+/// have nonzero sponge tags (`bc != 0`) so the open lateral wall fluxes in `sk3`/`sk5` activate.
+pub fn pack_sk_frame(
+    vel_xy: [f64; 2],
+    acc_xy: [f64; 2],
+    yaw_rate_acc: [f64; 2],
+    heading_rad: f64,
+    pos_xy: [f64; 2],
+) -> SkFrame {
+    let (sh, ch) = heading_rad.sin_cos();
+    SkFrame {
+        velXY: sk::Complex {
+            re: vel_xy[0] as f32,
+            im: vel_xy[1] as f32,
+        },
+        accXY: sk::Complex {
+            re: acc_xy[0] as f32,
+            im: acc_xy[1] as f32,
+        },
+        yawRateAcc: sk::Complex {
+            re: yaw_rate_acc[0] as f32,
+            im: yaw_rate_acc[1] as f32,
+        },
+        heading: sk::Complex {
+            re: ch as f32,
+            im: sh as f32,
+        },
+        posXY: sk::Complex {
+            re: pos_xy[0] as f32,
+            im: pos_xy[1] as f32,
+        },
+    }
+}
+
+/// Packs an inertial constant-velocity `SkFrame` (`velXY = (u_inf, 0)`, zero acceleration/rotation).
+pub fn pack_sk_frame_inertial(u_inf: f64) -> SkFrame {
+    pack_sk_frame([u_inf, 0.0], [0.0, 0.0], [0.0, 0.0], 0.0, [0.0, 0.0])
+}
 
 pub(crate) struct SkBrickGpu {
     pub pool: Buffer<f32>,
@@ -244,6 +292,53 @@ impl<'a> SkStretchedStepper<'a> {
         let g5 = self
             .kernels
             .sk5_stretched_vof_vel_step(&g4, self.dims, sk_cfg, sk_sea)
+            .map_err(|e| e.to_string())?;
+        Ok((g5, kw_next))
+    }
+
+    /// Executes one full PIMPLE step (`sk2 -> sk3 -> sk4 -> sk5`) in a non-inertial
+    /// moving/turning tank frame (`stdlib.frame.FrameKin[F32]`): exact d'Alembert + Coriolis +
+    /// centrifugal + Euler body forces, frame-objective SST vorticity, and rotating-frame wave
+    /// sponges run entirely on the GPU with zero host-side velocity copies.
+    pub fn step_with_frame(
+        &self,
+        grid: &Buffer<SkSCell>,
+        kw: &Buffer<sk::Complex>,
+        sk_cfg: SkCfg,
+        sk_sea: SkSea,
+        sk_frame: SkFrame,
+    ) -> Result<(Buffer<SkSCell>, Buffer<sk::Complex>), String> {
+        let (g2, kw_next) = self
+            .kernels
+            .sk2_stretched_mom_sst_hybrid_frame_predict(
+                grid, kw, self.dims, sk_cfg, sk_sea, sk_frame,
+            )
+            .map_err(|e| e.to_string())?;
+        let g3 = self
+            .kernels
+            .sk3_stretched_prgh_rhs_frame_init(&g2, self.dims, sk_cfg, sk_sea, sk_frame)
+            .map_err(|e| e.to_string())?;
+        let g4 = if self.use_pcg {
+            self.kernels
+                .sk4_stretched_prgh_poisson_pcg(&g3, self.dims, sk_cfg, sk_sea)
+                .map_err(|e| e.to_string())?
+        } else {
+            self.kernels
+                .sk4_stretched_prgh_mg(
+                    &g3,
+                    self.dims,
+                    sk_cfg,
+                    sk_sea,
+                    &self.mg.s1,
+                    &self.mg.s2,
+                    &self.mg.s3,
+                    &self.mg.s4,
+                )
+                .map_err(|e| e.to_string())?
+        };
+        let g5 = self
+            .kernels
+            .sk5_stretched_vof_vel_frame_step(&g4, self.dims, sk_cfg, sk_sea, sk_frame)
             .map_err(|e| e.to_string())?;
         Ok((g5, kw_next))
     }

@@ -805,6 +805,152 @@ if __name__ == "__main__":
             },
         ])
 
+        def j_frame_kin(u, v, ax, ay, r, alpha, heading_rad, px, py):
+            ch, sh = math.cos(heading_rad), math.sin(heading_rad)
+            return jpair(
+                jpair(float(u), float(v)),
+                jpair(
+                    jpair(float(ax), float(ay)),
+                    jpair(
+                        jpair(float(r), float(alpha)),
+                        jpair(jpair(ch, sh), jpair(float(px), float(py))),
+                    ),
+                ),
+            )
+
+        # Build exact calm rotating-ocean 4x4x4 grid (z=0 on face between iz=1 and iz=2)
+        fnx, fny, fnz = 4, 4, 4
+        f_dims = (fnx, fny, fnz)
+        fd = 0.5
+        fu0, fv0, fr0 = 2.0, 0.5, -0.35
+        fax0, fay0, fal0 = 1.5, -0.25, -0.20
+        fxs = [-0.75, -0.25, 0.25, 0.75]
+        fys = [-0.75, -0.25, 0.25, 0.75]
+        fzs = [-0.75, -0.25, 0.25, 0.75]
+        sg_calm_rot = []
+        for ix in range(fnx):
+            for iy in range(fny):
+                for iz in range(fnz):
+                    is_lat_wall = ix in (0, fnx - 1) or iy in (0, fny - 1)
+                    if iz == fnz - 1:
+                        bc = -2.0
+                    elif is_lat_wall or iz == 0:
+                        bc = -1.25
+                    else:
+                        bc = 0.5
+                    alpha_v = 1.0 if (bc > -1.125 and iz == 1) else 0.0
+                    nu_v = 1.0e-5 if bc > -1.125 else 0.0
+                    if bc > -1.125 or (bc < -1.75 and not is_lat_wall):
+                        vel_v = (fu0 + fr0 * fys[iy], fv0 - fr0 * fxs[ix], 0.0)
+                    else:
+                        vel_v = (0.0, 0.0, 0.0)
+                    sg_calm_rot.append((
+                        (alpha_v, nu_v, bc, 10.0, 0.0, fxs[ix], fys[iy], fzs[iz], *vel_v, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+                        (fd, fd, fd),
+                    ))
+
+        cfg_calm_rot = (
+            0.005, fd, fu0, 1.0, 0.78, 0.42,
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            1.0, 0.5, 0.25, 0.25, 0.0, 0.85 * fd,
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        fr_calm_rot = (fu0, fv0, fax0, fay0, fr0, fal0)
+        fr_calm_rot_j = j_frame_kin(*fr_calm_rot, -math.pi / 6.0, -1.0, 0.2)
+
+        # Non-inertial accelerating + turning + swaying frame over active-wave & mixed-BC grids (`sg_a`, `sg_b`)
+        fr_dyn_a = (cfg_a[2], 0.25, 1.4, -0.35, -0.28, -0.18)
+        fr_dyn_a_j = j_frame_kin(*fr_dyn_a, -0.45, -2.5, 0.6)
+        fr_in_a = (cfg_a[2], 0.0, 0.0, 0.0, 0.0, 0.0)
+        fr_in_a_j = j_frame_kin(*fr_in_a, 0.0, 0.0, 0.0)
+        fr_dyn_b = (cfg_b[2], 0.35, 1.8, -0.40, -0.35, -0.20)
+        fr_dyn_b_j = j_frame_kin(*fr_dyn_b, -0.60, -4.0, 1.1)
+
+        out_sk3_fr_calm = so.oracle_sk3_stretched_prgh_rhs_init(sg_calm_rot, f_dims, cfg_calm_rot, SEA_OFF, sk_s_helpers, frame=fr_calm_rot)
+        out_sk3_fr_wave = so.oracle_sk3_stretched_prgh_rhs_init(sg_a, dims, cfg_a, sea_a, sk_s_helpers, frame=fr_dyn_a)
+        out_sk5_fr_calm = so.oracle_sk5_stretched_vof_vel_step(sg_calm_rot, f_dims, cfg_calm_rot, SEA_OFF, sk_s_helpers, frame=fr_calm_rot)
+        out_sk5_fr_wave = so.oracle_sk5_stretched_vof_vel_step(sg_a3, dims, cfg_a, sea_a, sk_s_helpers, frame=fr_dyn_a)
+
+        kw_a0 = [(0.0, 0.0)] * len(sg_a)
+        kw_b0 = [(0.008 + 0.003 * ((i * 5) % 4), 40.0 + 12.0 * ((i * 7) % 6)) for i in range(len(sg_b))]
+        out_sk2_fr_in, okw_fr_in = so.oracle_sk2_stretched_mom_sst_hybrid_predict(sg_a, kw_a0, dims, cfg_a, sea_a, sk_s_helpers, frame=fr_in_a)
+        out_sk2_fr_dyn, okw_fr_dyn = so.oracle_sk2_stretched_mom_sst_hybrid_predict(sg_b, kw_b0, dims, cfg_b, SEA_OFF, sk_s_helpers, frame=fr_dyn_b)
+
+        problems.extend([
+            {
+                "id": "sk3_stretched_prgh_rhs_frame_init",
+                "tol": 5e-6,
+                "g3_budget": "F32 non-inertial frame open-wall (wave-maker & outlet) Rhie-Chow divergence vs 64-bit oracle",
+                "max_dispatches": 2,
+                "max_w_dyn": 480.0,
+                "tests": [
+                    {
+                        "in": [[j_sk_scell(sc) for sc in sg_calm_rot], j_dims(f_dims), j_cfg(cfg_calm_rot), j_sea(SEA_OFF), fr_calm_rot_j],
+                        "out": [j_sk_scell(sc) for sc in out_sk3_fr_calm],
+                    },
+                    {
+                        "in": [[j_sk_scell(sc) for sc in sg_a], j_dims(dims), j_cfg(cfg_a), j_sea(sea_a), fr_dyn_a_j],
+                        "out": [j_sk_scell(sc) for sc in out_sk3_fr_wave],
+                    },
+                ],
+            },
+            {
+                "id": "sk5_stretched_vof_vel_frame_step",
+                "tol": 5e-5,
+                "g3_budget": "F32 non-inertial frame MULES VOF + open lateral-wall dilatation + wave/ocean sponge vs 64-bit oracle",
+                "max_dispatches": 45,
+                "max_w_dyn": 3350.0,
+                "tests": [
+                    {
+                        "in": [[j_sk_scell(sc) for sc in sg_calm_rot], j_dims(f_dims), j_cfg(cfg_calm_rot), j_sea(SEA_OFF), fr_calm_rot_j],
+                        "out": [j_sk_scell(sc) for sc in out_sk5_fr_calm],
+                    },
+                    {
+                        "in": [[j_sk_scell(sc) for sc in sg_a3], j_dims(dims), j_cfg(cfg_a), j_sea(sea_a), fr_dyn_a_j],
+                        "out": [j_sk_scell(sc) for sc in out_sk5_fr_wave],
+                    },
+                ],
+            },
+            {
+                "id": "sk2_stretched_mom_sst_hybrid_frame_predict",
+                "tol": 5e-5,
+                "g3_budget": "F32 stretched k-omega SST + objective vorticity + non-inertial FrameKin momentum predictor vs 64-bit oracle",
+                "max_dispatches": 2,
+                "max_w_dyn": 2150.0,
+                "tests": [
+                    {
+                        "in": [
+                            [j_sk_scell(sc) for sc in sg_a],
+                            [jpair(float(k), float(w)) for k, w in kw_a0],
+                            j_dims(dims),
+                            j_cfg(cfg_a),
+                            j_sea(sea_a),
+                            fr_in_a_j,
+                        ],
+                        "out": jpair(
+                            [j_sk_scell(sc) for sc in out_sk2_fr_in],
+                            [jpair(float(k), float(w)) for k, w in okw_fr_in],
+                        ),
+                    },
+                    {
+                        "in": [
+                            [j_sk_scell(sc) for sc in sg_b],
+                            [jpair(float(k), float(w)) for k, w in kw_b0],
+                            j_dims(dims),
+                            j_cfg(cfg_b),
+                            j_sea(SEA_OFF),
+                            fr_dyn_b_j,
+                        ],
+                        "out": jpair(
+                            [j_sk_scell(sc) for sc in out_sk2_fr_dyn],
+                            [jpair(float(k), float(w)) for k, w in okw_fr_dyn],
+                        ),
+                    },
+                ],
+            },
+        ])
+
         default_out = os.path.join(sk_dir, "problems.json")
 
     out_path = pos_args[0] if pos_args else default_out
