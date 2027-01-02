@@ -379,92 +379,165 @@ impl SkWaveForcing {
         )
     }
 
+    /// Packs full 6-DOF `SkCfg` with rotating course heading `course_yaw` [rad] around `+z`
+    /// and Earth-frame ship position `ship_xy = [X_earth, Y_earth]` [m].
+    #[allow(clippy::too_many_arguments)]
+    pub fn pack_cfg_turning(
+        &self,
+        u_val: f64,
+        course_yaw: f64,
+        ship_xy: [f64; 2],
+        w_amp_val: f64,
+        t_s: f64,
+        cg_cur: [f64; 3],
+        quat: [f64; 4],
+        vel: [f64; 3],
+        omega: [f64; 3],
+        suppress_regular_if_irreg: bool,
+    ) -> SkCfg {
+        let ramp = if self.ramp_s > 1.0e-6 {
+            (t_s / self.ramp_s).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let amp_eff = if suppress_regular_if_irreg && self.jonswap_comps.is_some() {
+            0.0f32
+        } else {
+            (w_amp_val * ramp) as f32
+        };
+        let (sy, cy) = course_yaw.sin_cos();
+        let kx_e = self.w_kx as f64;
+        let ky_e = self.w_ky as f64;
+        let kx_b = (kx_e * cy + ky_e * sy) as f32;
+        let ky_b = (-kx_e * sy + ky_e * cy) as f32;
+        let phase = (self.w_om0 * t_s - (kx_e * ship_xy[0] + ky_e * ship_xy[1]))
+            .rem_euclid(2.0 * PI) as f32;
+        pack_sk_cfg_full(
+            self.dt,
+            self.dx_ref,
+            u_val as f32,
+            amp_eff,
+            kx_b,
+            ky_b,
+            self.w_om0 as f32,
+            phase,
+            self.water_depth,
+            self.hull_dims,
+            self.eps_sdf,
+            cg_cur,
+            quat,
+            vel,
+            omega,
+        )
+    }
+
     pub fn pack_sea(&self, u_inf: f64, t_s: f64) -> SkSea {
         self.pack_sea_with_travel(u_inf * t_s, t_s)
     }
 
     pub fn pack_sea_with_travel(&self, travel_x: f64, t_s: f64) -> SkSea {
-        pack_sk_sea_with_travel(
+        pack_sk_sea_turning(
             self.jonswap_comps.as_deref(),
             self.irregular_sea.as_ref(),
-            travel_x,
+            0.0,
+            [-travel_x, 0.0],
             t_s,
         )
     }
 
-    /// Evaluates linear Airy incident wave surface elevation `eta` and orbital velocities
-    /// `(u_orb, w_orb)` at world point `(x, y, z)` matching `SkCfg`/`SkSea` wave forcing.
-    pub fn eval_kinematics(
+    pub fn pack_sea_turning(&self, course_yaw: f64, ship_xy: [f64; 2], t_s: f64) -> SkSea {
+        pack_sk_sea_turning(
+            self.jonswap_comps.as_deref(),
+            self.irregular_sea.as_ref(),
+            course_yaw,
+            ship_xy,
+            t_s,
+        )
+    }
+
+    /// Evaluates linear Airy incident wave surface elevation `eta` and 3D orbital velocities
+    /// `(u_orb_x, u_orb_y, w_orb)` in the boat's rotated frame at `(x, y, z)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_kinematics_turning(
         &self,
         x: f64,
         y: f64,
         z: f64,
         w_amp_val: f64,
-        travel_x: f64,
+        course_yaw: f64,
+        ship_xy: [f64; 2],
         t_s: f64,
         suppress_regular_if_irreg: bool,
-    ) -> (f64, f64, f64) {
+    ) -> (f64, f64, f64, f64) {
         let h = (self.water_depth as f64).max(0.05);
+        let (sy, cy) = course_yaw.sin_cos();
         let mut eta = 0.0;
         let mut u_orb = 0.0;
+        let mut v_orb = 0.0;
         let mut w_orb = 0.0;
 
-        let eval_comp = |amp: f64, kx: f64, ky: f64, om0: f64, phase: f64| -> (f64, f64, f64) {
-            if amp.abs() <= 1.0e-12 {
-                return (0.0, 0.0, 0.0);
-            }
-            let k = (kx * kx + ky * ky).sqrt();
-            if k <= 1.0e-9 {
-                return (0.0, 0.0, 0.0);
-            }
-            let psi = kx * x + ky * y - phase;
-            let (sp, cp) = psi.sin_cos();
-            let e_i = amp * cp;
-            let sz = (z.min(0.0) + h).clamp(0.0, h);
-            let kh = (k * h).min(50.0);
-            let ep = (k * (sz - h)).exp();
-            let em = (-k * (sz + h)).exp();
-            let e0 = (-2.0 * kh).exp();
-            let inv_den = 1.0 / (1.0 - e0).max(1.0e-6);
-            let a_om = amp * om0;
-            let u_h = a_om * (ep + em) * inv_den * cp * (kx / k);
-            let w_v = a_om * (ep - em) * inv_den * sp;
-            (e_i, u_h, w_v)
-        };
+        let eval_comp =
+            |amp: f64, kx_e: f64, ky_e: f64, om0: f64, phase: f64| -> (f64, f64, f64, f64) {
+                if amp.abs() <= 1.0e-12 {
+                    return (0.0, 0.0, 0.0, 0.0);
+                }
+                let kx = kx_e * cy + ky_e * sy;
+                let ky = -kx_e * sy + ky_e * cy;
+                let k = (kx * kx + ky * ky).sqrt();
+                if k <= 1.0e-9 {
+                    return (0.0, 0.0, 0.0, 0.0);
+                }
+                let psi = kx * x + ky * y - phase;
+                let (sp, cp) = psi.sin_cos();
+                let e_i = amp * cp;
+                let sz = (z.min(0.0) + h).clamp(0.0, h);
+                let kh = (k * h).min(50.0);
+                let ep = (k * (sz - h)).exp();
+                let em = (-k * (sz + h)).exp();
+                let e0 = (-2.0 * kh).exp();
+                let inv_den = 1.0 / (1.0 - e0).max(1.0e-6);
+                let a_om = amp * om0;
+                let u_mag = a_om * (ep + em) * inv_den * cp;
+                let w_v = a_om * (ep - em) * inv_den * sp;
+                (e_i, u_mag * (kx / k), u_mag * (ky / k), w_v)
+            };
 
-        if let (Some(comps), Some(spec)) = (self.jonswap_comps.as_deref(), self.irregular_sea.as_ref()) {
+        if let (Some(comps), Some(spec)) =
+            (self.jonswap_comps.as_deref(), self.irregular_sea.as_ref())
+        {
             let ramp = if spec.ramp_s > 1.0e-6 {
                 (t_s / spec.ramp_s).clamp(0.0, 1.0)
             } else {
                 1.0
             };
             for c in comps {
-                let phase = c.omega0 * t_s + c.kx * travel_x + c.eps;
-                let (e_i, u_i, w_i) = eval_comp(c.amp * ramp, c.kx, c.ky, c.omega0, phase);
+                let phase = c.omega0 * t_s - (c.kx * ship_xy[0] + c.ky * ship_xy[1]) + c.eps;
+                let (e_i, u_i, v_i, w_i) = eval_comp(c.amp * ramp, c.kx, c.ky, c.omega0, phase);
                 eta += e_i;
                 u_orb += u_i;
+                v_orb += v_i;
                 w_orb += w_i;
             }
         }
-        if !(suppress_regular_if_irreg && self.jonswap_comps.is_some()) && w_amp_val.abs() > 1.0e-12 {
+        if !(suppress_regular_if_irreg && self.jonswap_comps.is_some())
+            && w_amp_val.abs() > 1.0e-12
+        {
             let ramp = if self.ramp_s > 1.0e-6 {
                 (t_s / self.ramp_s).clamp(0.0, 1.0)
             } else {
                 1.0
             };
-            let phase = self.w_om0 * t_s + (self.w_kx as f64) * travel_x;
-            let (e_i, u_i, w_i) = eval_comp(
-                w_amp_val * ramp,
-                self.w_kx as f64,
-                self.w_ky as f64,
-                self.w_om0,
-                phase,
-            );
+            let kx_e = self.w_kx as f64;
+            let ky_e = self.w_ky as f64;
+            let phase = self.w_om0 * t_s - (kx_e * ship_xy[0] + ky_e * ship_xy[1]);
+            let (e_i, u_i, v_i, w_i) =
+                eval_comp(w_amp_val * ramp, kx_e, ky_e, self.w_om0, phase);
             eta += e_i;
             u_orb += u_i;
+            v_orb += v_i;
             w_orb += w_i;
         }
-        (eta, u_orb, w_orb)
+        (eta, u_orb, v_orb, w_orb)
     }
 }
 
@@ -633,10 +706,11 @@ pub fn pack_sk_cfg(
     }
 }
 
-pub(crate) fn pack_sk_sea_with_travel(
+pub(crate) fn pack_sk_sea_turning(
     comps: Option<&[JonswapComp]>,
     spec: Option<&WaveTankIrregularSeaSpec>,
-    travel_x: f64,
+    course_yaw: f64,
+    ship_xy: [f64; 2],
     t_s: f64,
 ) -> SkSea {
     let (Some(comps), Some(spec)) = (comps, spec) else {
@@ -647,20 +721,24 @@ pub(crate) fn pack_sk_sea_with_travel(
     } else {
         1.0
     };
+    let (sy, cy) = course_yaw.sin_cos();
     let mut arr = [sk::Tuple2_13::default(); 32];
     for (slot, c) in arr.iter_mut().zip(comps.iter()) {
-        let phase = c.omega0 * t_s + c.kx * travel_x + c.eps;
+        let kx_b = c.kx * cy + c.ky * sy;
+        let ky_b = -c.kx * sy + c.ky * cy;
+        let phase = (c.omega0 * t_s - (c.kx * ship_xy[0] + c.ky * ship_xy[1]) + c.eps)
+            .rem_euclid(2.0 * PI) as f32;
         *slot = sk::Tuple2_13 {
             _1: sk::Tuple2_14 {
                 _1: (c.amp * ramp) as f32,
                 _2: sk::Complex {
-                    re: c.kx as f32,
-                    im: c.ky as f32,
+                    re: kx_b as f32,
+                    im: ky_b as f32,
                 },
             },
             _2: sk::Complex {
                 re: c.omega0 as f32,
-                im: phase as f32,
+                im: phase,
             },
         };
     }

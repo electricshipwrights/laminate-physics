@@ -312,6 +312,8 @@ export function createSdfViewportNode(runtime: SdfRaymarchRuntime): ExtensionNod
                 enabled: true,
                 speedMps: envSpeed,
                 ...(caseObj.envMotion ?? {}),
+                courseYawRad: sample?.courseYawRad ?? 0.0,
+                shipXY: sample?.shipXY ?? null,
               }
             : null,
         simTime: isSweep ? runtime.envTravelDist / Math.max(envSpeed, 0.1) : simT,

@@ -1224,9 +1224,21 @@ enum SeakeepingCmd {
         /// Optional cosine forward-speed startup ramp duration [s] when `--stretched` is set (0 -> `--speed`).
         #[arg(long, default_value_t = 0.0)]
         speed_ramp_t: f64,
-        /// Optional JSON file of sub-grid 3D lifting-line hydrofoils (`[{span, chord, x_center, z_sub, alpha_deg}]`, `+x = bow`) coupled into stretched VOF 2-DOF FSI.
+        /// Optional JSON file of sub-grid 3D lifting-line hydrofoils (`[{span, chord, x_center, z_sub, alpha_deg}]`, `+x = bow`) coupled into stretched VOF FSI.
         #[arg(long)]
         tfoil_spec: Option<PathBuf>,
+        /// Optional smooth starboard course turn angle [deg] when `--stretched` is set (e.g. `90` = head -> beam seas).
+        #[arg(long, default_value_t = 0.0)]
+        turn_deg: f64,
+        /// Start time [s] of the course turn maneuver [default: 4.0].
+        #[arg(long, default_value_t = 4.0)]
+        turn_start_s: f64,
+        /// Duration [s] of the smooth cosine-bell course turn maneuver [default: 9.0].
+        #[arg(long, default_value_t = 9.0)]
+        turn_dur_s: f64,
+        /// Optional explicit roll inertia `I_xx` [kg*m^2] enabling 4-DOF free roll + leeway-yaw when `--stretched` is set.
+        #[arg(long)]
+        ixx_kg_m2: Option<f64>,
         #[arg(short, long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -4968,6 +4980,10 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             dx_core,
             speed_ramp_t,
             tfoil_spec,
+            turn_deg,
+            turn_start_s,
+            turn_dur_s,
+            ixx_kg_m2,
             out,
             csv,
             vtr,
@@ -5076,11 +5092,17 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
 
             let tank_run_res = (|| -> Result<_, String> {
-                if !stretched && (speed_ramp_t != 0.0 || tfoil_spec.is_some()) {
-                return Err(
-                    "`--speed-ramp-t` and `--tfoil-spec` require `--stretched`".to_string()
-                );
-            }
+                if !stretched
+                    && (speed_ramp_t != 0.0
+                        || tfoil_spec.is_some()
+                        || turn_deg != 0.0
+                        || ixx_kg_m2.is_some())
+                {
+                    return Err(
+                        "`--speed-ramp-t`, `--tfoil-spec`, `--turn-deg`, and `--ixx-kg-m2` require `--stretched`"
+                            .to_string(),
+                    );
+                }
             let stretched_setup = if stretched {
                     let brick_art = brick_for_render.as_ref().ok_or_else(|| {
                         "`--stretched` Stage-2 hybrid wave tank requires `--brick <hull.sdf>`"
@@ -5099,6 +5121,10 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                         ));
                     }
                     scfg.speed_ramp_t = speed_ramp_t;
+                    scfg.turn_deg = turn_deg;
+                    scfg.turn_start_s = turn_start_s;
+                    scfg.turn_dur_s = turn_dur_s;
+                    scfg.free_roll_ixx = ixx_kg_m2;
                     if let Some(ref tf_path) = tfoil_spec {
                         let raw = std::fs::read_to_string(tf_path)
                             .map_err(|e| format!("read {}: {e}", tf_path.display()))?;

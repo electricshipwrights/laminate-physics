@@ -209,6 +209,12 @@ function normalizeFramePose(f, idx, defaultPivot, defaultDemi) {
     mx_nm: f.mx_nm != null ? Number(f.mx_nm) : null,
     my_nm: f.my_nm != null ? Number(f.my_nm) : null,
     mz_nm: f.mz_nm != null ? Number(f.mz_nm) : null,
+    courseYawRad: f.courseYawRad != null ? Number(f.courseYawRad) : (f.course_yaw_rad != null ? Number(f.course_yaw_rad) : null),
+    shipXY: Array.isArray(f.shipXY) && f.shipXY.length >= 2
+      ? [Number(f.shipXY[0]) || 0, Number(f.shipXY[1]) || 0]
+      : (Array.isArray(f.ship_xy) && f.ship_xy.length >= 2
+        ? [Number(f.ship_xy[0]) || 0, Number(f.ship_xy[1]) || 0]
+        : null),
     max_co: f.max_co != null ? Number(f.max_co) : null,
     wave_json: f.wave_json ?? f.waveJson ?? null,
     wave: null,
@@ -550,6 +556,8 @@ export function sampleTraceAtTime(trace, tSec, { interpolate = true } = {}) {
       volBlend: 0.0,
       fx_n: f.fx_n, fy_n: f.fy_n, fz_n: f.fz_n,
       mx_nm: f.mx_nm, my_nm: f.my_nm, mz_nm: f.mz_nm,
+      courseYawRad: f.courseYawRad ?? null,
+      shipXY: f.shipXY ?? null,
     };
   }
 
@@ -591,6 +599,8 @@ export function sampleTraceAtTime(trace, tSec, { interpolate = true } = {}) {
       volBlend: 0.0,
       fx_n: fA.fx_n, fy_n: fA.fy_n, fz_n: fA.fz_n,
       mx_nm: fA.mx_nm, my_nm: fA.my_nm, mz_nm: fA.mz_nm,
+      courseYawRad: fA.courseYawRad ?? null,
+      shipXY: fA.shipXY ?? null,
     };
   }
 
@@ -624,6 +634,10 @@ export function sampleTraceAtTime(trace, tSec, { interpolate = true } = {}) {
     mx_nm: lerpOpt(fA.mx_nm, fB.mx_nm),
     my_nm: lerpOpt(fA.my_nm, fB.my_nm),
     mz_nm: lerpOpt(fA.mz_nm, fB.mz_nm),
+    courseYawRad: lerpOpt(fA.courseYawRad, fB.courseYawRad),
+    shipXY: (fA.shipXY && fB.shipXY)
+      ? [lerp(fA.shipXY[0], fB.shipXY[0]), lerp(fA.shipXY[1], fB.shipXY[1])]
+      : (fA.shipXY ?? fB.shipXY ?? null),
   };
 }
 

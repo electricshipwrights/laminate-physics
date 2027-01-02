@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::seakeeping_gen as sk;
 use crate::tank_common::{
-    AutoreleasePool, SkSCell, SkSea, SkStretchedStepper, SkWaveForcing, make_sk_cell,
-    unpack_sk_volume_field,
+    AutoreleasePool, SkSCell, SkSea, SkStretchedStepper, SkWaveForcing, euler_zyx_to_quat,
+    make_sk_cell, unpack_sk_volume_field,
 };
 use crate::wave_tank::{
     SeakeepingStepDiag, SeakeepingTankResult, SeakeepingWaveTankSolver, WaveTankFrameSnapshot,
@@ -1253,32 +1253,75 @@ fn speed_ramp_kinematics(u_target: f64, ramp_t: f64, t: f64) -> (f64, f64) {
     }
 }
 
-/// Evaluates coupled sub-grid 3D lifting-line hydrofoil `(fx_drag, fz_lift, my_pitch, a33, a35, a55)`
-/// in the VOF tank's `-x = bow, +z = up, +pitch = bow-up` frame, including incident wave orbital
-/// velocities & elevation, smooth surface-breach ventilation taper, and 2x2 heave-pitch added mass.
+/// Smooth `C^2` cosine-bell turning maneuver kinematics `(course_yaw_rad, r_rad_s)`.
+/// Positive `turn_deg` commands a starboard turn (clockwise from above, negative rotation about `+z`).
+fn turn_maneuver_kinematics(turn_deg: f64, start_s: f64, dur_s: f64, t: f64) -> (f64, f64) {
+    if turn_deg.abs() <= 1.0e-9 || dur_s <= 1.0e-9 {
+        return (0.0, 0.0);
+    }
+    let psi_target = -turn_deg.to_radians();
+    if t <= start_s {
+        (0.0, 0.0)
+    } else if t < start_s + dur_s {
+        let u = (t - start_s) / dur_s;
+        let tau = 2.0 * std::f64::consts::PI * u;
+        let psi = psi_target * (u - tau.sin() / (2.0 * std::f64::consts::PI));
+        let r = (psi_target / dur_s) * (1.0 - tau.cos());
+        (psi, r)
+    } else {
+        (psi_target, 0.0)
+    }
+}
+
+#[inline]
+fn quat_rot(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let [w, qx, qy, qz] = q;
+    let tx = 2.0 * (qy * v[2] - qz * v[1]);
+    let ty = 2.0 * (qz * v[0] - qx * v[2]);
+    let tz = 2.0 * (qx * v[1] - qy * v[0]);
+    [
+        v[0] + w * tx + (qy * tz - qz * ty),
+        v[1] + w * ty + (qz * tx - qx * tz),
+        v[2] + w * tz + (qx * ty - qy * tx),
+    ]
+}
+
+/// Evaluates coupled sub-grid 3D spanwise lifting-line hydrofoils & vertical struts
+/// `(fx, fy, fz, mx, my, mz, a33, a35, a44, a55, a66)` in the VOF tank's `-x = bow, +y = stbd, +z = up`
+/// frame with 8-strip spanwise integration, 3D incident wave orbital kinematics, smooth wingtip
+/// breach ventilation taper, vertical-strut lateral resistance, and 3D added-mass inertia.
 #[allow(clippy::too_many_arguments)]
 fn eval_subgrid_foils<W>(
     foils: &[SubgridFoilSpec],
     u_cur: f64,
     cg: [f64; 3],
     cg0: [f64; 3],
+    roll_rad: f64,
     pitch_rad: f64,
+    yaw_rad: f64,
     vz: f64,
+    wx: f64,
     wy: f64,
+    wz: f64,
     wave_kin: W,
-) -> (f64, f64, f64, f64, f64, f64)
+) -> ([f64; 3], [f64; 3], [f64; 5])
 where
-    W: Fn(f64, f64, f64) -> (f64, f64, f64),
+    W: Fn(f64, f64, f64) -> (f64, f64, f64, f64),
 {
     if foils.is_empty() {
-        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        return ([0.0; 3], [0.0; 3], [0.0; 5]);
     }
     // Match VOF liquid density (`rhoOf(1.0) = 1000.0 kg/m^3` in `stdlib/vof.lam`).
     const RHO: f64 = 1000.0;
     // Near-field tandem downwash fraction (~36% of far-wake 2*CL/(pi*AR_eff) at typical 3-4 m foil spacing).
     const TANDEM_DOWNWASH_FAC: f64 = 0.72;
+    const N_STRIPS: usize = 8;
     let pi = std::f64::consts::PI;
-    let (sp, cp) = pitch_rad.sin_cos();
+    let q_rot = euler_zyx_to_quat(roll_rad, pitch_rad, yaw_rad);
+    let ex_b = quat_rot(q_rot, [1.0, 0.0, 0.0]);
+    let ey_b = quat_rot(q_rot, [0.0, 1.0, 0.0]);
+    let ez_b = quat_rot(q_rot, [0.0, 0.0, 1.0]);
+
     // Sort indices bow-to-aft (`x_center` descending) so aft foils receive bow downwash
     let mut order: Vec<usize> = (0..foils.len()).collect();
     order.sort_by(|&a, &b| {
@@ -1288,12 +1331,10 @@ where
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let mut fx_tot = 0.0;
-    let mut fz_tot = 0.0;
-    let mut my_tot = 0.0;
-    let mut a33_tot = 0.0;
-    let mut a35_tot = 0.0;
-    let mut a55_tot = 0.0;
+    let mut f_tot = [0.0f64; 3];
+    let mut m_tot = [0.0f64; 3];
+    // [a33, a35, a44, a55, a66]
+    let mut am = [0.0f64; 5];
     let mut bow_downwash_sum = 0.0;
     let mut bow_downwash_cnt = 0usize;
     let mut bow_x_ref: Option<f64> = None;
@@ -1303,43 +1344,13 @@ where
         if !(f.span > 0.0 && f.chord > 0.0) {
             continue;
         }
-        // Body coordinates relative to CG in VOF `-x = bow` frame, rotated by `+pitch_rad` about `+y`
         let bx = -f.x_center - cg0[0];
         let bz = f.z_sub - cg0[2];
-        let rx = bx * cp + bz * sp;
-        let rz = -bx * sp + bz * cp;
-        let x_world = cg[0] + rx;
-        let z_world = cg[2] + rz;
-
-        let (eta_w, u_orb, w_orb) = wave_kin(x_world, cg[1], z_world);
-        let sub_raw = eta_w - z_world;
-        if sub_raw <= 0.0 {
-            continue; // Breached above local wave surface
-        }
-        // Smooth ventilation/emergence taper over `[0, max(0.5*chord, 0.05 m)]` prevents breach chattering
-        let h_vent = (0.5 * f.chord).max(0.05);
-        let w_sub = smoothstep01(sub_raw / h_vent);
-        let sub = sub_raw.max(0.05);
-        let area = f.span * f.chord;
         let ar = (f.span / f.chord).max(1.0);
-        // High-Froude free-surface negative-image Prandtl biplane factor + shallow-chord factor
-        let sigma_fs = (-2.48 * (2.0 * sub / f.span).powf(0.768)).exp();
-        let fs_fac = 1.0 / (1.0 + 0.12 * f.chord / sub);
-        let a33 = w_sub * RHO * (0.25 * pi * f.chord * f.chord * f.span) * fs_fac * (1.0 - 0.35 * sigma_fs);
-        // Foil normal `n_hat = (sin theta, 0, cos theta)` gives `(r x n_hat).y = -bx`, hence exact 2x2 added mass:
-        a33_tot += a33 * cp * cp;
-        a35_tot -= a33 * bx * cp;
-        a55_tot += a33 * bx * bx;
+        let dy_s = f.span / (N_STRIPS as f64);
+        let da_s = dy_s * f.chord;
+        let h_vent = (0.5 * f.chord).max(0.05);
 
-        // Local fluid velocity relative to foil in VOF frame (`u_cur + u_orb` minus body rigid motion `wy * rz`)
-        let u_rel = u_cur + u_orb - wy * rz;
-        if u_rel.abs() < 0.05 {
-            continue;
-        }
-        let u_sign = u_rel.signum();
-        let q_dyn = 0.5 * RHO * u_rel * u_rel;
-        let vz_rel = (vz - rx * wy) - w_orb;
-        let alpha_kin = -(vz_rel / u_rel.abs().max(0.5)).atan();
         let eps_dw = if let Some(xb) = bow_x_ref {
             if xb - f.x_center > 0.5 && bow_downwash_cnt > 0 {
                 bow_downwash_sum / (bow_downwash_cnt as f64)
@@ -1349,41 +1360,205 @@ where
         } else {
             0.0
         };
-        let alpha_eff = (f.alpha_deg.to_radians() + pitch_rad + alpha_kin - eps_dw).clamp(-0.32, 0.32);
-        let ar_eff = ar / (1.0 + sigma_fs);
-        let cl_alpha = 2.0 * pi * (ar_eff / (ar_eff + 2.0)) * fs_fac;
-        let cl = (cl_alpha * alpha_eff).clamp(-1.25, 1.25);
-        let cd_i = (cl * cl) / (pi * ar_eff * 0.92);
-        let cd_0 = 0.011;
-        let lift = w_sub * q_dyn * area * cl;
-        let foil_drag = u_sign * w_sub * q_dyn * area * (cd_i + cd_0);
-        // Surface-piercing strut drag applied at submerged strut centroid `0.5 * (eta_w + z_world)`
-        let strut_drag = if f.strut_count > 0 && f.strut_chord > 0.0 && f.strut_cd > 0.0 {
-            u_sign * q_dyn * ((f.strut_count as f64) * f.strut_chord * sub_raw * f.strut_cd)
-        } else {
-            0.0
-        };
-        let rz_strut = 0.5 * (eta_w + z_world) - cg[2];
 
-        fx_tot += foil_drag + strut_drag;
-        fz_tot += lift;
-        // Right-hand rule about +y relative to CG: My = (z - cg_z)*Fx - (x - cg_x)*Fz
-        my_tot += rz * foil_drag + rz_strut * strut_drag - rx * lift;
+        let mut cl_weighted_acc = 0.0;
+        let mut ar_weighted_acc = 0.0;
+        let mut w_sub_acc = 0.0;
 
-        match bow_x_ref {
-            None => {
-                bow_x_ref = Some(f.x_center);
-                bow_downwash_sum += TANDEM_DOWNWASH_FAC * cl / (pi * ar_eff);
-                bow_downwash_cnt += 1;
+        for is in 0..N_STRIPS {
+            let by = (-0.5 + ((is as f64) + 0.5) / (N_STRIPS as f64)) * f.span - cg0[1];
+            let r = quat_rot(q_rot, [bx, by, bz]);
+            let xw = cg[0] + r[0];
+            let yw = cg[1] + r[1];
+            let zw = cg[2] + r[2];
+
+            let (eta_w, u_orb, v_orb, w_orb) = wave_kin(xw, yw, zw);
+            let sub_raw = eta_w - zw;
+            if sub_raw <= 0.0 {
+                continue;
             }
-            Some(xb) if (xb - f.x_center).abs() <= 0.5 => {
-                bow_downwash_sum += TANDEM_DOWNWASH_FAC * cl / (pi * ar_eff);
-                bow_downwash_cnt += 1;
+            let w_sub = smoothstep01(sub_raw / h_vent);
+            let sub = sub_raw.max(0.05);
+            let sigma_fs = (-2.48 * (2.0 * sub / f.span).powf(0.768)).exp();
+            let fs_fac = 1.0 / (1.0 + 0.12 * f.chord / sub);
+            let a33_s = w_sub
+                * RHO
+                * (0.25 * pi * f.chord * f.chord * dy_s)
+                * fs_fac
+                * (1.0 - 0.35 * sigma_fs);
+            // Exact world-frame added-mass projection via `tau = r x ez_b`
+            let tau = [
+                r[1] * ez_b[2] - r[2] * ez_b[1],
+                r[2] * ez_b[0] - r[0] * ez_b[2],
+                r[0] * ez_b[1] - r[1] * ez_b[0],
+            ];
+            am[0] += a33_s * ez_b[2] * ez_b[2];
+            am[1] += a33_s * ez_b[2] * tau[1];
+            am[2] += a33_s * tau[0] * tau[0];
+            am[3] += a33_s * tau[1] * tau[1];
+            am[4] += a33_s * tau[2] * tau[2];
+
+            // Body velocity at strip: `v_b = [0, 0, vz] + omega x r`
+            let vbx = wy * r[2] - wz * r[1];
+            let vby = wz * r[0] - wx * r[2];
+            let vbz = vz + wx * r[1] - wy * r[0];
+            let ur = [u_cur + u_orb - vbx, v_orb - vby, w_orb - vbz];
+            // Project relative inflow into foil chord (`ex_b`) and normal (`ez_b`) plane
+            let u_ch = ur[0] * ex_b[0] + ur[1] * ex_b[1] + ur[2] * ex_b[2];
+            let w_n = ur[0] * ez_b[0] + ur[1] * ez_b[1] + ur[2] * ez_b[2];
+            let u_2d = u_ch.hypot(w_n);
+            if u_2d < 0.05 || u_ch.abs() < 0.02 {
+                continue;
             }
-            _ => {}
+            let alpha_kin = (w_n / u_ch.abs().max(0.5)).atan();
+            let alpha_eff = (f.alpha_deg.to_radians() + alpha_kin - eps_dw).clamp(-0.32, 0.32);
+            let ar_eff = ar / (1.0 + sigma_fs);
+            let cl_alpha = 2.0 * pi * (ar_eff / (ar_eff + 2.0)) * fs_fac;
+            let cl = (cl_alpha * alpha_eff).clamp(-1.25, 1.25);
+            let cd_i = (cl * cl) / (pi * ar_eff * 0.92);
+            let cd_0 = 0.011;
+            let q_dyn = 0.5 * RHO * u_2d * u_2d;
+            let lift = w_sub * q_dyn * da_s * cl;
+            let drag = w_sub * q_dyn * da_s * (cd_i + cd_0);
+
+            // Relative-wind in-plane basis: drag along `(u_ch*ex_b + w_n*ez_b)/u_2d`, lift perpendicular
+            let inv_u = 1.0 / u_2d;
+            let sgn = u_ch.signum();
+            let ed = [
+                (u_ch * ex_b[0] + w_n * ez_b[0]) * inv_u,
+                (u_ch * ex_b[1] + w_n * ez_b[1]) * inv_u,
+                (u_ch * ex_b[2] + w_n * ez_b[2]) * inv_u,
+            ];
+            let el = [
+                sgn * (-w_n * ex_b[0] + u_ch * ez_b[0]) * inv_u,
+                sgn * (-w_n * ex_b[1] + u_ch * ez_b[1]) * inv_u,
+                sgn * (-w_n * ex_b[2] + u_ch * ez_b[2]) * inv_u,
+            ];
+            let df = [
+                drag * ed[0] + lift * el[0],
+                drag * ed[1] + lift * el[1],
+                drag * ed[2] + lift * el[2],
+            ];
+            f_tot[0] += df[0];
+            f_tot[1] += df[1];
+            f_tot[2] += df[2];
+            m_tot[0] += r[1] * df[2] - r[2] * df[1];
+            m_tot[1] += r[2] * df[0] - r[0] * df[2];
+            m_tot[2] += r[0] * df[1] - r[1] * df[0];
+
+            cl_weighted_acc += w_sub * cl;
+            ar_weighted_acc += w_sub * ar_eff;
+            w_sub_acc += w_sub;
+        }
+
+        // Surface-piercing vertical struts: exact tilted centerline, relative-wind drag + side force
+        if f.strut_count > 0 && f.strut_chord > 0.0 {
+            let n_st = f.strut_count;
+            let h_vent_s = (0.5 * f.strut_chord).max(0.05);
+            for k in 0..n_st {
+                let y_st = if n_st == 1 {
+                    0.0
+                } else if n_st == 2 {
+                    let half = 0.28 * f.span;
+                    if k == 0 { -half } else { half }
+                } else {
+                    let frac = (k as f64) / ((n_st - 1) as f64);
+                    (-0.35 + 0.70 * frac) * f.span
+                };
+                let r_bot = quat_rot(q_rot, [bx, y_st - cg0[1], bz]);
+                let xw_bot = cg[0] + r_bot[0];
+                let yw_bot = cg[1] + r_bot[1];
+                let zw_bot = cg[2] + r_bot[2];
+                let (eta_w, _, _, _) = wave_kin(xw_bot, yw_bot, zw_bot);
+                let sub_raw = eta_w - zw_bot;
+                if sub_raw <= 0.0 {
+                    continue;
+                }
+                let w_st = smoothstep01(sub_raw / h_vent_s);
+                let l_sub = sub_raw / ez_b[2].abs().max(0.25);
+                // March half-way up the tilted strut centerline along `ez_b`
+                let r_mid = [
+                    r_bot[0] + 0.5 * l_sub * ez_b[0],
+                    r_bot[1] + 0.5 * l_sub * ez_b[1],
+                    r_bot[2] + 0.5 * l_sub * ez_b[2],
+                ];
+                let (_, u_orb, v_orb, w_orb) =
+                    wave_kin(cg[0] + r_mid[0], cg[1] + r_mid[1], cg[2] + r_mid[2]);
+                let a_st = w_st * RHO * (0.25 * pi * f.strut_chord * f.strut_chord * l_sub);
+                let tau_s = [
+                    r_mid[1] * ey_b[2] - r_mid[2] * ey_b[1],
+                    r_mid[2] * ey_b[0] - r_mid[0] * ey_b[2],
+                    r_mid[0] * ey_b[1] - r_mid[1] * ey_b[0],
+                ];
+                am[2] += a_st * tau_s[0] * tau_s[0];
+                am[3] += a_st * tau_s[1] * tau_s[1];
+                am[4] += a_st * tau_s[2] * tau_s[2];
+
+                let vbx = wy * r_mid[2] - wz * r_mid[1];
+                let vby = wz * r_mid[0] - wx * r_mid[2];
+                let vbz = vz + wx * r_mid[1] - wy * r_mid[0];
+                let ur = [u_cur + u_orb - vbx, v_orb - vby, w_orb - vbz];
+                let u_ch = ur[0] * ex_b[0] + ur[1] * ex_b[1] + ur[2] * ex_b[2];
+                let v_lat = ur[0] * ey_b[0] + ur[1] * ey_b[1] + ur[2] * ey_b[2];
+                let u_2ds = u_ch.hypot(v_lat);
+                if u_2ds < 0.05 || u_ch.abs() < 0.02 {
+                    continue;
+                }
+                let beta_s = (v_lat / u_ch.abs().max(0.5)).atan().clamp(-0.32, 0.32);
+                let ar_s = (l_sub / f.strut_chord).max(0.05);
+                let cl_s =
+                    (0.75 * 2.0 * pi * (ar_s / (ar_s + 2.0)) * beta_s).clamp(-0.95, 0.95);
+                let cd_s = f.strut_cd + (cl_s * cl_s) / (pi * ar_s.max(0.25) * 0.85);
+                let q_s = 0.5 * RHO * u_2ds * u_2ds;
+                let area_s = f.strut_chord * l_sub;
+                let drag_s = w_st * q_s * area_s * cd_s;
+                let side_s = w_st * q_s * area_s * cl_s;
+
+                let inv_us = 1.0 / u_2ds;
+                let sgn_s = u_ch.signum();
+                let ed_s = [
+                    (u_ch * ex_b[0] + v_lat * ey_b[0]) * inv_us,
+                    (u_ch * ex_b[1] + v_lat * ey_b[1]) * inv_us,
+                    (u_ch * ex_b[2] + v_lat * ey_b[2]) * inv_us,
+                ];
+                let el_s = [
+                    sgn_s * (-v_lat * ex_b[0] + u_ch * ey_b[0]) * inv_us,
+                    sgn_s * (-v_lat * ex_b[1] + u_ch * ey_b[1]) * inv_us,
+                    sgn_s * (-v_lat * ex_b[2] + u_ch * ey_b[2]) * inv_us,
+                ];
+                let df = [
+                    drag_s * ed_s[0] + side_s * el_s[0],
+                    drag_s * ed_s[1] + side_s * el_s[1],
+                    drag_s * ed_s[2] + side_s * el_s[2],
+                ];
+                f_tot[0] += df[0];
+                f_tot[1] += df[1];
+                f_tot[2] += df[2];
+                m_tot[0] += r_mid[1] * df[2] - r_mid[2] * df[1];
+                m_tot[1] += r_mid[2] * df[0] - r_mid[0] * df[2];
+                m_tot[2] += r_mid[0] * df[1] - r_mid[1] * df[0];
+            }
+        }
+
+        if w_sub_acc > 1.0e-6 {
+            let sub_frac = w_sub_acc / (N_STRIPS as f64);
+            let cl_m = cl_weighted_acc / w_sub_acc;
+            let ar_m = ar_weighted_acc / w_sub_acc;
+            match bow_x_ref {
+                None => {
+                    bow_x_ref = Some(f.x_center);
+                    bow_downwash_sum += sub_frac * TANDEM_DOWNWASH_FAC * cl_m / (pi * ar_m);
+                    bow_downwash_cnt += 1;
+                }
+                Some(xb) if (xb - f.x_center).abs() <= 0.5 => {
+                    bow_downwash_sum += sub_frac * TANDEM_DOWNWASH_FAC * cl_m / (pi * ar_m);
+                    bow_downwash_cnt += 1;
+                }
+                _ => {}
+            }
         }
     }
-    (fx_tot, fz_tot, my_tot, a33_tot, a35_tot, a55_tot)
+    (f_tot, m_tot, am)
 }
 
 /// Configuration for the Stage-2 stretched hybrid VOF wave basin (`lam_seakeeping/seakeeping.lay`).
@@ -1401,9 +1576,21 @@ pub struct StretchedWaveTankConfig {
     /// Optional cosine forward-speed startup ramp duration [s] (`0` = impulsive steady speed).
     #[serde(default)]
     pub speed_ramp_t: f64,
-    /// Optional sub-grid 3D lifting-line hydrofoils coupled into the 2-DOF VOF heave+pitch integrator.
+    /// Optional sub-grid 3D lifting-line hydrofoils coupled into the VOF FSI integrator.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tfoils: Vec<SubgridFoilSpec>,
+    /// Optional smooth starboard course turn angle [deg] (`0` = straight course; `90` = head -> beam seas).
+    #[serde(default)]
+    pub turn_deg: f64,
+    /// Start time [s] of the course turn maneuver (default `4.0`).
+    #[serde(default = "default_turn_start_s")]
+    pub turn_start_s: f64,
+    /// Duration [s] of the smooth `C^2` cosine-bell turn maneuver (default `9.0`).
+    #[serde(default = "default_turn_dur_s")]
+    pub turn_dur_s: f64,
+    /// Enable free roll + leeway-yaw 4-DOF with optional explicit `I_xx` [kg*m^2] (auto-enabled when `turn_deg != 0`).
+    #[serde(default)]
+    pub free_roll_ixx: Option<f64>,
     /// Use 8-level MG-PCG (`sk4_stretched_prgh_poisson_pcg`) instead of 5-level MG (`sk4_stretched_prgh_mg`).
     #[serde(default)]
     pub use_pcg: bool,
@@ -1443,6 +1630,12 @@ fn default_fsi_gamma() -> f64 {
 fn default_fsi_ramp_steps() -> usize {
     15
 }
+fn default_turn_start_s() -> f64 {
+    4.0
+}
+fn default_turn_dur_s() -> f64 {
+    9.0
+}
 
 impl StretchedWaveTankConfig {
     pub fn auto_for_brick(
@@ -1459,6 +1652,10 @@ impl StretchedWaveTankConfig {
             u_inf,
             speed_ramp_t: 0.0,
             tfoils: Vec::new(),
+            turn_deg: 0.0,
+            turn_start_s: default_turn_start_s(),
+            turn_dur_s: default_turn_dur_s(),
+            free_roll_ixx: None,
             use_pcg: false,
             wave: WaveTankWaveSpec::default(),
             irregular_sea: None,
@@ -1596,6 +1793,36 @@ impl SeakeepingWaveTankSolver {
                     .to_string(),
             );
         }
+        if !cfg.turn_deg.is_finite() {
+            return Err(format!("turn_deg must be finite (got {})", cfg.turn_deg));
+        }
+        if cfg.turn_deg.abs() > 1.0e-9 {
+            if !cfg.turn_start_s.is_finite() || cfg.turn_start_s < 0.0 {
+                return Err(format!(
+                    "turn_start_s must be finite and >= 0 (got {})",
+                    cfg.turn_start_s
+                ));
+            }
+            if !cfg.turn_dur_s.is_finite() || cfg.turn_dur_s <= 0.0 {
+                return Err(format!(
+                    "turn_dur_s must be finite and > 0 (got {})",
+                    cfg.turn_dur_s
+                ));
+            }
+            if warm_start.is_some() {
+                return Err("cannot combine steady warm_start with a turning maneuver".to_string());
+            }
+        }
+        if let Some(ixx) = cfg.free_roll_ixx {
+            if !ixx.is_finite() || ixx <= 0.0 {
+                return Err(format!("free_roll_ixx must be finite and > 0 (got {ixx})"));
+            }
+            if cfg.free_heave_pitch.is_none() && !cfg.free_heave_pitch_auto {
+                return Err(
+                    "free_roll_ixx requires free_heave_pitch or free_heave_pitch_auto".to_string(),
+                );
+            }
+        }
         for foil in &cfg.tfoils {
             foil.validate()?;
         }
@@ -1640,20 +1867,64 @@ impl SeakeepingWaveTankSolver {
             cfg.use_pcg,
         )?;
 
-        // Build SkSCell array helper
+        let has_turn = cfg.turn_deg.abs() > 1.0e-9;
+
+        // Build SkSCell array helper; when turning across wave headings (e.g. head -> beam),
+        // compute a seamless 4-wall positive active wave-relaxation perimeter (including corners!)
+        // so oblique/beam waves enter cleanly from `-y`/`+y` without corner reflection gaps.
+        let nx_sp_turn = (nx / 10).clamp(3, 12);
+        let ny_sp_turn = (ny / 8).clamp(2, 8);
+        let sp_ramp = |dist: usize, n_sp: usize| -> f32 {
+            let s = (1.0 - (dist as f64 + 0.5) / (n_sp as f64)).clamp(0.0, 1.0);
+            (s * s) as f32
+        };
         let build_cells = |u_val: f64, ws: Option<&VofWarmStart>| -> Vec<SkSCell> {
             let mut cells = Vec::with_capacity(n);
             for ix in 0..nx {
                 let x = tank.cx[ix] as f32;
                 let wx = tank.wx[ix] as f32;
+                let sp_x = if has_turn && ix >= 1 && ix < nx - 1 {
+                    let s_in = if ix - 1 < nx_sp_turn {
+                        sp_ramp(ix - 1, nx_sp_turn)
+                    } else {
+                        0.0
+                    };
+                    let s_out = if nx - 2 - ix < nx_sp_turn {
+                        sp_ramp(nx - 2 - ix, nx_sp_turn)
+                    } else {
+                        0.0
+                    };
+                    s_in.max(s_out)
+                } else {
+                    0.0
+                };
                 for iy in 0..ny {
                     let y = tank.cy[iy] as f32;
                     let wy = tank.wy[iy] as f32;
+                    let sp_y = if has_turn && iy >= 1 && iy < ny - 1 {
+                        let s_lo = if iy - 1 < ny_sp_turn {
+                            sp_ramp(iy - 1, ny_sp_turn)
+                        } else {
+                            0.0
+                        };
+                        let s_hi = if ny - 2 - iy < ny_sp_turn {
+                            sp_ramp(ny - 2 - iy, ny_sp_turn)
+                        } else {
+                            0.0
+                        };
+                        s_lo.max(s_hi)
+                    } else {
+                        0.0
+                    };
+                    let sp_4wall = sp_x.max(sp_y);
                     for iz in 0..nz {
                         let k = (ix * ny + iy) * nz + iz;
                         let z = tank.cz[iz] as f32;
                         let wz = tank.wz[iz] as f32;
-                        let bc = tank.bc[k];
+                        let mut bc = tank.bc[k];
+                        if has_turn && bc > -1.125 {
+                            bc = sp_4wall;
+                        }
                         let is_fluid = bc > -1.125 && bc > -1.75;
                         let alpha = if let Some(w) = ws {
                             w.alpha0[k]
@@ -1694,21 +1965,34 @@ impl SeakeepingWaveTankSolver {
             &cfg.wave,
             cfg.irregular_sea.as_ref(),
         );
-        let make_sk_cfg = |u_val: f64,
-                           travel_x: f64,
-                           w_amp_val: f64,
-                           t_s: f64,
-                           cg_cur: [f64; 3],
-                           pitch: f64,
-                           vz_cur: f64,
-                           wy_cur: f64| {
-            forcing.pack_cfg_with_travel(
-                u_val, travel_x, w_amp_val, t_s, cg_cur, pitch, vz_cur, wy_cur, true,
+        let make_sk_cfg_full = |u_val: f64,
+                                course_yaw: f64,
+                                ship_xy: [f64; 2],
+                                w_amp_val: f64,
+                                t_s: f64,
+                                cg_cur: [f64; 3],
+                                roll: f64,
+                                pitch: f64,
+                                yaw: f64,
+                                vz_cur: f64,
+                                omega_cur: [f64; 3]| {
+            let quat = euler_zyx_to_quat(roll, pitch, yaw);
+            forcing.pack_cfg_turning(
+                u_val,
+                course_yaw,
+                ship_xy,
+                w_amp_val,
+                t_s,
+                cg_cur,
+                quat,
+                [0.0, 0.0, vz_cur],
+                omega_cur,
+                true,
             )
         };
 
-        // Optional 2-step calm-water (`U = 0`, upright at `cg0`) hydrostatic tare so residual LCB offset does not bias trim
-        let (fz_tare, my_tare) = if cfg.tare_static
+        // Optional 2-step calm-water (`U = 0`, upright at `cg0`) hydrostatic tare
+        let (fz_tare, mx_tare, my_tare, mz_tare) = if cfg.tare_static
             && (cfg.free_heave_pitch.is_some() || cfg.free_heave_pitch_auto)
         {
             let cal_cells = build_cells(0.0, None);
@@ -1718,7 +2002,8 @@ impl SeakeepingWaveTankSolver {
             let mut cal_kw = rt
                 .alloc_zeroed::<sk::Complex>(n)
                 .map_err(|e| e.to_string())?;
-            let calm_cfg = make_sk_cfg(0.0, 0.0, 0.0, 0.0, cfg.cg0, 0.0, 0.0, 0.0);
+            let calm_cfg =
+                make_sk_cfg_full(0.0, 0.0, [0.0, 0.0], 0.0, 0.0, cfg.cg0, 0.0, 0.0, 0.0, 0.0, [0.0; 3]);
             let calm_sea = SkSea::default();
             cal_grid = stepper.slice_hull(&cal_grid, calm_cfg)?;
             let mut last_w = stepper.eval_forces(&cal_grid, calm_cfg)?;
@@ -1726,9 +2011,14 @@ impl SeakeepingWaveTankSolver {
                 (cal_grid, cal_kw) = stepper.step(&cal_grid, &cal_kw, calm_cfg, calm_sea)?;
                 last_w = stepper.eval_forces(&cal_grid, calm_cfg)?;
             }
-            (last_w._2._1.z as f64, last_w._2._2.y as f64)
+            (
+                last_w._2._1.z as f64,
+                last_w._2._2.x as f64,
+                last_w._2._2.y as f64,
+                last_w._2._2.z as f64,
+            )
         } else {
-            (0.0, 0.0)
+            (0.0, 0.0, 0.0, 0.0)
         };
 
         // Main simulation state (optionally warm-started from HullWave projection)
@@ -1746,15 +2036,32 @@ impl SeakeepingWaveTankSolver {
             .map_err(|e| e.to_string())?;
 
         let mut cg = cfg.cg0;
+        let mut roll_rad = 0.0f64;
         let mut pitch_rad = cfg.init_pitch_rad;
+        let mut yaw_drift_rad = 0.0f64;
         if let Some(ws) = warm_start {
             cg[2] += ws.z_0_sk;
             pitch_rad = ws.pitch_0_sk;
         }
         let mut vz = 0.0f64;
+        let mut wx = 0.0f64;
         let mut wy = 0.0f64;
+        let mut wz_drift = 0.0f64;
+        let mut ship_xy = [0.0f64, 0.0f64];
 
-        let init_cfg = make_sk_cfg(u_init, 0.0, cfg.wave.amp_m, 0.0, cg, pitch_rad, 0.0, 0.0);
+        let init_cfg = make_sk_cfg_full(
+            u_init,
+            0.0,
+            ship_xy,
+            cfg.wave.amp_m,
+            0.0,
+            cg,
+            roll_rad,
+            pitch_rad,
+            yaw_drift_rad,
+            0.0,
+            [0.0; 3],
+        );
         grid = stepper.slice_hull(&grid, init_cfg)?;
 
         let w0 = stepper.eval_forces(&grid, init_cfg)?;
@@ -1777,8 +2084,6 @@ impl SeakeepingWaveTankSolver {
         let fz_tare_eff = if cfg.tare_static && fz_tare.abs() > 1.0e-6 {
             fz_tare
         } else if let Some((mass_kg, _)) = free_hp {
-            // When calm-water tare is disabled, balance against weight `m * g` rather than
-            // `w0._2._1.z` at a warm-started wavy/sunken pose (which would cancel sinkage restoring force).
             if warm_start.is_some() {
                 mass_kg * 9.81
             } else {
@@ -1787,7 +2092,21 @@ impl SeakeepingWaveTankSolver {
         } else {
             0.0
         };
+        let mx_tare_eff = if cfg.tare_static { mx_tare } else { 0.0 };
         let my_tare_eff = if cfg.tare_static { my_tare } else { 0.0 };
+        let mz_tare_eff = if cfg.tare_static { mz_tare } else { 0.0 };
+        let enable_4dof = (has_turn || cfg.free_roll_ixx.is_some()) && free_hp.is_some();
+        let i_xx_eff = free_hp.map(|(mass_kg, _)| {
+            cfg.free_roll_ixx.unwrap_or_else(|| {
+                let b_hull = if cfg.demihull_offset > 1.0e-6 {
+                    2.0 * cfg.demihull_offset + 0.55 * b_est
+                } else {
+                    (0.55 * b_est).max(0.05 * l_est)
+                };
+                mass_kg * (0.35 * b_hull).powi(2)
+            })
+        });
+        let mut yaw_err_int = 0.0f64;
 
         let extract_snapshot =
             |grid_buf: &lam_rt::Buffer<SkSCell>| -> Result<(VolumeFieldArtifact, WaveFieldArtifact), String> {
@@ -1807,7 +2126,9 @@ impl SeakeepingWaveTankSolver {
         let n_steps = steps.max(1);
         let gamma = cfg.fsi_gamma.clamp(0.05, 1.0);
         let mut az_f = 0.0f64;
+        let mut ax_f = 0.0f64;
         let mut ay_f = 0.0f64;
+        let mut awz_f = 0.0f64;
         let mut rows = Vec::with_capacity(n_steps);
         let mut sum_fx = 0.0;
         let mut sum_fz = 0.0;
@@ -1837,8 +2158,39 @@ impl SeakeepingWaveTankSolver {
             let (u_cur, _s_cur) = speed_ramp_kinematics(cfg.u_inf, cfg.speed_ramp_t, t_cur);
             let (u_next, s_next) = speed_ramp_kinematics(cfg.u_inf, cfg.speed_ramp_t, t_next);
             let du_frame = u_next - u_cur;
-            let sk_cfg = make_sk_cfg(u_next, s_next, cfg.wave.amp_m, t_next, cg, pitch_rad, vz, wy);
-            let sk_sea = forcing.pack_sea_with_travel(s_next, t_next);
+            let (course_yaw_next, r_turn) =
+                turn_maneuver_kinematics(cfg.turn_deg, cfg.turn_start_s, cfg.turn_dur_s, t_next);
+            if has_turn {
+                let (course_yaw_mid, _) = turn_maneuver_kinematics(
+                    cfg.turn_deg,
+                    cfg.turn_start_s,
+                    cfg.turn_dur_s,
+                    t_cur + 0.5 * dt,
+                );
+                let u_mid = 0.5 * (u_cur + u_next);
+                ship_xy[0] -= u_mid * course_yaw_mid.cos() * dt;
+                ship_xy[1] -= u_mid * course_yaw_mid.sin() * dt;
+            } else {
+                ship_xy = [-s_next, 0.0];
+            }
+            // Pass `[wx, wy, wz_drift]` to VOF `hullBodyVel` (exact time derivative of VOF hull
+            // quaternion `euler_zyx_to_quat(roll, pitch, yaw_drift)`, preventing hull transpiration),
+            // while passing full `[wx, wy, wz_drift + r_turn]` to analytical sub-grid wings & struts.
+            let omega_vof = [wx, wy, wz_drift];
+            let sk_cfg = make_sk_cfg_full(
+                u_next,
+                course_yaw_next,
+                ship_xy,
+                cfg.wave.amp_m,
+                t_next,
+                cg,
+                roll_rad,
+                pitch_rad,
+                yaw_drift_rad,
+                vz,
+                omega_vof,
+            );
+            let sk_sea = forcing.pack_sea_turning(course_yaw_next, ship_xy, t_next);
 
             if free_hp.is_some() && step_idx > sliced_for_step {
                 grid = stepper.slice_hull(&grid, sk_cfg)?;
@@ -1867,27 +2219,41 @@ impl SeakeepingWaveTankSolver {
             let w = stepper.eval_forces(&grid, sk_cfg)?;
             let vol = w._1.re as f64;
             let ke = w._1.im as f64;
-            let (fx_foil, fz_foil, my_foil, a33_foil, a35_foil, a55_foil) = eval_subgrid_foils(
+            let (f_foil, m_foil, am_foil) = eval_subgrid_foils(
                 &cfg.tfoils,
                 u_next,
                 cg,
                 cfg.cg0,
+                roll_rad,
                 pitch_rad,
+                yaw_drift_rad,
                 vz,
+                wx,
                 wy,
+                wz_drift + r_turn,
                 |xw, yw, zw| {
-                    forcing.eval_kinematics(xw, yw, zw, cfg.wave.amp_m, s_next, t_next, true)
+                    forcing.eval_kinematics_turning(
+                        xw,
+                        yw,
+                        zw,
+                        cfg.wave.amp_m,
+                        course_yaw_next,
+                        ship_xy,
+                        t_next,
+                        true,
+                    )
                 },
             );
+            let [a33_foil, a35_foil, a44_foil, a55_foil, a66_foil] = am_foil;
             let force = [
-                w._2._1.x as f64 + fx_foil,
-                w._2._1.y as f64,
-                w._2._1.z as f64 + fz_foil,
+                w._2._1.x as f64 + f_foil[0],
+                w._2._1.y as f64 + f_foil[1],
+                w._2._1.z as f64 + f_foil[2],
             ];
             let moment = [
-                w._2._2.x as f64,
-                w._2._2.y as f64 + my_foil,
-                w._2._2.z as f64,
+                w._2._2.x as f64 + m_foil[0],
+                w._2._2.y as f64 + m_foil[1],
+                w._2._2.z as f64 + m_foil[2],
             ];
 
             if let Some((mass_kg, i_yy)) = free_hp {
@@ -1929,19 +2295,50 @@ impl SeakeepingWaveTankSolver {
                 step_1dof(&mut cg[2], &mut vz, &mut az_f, az_raw, cfg.cg0[2], z_lim);
                 step_1dof(&mut pitch_rad, &mut wy, &mut ay_f, ay_raw, 0.0, 0.65);
 
+                if enable_4dof {
+                    // Roll 3rd DOF (coupled to real 3D VOF + 8-strip foil roll torque & added mass)
+                    let i_xx = i_xx_eff.unwrap_or(1.0);
+                    let mx_net = (moment[0] - mx_tare_eff) * ramp;
+                    let ax_raw = mx_net / (i_xx + a44_foil);
+                    step_1dof(&mut roll_rad, &mut wx, &mut ax_f, ax_raw, 0.0, 0.65);
+
+                    // Leeway-yaw 4th DOF with PID rudder autopilot trimmed to track the physical
+                    // turning drift angle `beta_cmd = 0.42 * r * L_hull / U` cleanly against yaw damping `N_r * r`.
+                    let i_zz_eff = 1.15 * i_yy + a66_foil;
+                    let l_hull = (0.75 * l_est).max(0.5);
+                    let beta_cmd = if has_turn {
+                        let u_taper = smoothstep01(u_next.abs() / 0.5) * u_next.signum();
+                        (0.42 * r_turn * l_hull / u_next.abs().max(1.0) * u_taper).clamp(-0.18, 0.18)
+                    } else {
+                        0.0
+                    };
+                    let yaw_err = yaw_drift_rad - beta_cmd;
+                    yaw_err_int = (yaw_err_int + yaw_err * dt).clamp(-0.08, 0.08);
+                    let k_psi = 36.0 * i_zz_eff;
+                    let c_psi = 10.0 * i_zz_eff;
+                    let ki_psi = 18.0 * i_zz_eff;
+                    let mz_rudder = -k_psi * yaw_err - c_psi * wz_drift - ki_psi * yaw_err_int;
+                    let mz_net = (moment[2] - mz_tare_eff + mz_rudder) * ramp;
+                    let awz_raw = mz_net / i_zz_eff;
+                    step_1dof(&mut yaw_drift_rad, &mut wz_drift, &mut awz_f, awz_raw, 0.0, 0.22);
+                }
+
                 let want_this_frame =
                     (frame_every > 0 && (step_idx % frame_every == 0 || step_idx == n_steps))
                         || (step_idx == n_steps && capture_field);
                 if want_this_frame {
-                    let sync_cfg = make_sk_cfg(
+                    let sync_cfg = make_sk_cfg_full(
                         u_next,
-                        s_next,
+                        course_yaw_next,
+                        ship_xy,
                         cfg.wave.amp_m,
                         t_next,
                         cg,
+                        roll_rad,
                         pitch_rad,
+                        yaw_drift_rad,
                         vz,
-                        wy,
+                        [wx, wy, wz_drift],
                     );
                     grid = stepper.slice_hull(&grid, sync_cfg)?;
                     sliced_for_step = step_idx + 1;
@@ -1972,7 +2369,7 @@ impl SeakeepingWaveTankSolver {
                 heave_m,
                 pitch_deg,
             };
-            rows.push(vec![
+            let mut row = vec![
                 step_idx as f64,
                 t_next,
                 vol,
@@ -1987,7 +2384,13 @@ impl SeakeepingWaveTankSolver {
                 0.0,
                 heave_m,
                 pitch_deg,
-            ]);
+            ];
+            if enable_4dof {
+                row.push(roll_rad.to_degrees());
+                row.push(yaw_drift_rad.to_degrees());
+                row.push((-course_yaw_next).to_degrees());
+            }
+            rows.push(row);
 
             if frame_every > 0 && (step_idx % frame_every == 0 || step_idx == n_steps) {
                 let (vf, wf) = extract_snapshot(&grid)?;
@@ -1998,11 +2401,18 @@ impl SeakeepingWaveTankSolver {
                     step: step_idx,
                     t_s: t_next,
                     cg,
+                    roll_rad,
                     pitch_rad,
+                    yaw_rad: yaw_drift_rad,
+                    course_yaw_rad: course_yaw_next,
+                    ship_xy,
                     heave_m,
                     fx_n: force[0],
+                    fy_n: force[1],
                     fz_n: force[2],
+                    mx_nm: moment[0],
                     my_nm: moment[1],
+                    mz_nm: moment[2],
                     max_co: est_co,
                     field: vf,
                     wave: wf,
@@ -2039,40 +2449,46 @@ impl SeakeepingWaveTankSolver {
         summary.insert("hybrid".into(), 1.0);
         summary.insert("warm_started".into(), if warm_start.is_some() { 1.0 } else { 0.0 });
 
+        let mut columns = vec![
+            "step".into(),
+            "t_s".into(),
+            "water_vol_m3".into(),
+            "kin_energy_j".into(),
+            "fx_n".into(),
+            "fy_n".into(),
+            "fz_n".into(),
+            "mx_nm".into(),
+            "my_nm".into(),
+            "mz_nm".into(),
+            "max_co".into(),
+            "clip_hits".into(),
+            "heave_m".into(),
+            "pitch_deg".into(),
+        ];
+        let mut units = vec![
+            "-".into(),
+            "s".into(),
+            "m^3".into(),
+            "J".into(),
+            "N".into(),
+            "N".into(),
+            "N".into(),
+            "N*m".into(),
+            "N*m".into(),
+            "N*m".into(),
+            "-".into(),
+            "-".into(),
+            "m".into(),
+            "deg".into(),
+        ];
+        if enable_4dof {
+            columns.extend(["roll_deg".into(), "yaw_deg".into(), "course_deg".into()]);
+            units.extend(["deg".into(), "deg".into(), "deg".into()]);
+        }
         let table = TableArtifact {
             title: "Seakeeping Stage-2 Stretched Hybrid Wave Tank History".to_string(),
-            columns: vec![
-                "step".into(),
-                "t_s".into(),
-                "water_vol_m3".into(),
-                "kin_energy_j".into(),
-                "fx_n".into(),
-                "fy_n".into(),
-                "fz_n".into(),
-                "mx_nm".into(),
-                "my_nm".into(),
-                "mz_nm".into(),
-                "max_co".into(),
-                "clip_hits".into(),
-                "heave_m".into(),
-                "pitch_deg".into(),
-            ],
-            units: vec![
-                "-".into(),
-                "s".into(),
-                "m^3".into(),
-                "J".into(),
-                "N".into(),
-                "N".into(),
-                "N".into(),
-                "N*m".into(),
-                "N*m".into(),
-                "N*m".into(),
-                "-".into(),
-                "-".into(),
-                "m".into(),
-                "deg".into(),
-            ],
+            columns,
+            units,
             rows,
             summary,
         };
@@ -2395,31 +2811,102 @@ mod tests {
         for f in &foils {
             f.validate().expect("valid foil");
         }
-        let calm = |_: f64, _: f64, _: f64| (0.0, 0.0, 0.0);
+        let calm = |_: f64, _: f64, _: f64| (0.0, 0.0, 0.0, 0.0);
         let cg0 = [0.0, 0.0, 0.0];
-        let (fx0, fz0, _my0, a33, a35, a55) =
-            eval_subgrid_foils(&foils, 7.6, cg0, cg0, 0.0, 0.0, 0.0, calm);
-        assert!(fx0 > 0.0 && fz0 > 5_000.0 && a33 > 100.0 && a55 > 500.0 && a35.is_finite());
+        let (f0, m0, am0) =
+            eval_subgrid_foils(&foils, 7.6, cg0, cg0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, calm);
+        assert!(f0[0] > 0.0 && f0[2] > 5_000.0 && am0[0] > 100.0 && am0[2] > 100.0 && am0[3] > 500.0);
         // Upward heave velocity vz > 0 must reduce lift (positive heave damping)
-        let (_, fz_up, _, _, _, _) =
-            eval_subgrid_foils(&foils, 7.6, cg0, cg0, 0.0, 0.5, 0.0, calm);
-        assert!(fz_up < fz0, "expected heave damping: fz_up={fz_up} vs fz0={fz0}");
-        // Positive bow-up pitch rate wy > 0 must produce negative restoring pitch moment (positive pitch damping)
-        let (_, _, my_still, _, _, _) =
-            eval_subgrid_foils(&foils, 7.6, cg0, cg0, 0.0, 0.0, 0.0, calm);
-        let (_, _, my_wy, _, _, _) =
-            eval_subgrid_foils(&foils, 7.6, cg0, cg0, 0.0, 0.0, 0.4, calm);
-        assert!(my_wy < my_still, "expected pitch damping: my_wy={my_wy} vs my_still={my_still}");
+        let (f_up, _, _) =
+            eval_subgrid_foils(&foils, 7.6, cg0, cg0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, calm);
+        assert!(f_up[2] < f0[2], "expected heave damping: fz_up={} vs fz0={}", f_up[2], f0[2]);
+        // Positive roll rate wx > 0 must produce negative roll damping moment Mx < 0
+        let (_, m_wx, _) =
+            eval_subgrid_foils(&foils, 7.6, cg0, cg0, 0.0, 0.0, 0.0, 0.0, 0.4, 0.0, 0.0, calm);
+        assert!(m_wx[0] < m0[0] - 500.0, "expected roll damping: mx_wx={} vs mx0={}", m_wx[0], m0[0]);
+        // Positive bow-up pitch rate wy > 0 must produce negative restoring pitch moment
+        let (_, m_wy, _) =
+            eval_subgrid_foils(&foils, 7.6, cg0, cg0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.4, 0.0, calm);
+        assert!(m_wy[1] < m0[1], "expected pitch damping: my_wy={} vs my0={}", m_wy[1], m0[1]);
         // Smooth breach taper: near surface (1 mm submerged) lift is near zero, fully breached is exact zero
-        let (_, fz_skim, _, a33_skim, _, _) =
-            eval_subgrid_foils(&foils, 7.6, [0.0, 0.0, 1.049], cg0, 0.0, 0.0, 0.0, calm);
-        assert!(fz_skim < 0.01 * fz0 && a33_skim < 0.01 * a33);
-        let (fx_air, fz_air, my_air, a33_air, a35_air, a55_air) =
-            eval_subgrid_foils(&foils, 7.6, [0.0, 0.0, 1.5], cg0, 0.0, 0.0, 0.0, calm);
-        assert_eq!((fx_air, fz_air, my_air, a33_air, a35_air, a55_air), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+        let (f_skim, _, am_skim) = eval_subgrid_foils(
+            &foils,
+            7.6,
+            [0.0, 0.0, 1.049],
+            cg0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            calm,
+        );
+        assert!(f_skim[2] < 0.01 * f0[2] && am_skim[0] < 0.01 * am0[0]);
+        let (f_air, m_air, am_air) = eval_subgrid_foils(
+            &foils,
+            7.6,
+            [0.0, 0.0, 1.5],
+            cg0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            calm,
+        );
+        assert_eq!((f_air, m_air, am_air), ([0.0; 3], [0.0; 3], [0.0; 5]));
         // Positive upward wave orbital velocity increases foil AoA and lift
-        let (_, fz_wave_up, _, _, _, _) =
-            eval_subgrid_foils(&foils, 7.6, cg0, cg0, 0.0, 0.0, 0.0, |_, _, _| (0.0, 0.0, 0.35));
-        assert!(fz_wave_up > fz0, "expected wave orbital lift excitation");
+        let (f_wup, _, _) = eval_subgrid_foils(
+            &foils,
+            7.6,
+            cg0,
+            cg0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            |_, _, _| (0.0, 0.0, 0.0, 0.35),
+        );
+        assert!(f_wup[2] > f0[2], "expected wave orbital lift excitation");
+        // Relative-wind basis: steady nose-down pitch (-3 deg with +4.5/+5.5 deg incidence)
+        // must still produce strictly positive drag Fx > 0 (never spurious negative thrust).
+        let (f_nd, _, _) = eval_subgrid_foils(
+            &foils,
+            7.6,
+            cg0,
+            cg0,
+            0.0,
+            (-3.0_f64).to_radians(),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            calm,
+        );
+        assert!(f_nd[0] > 0.0 && f_nd[2] > 0.0, "expected positive drag/lift at nose-down pitch: {f_nd:?}");
+    }
+
+    #[test]
+    fn turn_maneuver_kinematics_is_c2_and_exact_integral() {
+        assert_eq!(turn_maneuver_kinematics(90.0, 4.0, 9.0, 3.5), (0.0, 0.0));
+        let (psi_end, r_end) = turn_maneuver_kinematics(90.0, 4.0, 9.0, 13.5);
+        assert!((psi_end + std::f64::consts::FRAC_PI_2).abs() < 1.0e-12);
+        assert_eq!(r_end, 0.0);
+        let dt = 1.0e-5;
+        for &t in &[4.5, 6.2, 8.5, 11.1] {
+            let (_, r) = turn_maneuver_kinematics(90.0, 4.0, 9.0, t);
+            let (pp, _) = turn_maneuver_kinematics(90.0, 4.0, 9.0, t + dt);
+            let (pm, _) = turn_maneuver_kinematics(90.0, 4.0, 9.0, t - dt);
+            let dpsi_dt = (pp - pm) / (2.0 * dt);
+            assert!((dpsi_dt - r).abs() < 1.0e-8, "dpsi/dt={dpsi_dt} != r={r}");
+        }
     }
 }

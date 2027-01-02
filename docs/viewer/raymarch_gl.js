@@ -170,7 +170,7 @@ export class WebGLSdfRaymarcher {
       'uVolDims', 'uVolOrigin', 'uVolSpacing', 'uVolParams',
       'uRibbonTex', 'uRibbonParams', 'uRibbonBoxMin', 'uRibbonBoxMax',
       'uWakeParams', 'uWakeExtra', 'uStrutX',
-      'uEnvParams', 'uEnvStyle',
+      'uEnvParams', 'uEnvStyle', 'uEnvPose',
     ];
     this.u = {};
     for (const name of uniformNames) {
@@ -747,11 +747,22 @@ export class WebGLSdfRaymarcher {
       const buoyRadius = env.buoyRadius ?? Math.max(0.075, Math.min(0.135, 0.034 * hullScale));
       const shoreDist = env.shoreDist ?? Math.max(21.5 * hullScale, 55.0);
       const shoreHeight = env.shoreHeight ?? Math.max(1.85 * hullScale, 5.2);
-      gl.uniform4f(u.uEnvParams, 1.0, env.speedMps ?? 1.5, opts.simTime ?? 0.0, buoyLaneY);
+      const speedMps = env.speedMps ?? 1.5;
+      const simTime = opts.simTime ?? 0.0;
+      const courseYaw = Number.isFinite(env.courseYawRad) ? env.courseYawRad : 0.0;
+      const shipX = Array.isArray(env.shipXY) && Number.isFinite(env.shipXY[0])
+        ? env.shipXY[0]
+        : -speedMps * simTime;
+      const shipY = Array.isArray(env.shipXY) && Number.isFinite(env.shipXY[1])
+        ? env.shipXY[1]
+        : 0.0;
+      gl.uniform4f(u.uEnvParams, 1.0, speedMps, simTime, buoyLaneY);
       gl.uniform4f(u.uEnvStyle, buoySpacing, buoyRadius, shoreDist, shoreHeight);
+      gl.uniform4f(u.uEnvPose, Math.cos(courseYaw), Math.sin(courseYaw), shipX, shipY);
     } else {
       gl.uniform4f(u.uEnvParams, 0, 0, 0, 3.0);
       gl.uniform4f(u.uEnvStyle, 6.0, 0.14, 60.0, 10.0);
+      gl.uniform4f(u.uEnvPose, 1.0, 0.0, 0.0, 0.0);
     }
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);

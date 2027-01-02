@@ -136,6 +136,7 @@ uniform vec2  uStrutX;        // body-frame x of up to 2 surface-piercing struts
 // --- Optional Distant Shoreline & Floating Channel Buoys (motion reference) ---
 uniform vec4  uEnvParams;     // (enabled, speedMps, simTime, buoyLaneY)
 uniform vec4  uEnvStyle;      // (buoySpacing, buoyRadius, shoreDist, shoreHeight)
+uniform vec4  uEnvPose;       // (cos(courseYaw), sin(courseYaw), shipX_earth, shipY_earth)
 
 const float PI = 3.14159265358979323846;
 const float TWO_PI = 6.28318530717958647692;
@@ -1908,13 +1909,18 @@ bool evalDistantShoreline(
   outCol = vec3(0.0);
   outT = 1e9;
   if (uEnvParams.x < 0.5 || uShowWater == 0 || uMode != 0) return false;
-  if (abs(rd.y) < 0.015) return false;
 
-  float speed = uEnvParams.y;
-  float tSim = uEnvParams.z;
+  // Rotate view ray into Earth-aligned horizon frame so coastline & lighthouses swing as craft turns
+  float cH = uEnvPose.x;
+  float sH = uEnvPose.y;
+  vec3 roE = vec3(ro.x * cH - ro.y * sH, ro.x * sH + ro.y * cH, ro.z);
+  vec3 rdE = vec3(rd.x * cH - rd.y * sH, rd.x * sH + rd.y * cH, rd.z);
+  if (abs(rdE.y) < 0.015) return false;
+
+  float shipX = uEnvPose.z;
   float shoreDist = max(uEnvStyle.z, 25.0);
   float shoreH = max(uEnvStyle.w, 4.0);
-  float side = (rd.y > 0.0) ? 1.0 : -1.0;
+  float side = (rdE.y > 0.0) ? 1.0 : -1.0;
   // Closer starboard coast (in default camera view), slightly more distant port shore across the bay
   float yNear = side * ((side > 0.0) ? shoreDist : shoreDist * 1.45);
   float yFar  = side * ((side > 0.0) ? shoreDist * 1.95 : shoreDist * 2.55);
@@ -1923,12 +1929,12 @@ bool evalDistantShoreline(
   float fogScale = max(36.0 * sceneScale, 65.0);
 
   // Layer 1: Near coastal bluffs + rocky shoreline + periodic white headland daymark tower
-  float t1 = (yNear - ro.y) / rd.y;
+  float t1 = (yNear - roE.y) / rdE.y;
   if (t1 > 2.0 && t1 < tLimit) {
-    float z1 = ro.z + rd.z * t1;
+    float z1 = roE.z + rdE.z * t1;
     if (z1 >= -0.05) {
-      float xW = ro.x + rd.x * t1;
-      float xEarth = xW - speed * tSim + ((side < 0.0) ? 41.0 : 0.0);
+      float xW = roE.x + rdE.x * t1;
+      float xEarth = xW + shipX + ((side < 0.0) ? 41.0 : 0.0);
       float freqScale = 75.0 / max(shoreDist, 25.0);
       float xShape = xEarth * freqScale;
       float hNear = coastalHeightNear(xShape, shoreH);
@@ -1988,12 +1994,12 @@ bool evalDistantShoreline(
   }
 
   // Layer 2: Higher misty coastal hills behind the near bluffs for deep parallax
-  float t2 = (yFar - ro.y) / rd.y;
+  float t2 = (yFar - roE.y) / rdE.y;
   if (t2 > 2.0 && t2 < tLimit) {
-    float z2 = ro.z + rd.z * t2;
+    float z2 = roE.z + rdE.z * t2;
     if (z2 >= -0.05) {
-      float xW2 = ro.x + rd.x * t2;
-      float xEarth2 = xW2 - speed * tSim + ((side < 0.0) ? -29.0 : 17.0);
+      float xW2 = roE.x + rdE.x * t2;
+      float xEarth2 = xW2 + shipX + ((side < 0.0) ? -29.0 : 17.0);
       float freqScale2 = 75.0 / max(shoreDist, 25.0);
       float xShape2 = xEarth2 * freqScale2;
       float hFar = coastalHeightFar(xShape2, shoreH);
@@ -2113,28 +2119,45 @@ bool traceChannelBuoys(
   float R = max(uEnvStyle.y, 0.08);
   float radBound = 4.35 * R;
   float maxBuoyT = min(tLimit, max(90.0, 26.0 * yLane));
+  float cH = uEnvPose.x;
+  float sH = uEnvPose.y;
+  float shipX = uEnvPose.z;
+  float shipY = uEnvPose.w;
+  bool turningMode = abs(sH) > 1e-4 || abs(shipY) > 1e-4;
+  // Ray in Earth frame (xE, yE) for Earth-anchored sea buoys when craft turns
+  vec3 roE = vec3(shipX + ro.x * cH - ro.y * sH, shipY + ro.x * sH + ro.y * cH, ro.z);
+  vec3 rdE = vec3(rd.x * cH - rd.y * sH, rd.x * sH + rd.y * cH, rd.z);
+  float laneStep = 2.0 * yLane;
+  float baseLaneIdx = turningMode ? floor((shipY - yLane) / laneStep + 0.5) : 0.0;
+  int nLanes = turningMode ? 3 : 2;
 
   bool hitAny = false;
 
-  for (int lane = 0; lane < 2; lane++) {
-    bool isStbd = (lane == 1);
-    float by = isStbd ? yLane : -yLane;
+  for (int lane = 0; lane < 3; lane++) {
+    if (lane >= nLanes) break;
+    float byE = turningMode ? ((baseLaneIdx + float(lane - 1)) * laneStep + yLane) : ((lane == 1) ? yLane : -yLane);
+    bool isStbd = turningMode ? (mod(abs(baseLaneIdx + float(lane - 1)), 2.0) < 0.5) : (lane == 1);
     float xOff = isStbd ? (0.5 * spacing) : 0.0;
 
-    float xCenter;
-    if (abs(rd.y) > 0.025) {
-      float tCross = (by - ro.y) / rd.y;
+    float xCenterE;
+    if (abs(rdE.y) > 0.025) {
+      float tCross = (byE - roE.y) / rdE.y;
       if (tCross < -radBound || tCross > maxBuoyT + radBound) continue;
-      xCenter = ro.x + rd.x * max(tCross, 0.0);
+      xCenterE = roE.x + rdE.x * max(tCross, 0.0);
     } else {
-      if (abs(ro.y - by) > radBound) continue;
-      xCenter = ro.x + rd.x * 8.0;
+      if (abs(roE.y - byE) > radBound) continue;
+      xCenterE = roE.x + rdE.x * 8.0;
     }
 
-    float k0 = floor((xCenter - xOff - speed * tSim) / spacing + 0.5);
+    float k0 = floor((xCenterE - xOff) / spacing + 0.5);
     for (int dk = -2; dk <= 2; dk++) {
       float k = k0 + float(dk);
-      float bx = k * spacing + xOff + speed * tSim;
+      float bxE = k * spacing + xOff;
+      // Map Earth-anchored buoy (bxE, byE) into current boat-frame (bx, by)
+      float dxE = bxE - shipX;
+      float dyE = byE - shipY;
+      float bx =  cH * dxE + sH * dyE;
+      float by = -sH * dxE + cH * dyE;
       float etaB = hasWaveField ? sampleWaveEta(bx, by) : 0.0;
       float bob = 0.07 * R * sin(2.4 * tSim + k * 2.13 + float(lane) * 1.7);
       vec3 bOrg = vec3(bx, by, etaB + bob);

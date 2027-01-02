@@ -59,6 +59,10 @@ pub struct SequenceFrameEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mz_nm: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub course_yaw_rad: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship_xy: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_co: Option<f64>,
     #[serde(default)]
     pub field_json: Option<String>,
@@ -181,6 +185,50 @@ impl SnapshotRecorder {
         field: &VolumeFieldArtifact,
         wave: Option<&WaveFieldArtifact>,
     ) -> Result<(), String> {
+        self.record_with_telemetry_6dof(
+            step,
+            t_s,
+            z_ref,
+            cg,
+            0.0,
+            pitch_rad,
+            0.0,
+            None,
+            None,
+            fx_n,
+            None,
+            fz_n,
+            None,
+            my_nm,
+            None,
+            max_co,
+            field,
+            wave,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_with_telemetry_6dof(
+        &mut self,
+        step: usize,
+        t_s: f64,
+        z_ref: f64,
+        cg: [f64; 3],
+        roll_rad: f64,
+        pitch_rad: f64,
+        yaw_rad: f64,
+        course_yaw_rad: Option<f64>,
+        ship_xy: Option<[f64; 2]>,
+        fx_n: Option<f64>,
+        fy_n: Option<f64>,
+        fz_n: Option<f64>,
+        mx_nm: Option<f64>,
+        my_nm: Option<f64>,
+        mz_nm: Option<f64>,
+        max_co: Option<f64>,
+        field: &VolumeFieldArtifact,
+        wave: Option<&WaveFieldArtifact>,
+    ) -> Result<(), String> {
         let stem = format!("step_{step:05}");
         let base = self.dir.join(&stem);
         let field_path = field.write_laminate(&base)?;
@@ -208,17 +256,19 @@ impl SnapshotRecorder {
             z_ref,
             cg,
             pivot: [0.0; 3],
-            quat: Some(euler_zyx_to_quat(0.0, pitch_rad, 0.0)),
-            roll_rad: 0.0,
+            quat: Some(euler_zyx_to_quat(roll_rad, pitch_rad, yaw_rad)),
+            roll_rad,
             pitch_rad,
-            yaw_rad: 0.0,
+            yaw_rad,
             demihull_offset: 0.0,
             fx_n,
-            fy_n: None,
+            fy_n,
             fz_n,
-            mx_nm: None,
+            mx_nm,
             my_nm,
-            mz_nm: None,
+            mz_nm,
+            course_yaw_rad,
+            ship_xy,
             max_co,
             field_json: Some(field_rel),
             wave_json: wave_rel,
@@ -741,15 +791,22 @@ impl<'a> FrameCaptureSink<'a> {
 
     pub fn push_tank_frame(&mut self, snap: &WaveTankFrameSnapshot) -> Result<(), String> {
         if let Some(rec) = self.recorder.as_mut() {
-            rec.record_with_telemetry(
+            rec.record_with_telemetry_6dof(
                 snap.step,
                 snap.t_s,
                 0.0,
                 snap.cg,
+                snap.roll_rad,
                 snap.pitch_rad,
+                snap.yaw_rad,
+                Some(snap.course_yaw_rad),
+                Some(snap.ship_xy),
                 Some(snap.fx_n),
+                Some(snap.fy_n),
                 Some(snap.fz_n),
+                Some(snap.mx_nm),
                 Some(snap.my_nm),
+                Some(snap.mz_nm),
                 Some(snap.max_co),
                 &snap.field,
                 Some(&snap.wave),
@@ -771,7 +828,7 @@ impl<'a> FrameCaptureSink<'a> {
             });
         }
         if let Some(wr) = self.writer.as_mut() {
-            let (w, h, rgb) = render_frame_rgb(
+            let (w, h, rgb) = render_frame_rgb_6dof(
                 self.layout,
                 self.renderer,
                 self.brick,
@@ -780,7 +837,9 @@ impl<'a> FrameCaptureSink<'a> {
                 Some(&snap.field),
                 Some(&snap.wave),
                 snap.cg,
-                snap.pitch_rad,
+                self.sdf_opts.pivot,
+                euler_zyx_to_quat(snap.roll_rad, snap.pitch_rad, snap.yaw_rad),
+                self.sdf_opts.demihull_offset,
             )?;
             wr.push_frame(w, h, rgb)?;
         }

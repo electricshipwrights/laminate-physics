@@ -351,6 +351,8 @@ function buildPaneRenderOptions(c, trace, paneEl, simT, override = {}) {
             enabled: true,
             speedMps: envSpeed,
             ...(c?.envMotion ?? {}),
+            courseYawRad: sample?.courseYawRad ?? 0.0,
+            shipXY: sample?.shipXY ?? null,
           }
         : null,
       simTime: isSweep ? (state.envTravelDist / Math.max(envSpeed, 0.1)) : simT,
