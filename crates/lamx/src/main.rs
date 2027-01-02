@@ -44,7 +44,8 @@ use lam_sdf::{MeshSdfBaker, SDF_GUIDE_MD, SdfBakeConfig};
 use lam_seakeeping::{
     HullRollOptSolver, IrregularSeaConfig, RollOptConfig, RollPhysConfig, SEAKEEPING_GUIDE_MD,
     SeakeepingWaveTankSolver, StretchedTankGrid, StretchedWaveTankConfig, StripOptConfig,
-    StripPolarConfig, StripSeakeepingSolver, StripVesselSpec, VofWarmStart, WaveTankConfig,
+    StripPolarConfig, StripSeakeepingSolver, StripVesselSpec, SubgridFoilSpec, VofWarmStart,
+    WaveTankConfig,
     WaveTankHullKind, WaveTankIrregularSeaSpec, WaveTankWaveSpec, estimate_brick_dimensions, measure_settling_step, project_hullwave_to_vof_ic,
     seakeeping_strip_gen as strip_gen,
 };
@@ -1220,6 +1221,12 @@ enum SeakeepingCmd {
         /// Optional core longitudinal spacing `dx_core` [m] when `--stretched` is set (auto-sized from brick if omitted).
         #[arg(long)]
         dx_core: Option<f64>,
+        /// Optional cosine forward-speed startup ramp duration [s] when `--stretched` is set (0 -> `--speed`).
+        #[arg(long, default_value_t = 0.0)]
+        speed_ramp_t: f64,
+        /// Optional JSON file of sub-grid 3D lifting-line hydrofoils (`[{span, chord, x_center, z_sub, alpha_deg}]`, `+x = bow`) coupled into stretched VOF 2-DOF FSI.
+        #[arg(long)]
+        tfoil_spec: Option<PathBuf>,
         #[arg(short, long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -4959,6 +4966,8 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
             ny,
             nz,
             dx_core,
+            speed_ramp_t,
+            tfoil_spec,
             out,
             csv,
             vtr,
@@ -5067,7 +5076,12 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                 vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
 
             let tank_run_res = (|| -> Result<_, String> {
-                let stretched_setup = if stretched {
+                if !stretched && (speed_ramp_t != 0.0 || tfoil_spec.is_some()) {
+                return Err(
+                    "`--speed-ramp-t` and `--tfoil-spec` require `--stretched`".to_string()
+                );
+            }
+            let stretched_setup = if stretched {
                     let brick_art = brick_for_render.as_ref().ok_or_else(|| {
                         "`--stretched` Stage-2 hybrid wave tank requires `--brick <hull.sdf>`"
                             .to_string()
@@ -5079,6 +5093,21 @@ fn run_seakeeping(backend: BackendArg, json_mode: bool, cmd: SeakeepingCmd) -> R
                     );
                     scfg.use_pcg = pcg;
                     scfg.tare_static = !no_tare;
+                    if !speed_ramp_t.is_finite() || speed_ramp_t < 0.0 {
+                        return Err(format!(
+                            "`--speed-ramp-t` must be finite and >= 0 (got {speed_ramp_t})"
+                        ));
+                    }
+                    scfg.speed_ramp_t = speed_ramp_t;
+                    if let Some(ref tf_path) = tfoil_spec {
+                        let raw = std::fs::read_to_string(tf_path)
+                            .map_err(|e| format!("read {}: {e}", tf_path.display()))?;
+                        scfg.tfoils = serde_json::from_str::<Vec<SubgridFoilSpec>>(&raw)
+                            .map_err(|e| format!("parse {}: {e}", tf_path.display()))?;
+                        for foil in &scfg.tfoils {
+                            foil.validate()?;
+                        }
+                    }
                     scfg.wave = WaveTankWaveSpec {
                         amp_m: eff_wave_amp,
                         wavelength_m: wave_len,

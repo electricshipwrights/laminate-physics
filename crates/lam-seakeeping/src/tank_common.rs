@@ -13,12 +13,13 @@ unsafe extern "C" {
 }
 
 #[cfg(target_os = "macos")]
-struct AutoreleasePool(*mut std::ffi::c_void);
+pub(crate) struct AutoreleasePool(*mut std::ffi::c_void);
 
 #[cfg(target_os = "macos")]
 impl AutoreleasePool {
     #[inline]
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
+        #[link(name = "objc")]
         unsafe extern "C" {
             fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
         }
@@ -30,6 +31,7 @@ impl AutoreleasePool {
 impl Drop for AutoreleasePool {
     #[inline]
     fn drop(&mut self) {
+        #[link(name = "objc")]
         unsafe extern "C" {
             fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);
         }
@@ -38,12 +40,12 @@ impl Drop for AutoreleasePool {
 }
 
 #[cfg(not(target_os = "macos"))]
-struct AutoreleasePool;
+pub(crate) struct AutoreleasePool;
 
 #[cfg(not(target_os = "macos"))]
 impl AutoreleasePool {
     #[inline]
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self
     }
 }
@@ -321,6 +323,32 @@ impl SkWaveForcing {
         wy_cur: f64,
         suppress_regular_if_irreg: bool,
     ) -> SkCfg {
+        self.pack_cfg_with_travel(
+            u_val,
+            u_val * t_s,
+            w_amp_val,
+            t_s,
+            cg_cur,
+            pitch,
+            vz_cur,
+            wy_cur,
+            suppress_regular_if_irreg,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn pack_cfg_with_travel(
+        &self,
+        u_val: f64,
+        travel_x: f64,
+        w_amp_val: f64,
+        t_s: f64,
+        cg_cur: [f64; 3],
+        pitch: f64,
+        vz_cur: f64,
+        wy_cur: f64,
+        suppress_regular_if_irreg: bool,
+    ) -> SkCfg {
         let ramp = if self.ramp_s > 1.0e-6 {
             (t_s / self.ramp_s).clamp(0.0, 1.0)
         } else {
@@ -331,8 +359,7 @@ impl SkWaveForcing {
         } else {
             (w_amp_val * ramp) as f32
         };
-        let ome = self.w_om0 + (self.w_kx as f64) * u_val;
-        let phase = (ome * t_s) as f32;
+        let phase = (self.w_om0 * t_s + (self.w_kx as f64) * travel_x) as f32;
         pack_sk_cfg(
             self.dt,
             self.dx_ref,
@@ -353,12 +380,91 @@ impl SkWaveForcing {
     }
 
     pub fn pack_sea(&self, u_inf: f64, t_s: f64) -> SkSea {
-        pack_sk_sea(
+        self.pack_sea_with_travel(u_inf * t_s, t_s)
+    }
+
+    pub fn pack_sea_with_travel(&self, travel_x: f64, t_s: f64) -> SkSea {
+        pack_sk_sea_with_travel(
             self.jonswap_comps.as_deref(),
             self.irregular_sea.as_ref(),
-            u_inf,
+            travel_x,
             t_s,
         )
+    }
+
+    /// Evaluates linear Airy incident wave surface elevation `eta` and orbital velocities
+    /// `(u_orb, w_orb)` at world point `(x, y, z)` matching `SkCfg`/`SkSea` wave forcing.
+    pub fn eval_kinematics(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        w_amp_val: f64,
+        travel_x: f64,
+        t_s: f64,
+        suppress_regular_if_irreg: bool,
+    ) -> (f64, f64, f64) {
+        let h = (self.water_depth as f64).max(0.05);
+        let mut eta = 0.0;
+        let mut u_orb = 0.0;
+        let mut w_orb = 0.0;
+
+        let eval_comp = |amp: f64, kx: f64, ky: f64, om0: f64, phase: f64| -> (f64, f64, f64) {
+            if amp.abs() <= 1.0e-12 {
+                return (0.0, 0.0, 0.0);
+            }
+            let k = (kx * kx + ky * ky).sqrt();
+            if k <= 1.0e-9 {
+                return (0.0, 0.0, 0.0);
+            }
+            let psi = kx * x + ky * y - phase;
+            let (sp, cp) = psi.sin_cos();
+            let e_i = amp * cp;
+            let sz = (z.min(0.0) + h).clamp(0.0, h);
+            let kh = (k * h).min(50.0);
+            let ep = (k * (sz - h)).exp();
+            let em = (-k * (sz + h)).exp();
+            let e0 = (-2.0 * kh).exp();
+            let inv_den = 1.0 / (1.0 - e0).max(1.0e-6);
+            let a_om = amp * om0;
+            let u_h = a_om * (ep + em) * inv_den * cp * (kx / k);
+            let w_v = a_om * (ep - em) * inv_den * sp;
+            (e_i, u_h, w_v)
+        };
+
+        if let (Some(comps), Some(spec)) = (self.jonswap_comps.as_deref(), self.irregular_sea.as_ref()) {
+            let ramp = if spec.ramp_s > 1.0e-6 {
+                (t_s / spec.ramp_s).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            for c in comps {
+                let phase = c.omega0 * t_s + c.kx * travel_x + c.eps;
+                let (e_i, u_i, w_i) = eval_comp(c.amp * ramp, c.kx, c.ky, c.omega0, phase);
+                eta += e_i;
+                u_orb += u_i;
+                w_orb += w_i;
+            }
+        }
+        if !(suppress_regular_if_irreg && self.jonswap_comps.is_some()) && w_amp_val.abs() > 1.0e-12 {
+            let ramp = if self.ramp_s > 1.0e-6 {
+                (t_s / self.ramp_s).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let phase = self.w_om0 * t_s + (self.w_kx as f64) * travel_x;
+            let (e_i, u_i, w_i) = eval_comp(
+                w_amp_val * ramp,
+                self.w_kx as f64,
+                self.w_ky as f64,
+                self.w_om0,
+                phase,
+            );
+            eta += e_i;
+            u_orb += u_i;
+            w_orb += w_i;
+        }
+        (eta, u_orb, w_orb)
     }
 }
 
@@ -527,10 +633,10 @@ pub fn pack_sk_cfg(
     }
 }
 
-pub(crate) fn pack_sk_sea(
+pub(crate) fn pack_sk_sea_with_travel(
     comps: Option<&[JonswapComp]>,
     spec: Option<&WaveTankIrregularSeaSpec>,
-    u_inf: f64,
+    travel_x: f64,
     t_s: f64,
 ) -> SkSea {
     let (Some(comps), Some(spec)) = (comps, spec) else {
@@ -543,8 +649,7 @@ pub(crate) fn pack_sk_sea(
     };
     let mut arr = [sk::Tuple2_13::default(); 32];
     for (slot, c) in arr.iter_mut().zip(comps.iter()) {
-        let ome = c.omega0 + c.kx * u_inf;
-        let phase = ome * t_s + c.eps;
+        let phase = c.omega0 * t_s + c.kx * travel_x + c.eps;
         *slot = sk::Tuple2_13 {
             _1: sk::Tuple2_14 {
                 _1: (c.amp * ramp) as f32,

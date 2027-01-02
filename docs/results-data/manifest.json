@@ -1,5 +1,5 @@
 {
-  "version": 16,
+  "version": 17,
   "generatedBy": "lamx",
   "backend": "Apple M4 Max (Metal / CPU)",
   "bricks": {
@@ -79,7 +79,7 @@
   "cases": [
     {
       "id": "nootka-hullwave",
-      "title": "Nootka Princess Kelvin Wake (20 t, 3\u20138 m/s Speed Sweep)",
+      "title": "Nootka Princess Kelvin Wake (20 t, 3–8 m/s Speed Sweep)",
       "shortTitle": "Nootka Kelvin Wake",
       "category": "hullwave",
       "categoryLabel": "HullWave",
@@ -100,35 +100,35 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Steady nonlinear sigma-grid potential flow with free 2-DOF sinkage, bow-up running trim, and dry-transom ventilation on the full-scale 13.1 m (43 ft) Nootka Princess cruiser (20.0 t) swept across 6 speeds from U = 3.0 to 8.0 m/s (5.8\u201315.6 kt, Fn = 0.28\u20130.75). Drag the Speed slider at right (or the drag curve below) to watch the cruiser squat -133 mm into its hull-speed hump wave at 6 m/s, ventilate its transom, and climb out onto a 94\u2013100% dry transom at 7\u20138 m/s.",
+      "summary": "Steady nonlinear sigma-grid potential flow with free 2-DOF sinkage, bow-up running trim, and dry-transom ventilation on the full-scale 13.1 m (43 ft) Nootka Princess cruiser (20.0 t) swept across 6 speeds from U = 3.0 to 8.0 m/s (5.8–15.6 kt, Fn = 0.28–0.75). Drag the Speed slider at right (or the drag curve below) to watch the cruiser squat -133 mm into its hull-speed hump wave at 6 m/s, ventilate its transom, and climb out onto a 94–100% dry transom at 7–8 m/s.",
       "reproCommand": "lamx hullwave steady nootka_20t.json --mesh nootka_20t.stl --speed 7.0 --depth 25.0 --cells-per-len 24 --nz 8 --yaw180 --transom-mode auto --free-2dof --mass 20000 --wetted-area 49.49 --length 11.73 --wave-out nootka_hw",
       "metrics": [
         {
           "label": "Vessel / displacement",
-          "value": "13.13 \u00d7 4.44 m (L_wl 11.73 m, T 1.12 m) \u00b7 20.0 t"
+          "value": "13.13 × 4.44 m (L_wl 11.73 m, T 1.12 m) · 20.0 t"
         },
         {
           "label": "Speed sweep / Fn",
-          "value": "3.0\u20138.0 m/s (5.8\u201315.6 kt \u00b7 Fn = 0.28\u20130.75)"
+          "value": "3.0–8.0 m/s (5.8–15.6 kt · Fn = 0.28–0.75)"
         },
         {
           "label": "Drag at 7 m/s (3..8)",
-          "value": "R_T 16.5 kN (115.6 kW) \u00b7 sweep 2.45..16.5 kN"
+          "value": "R_T 16.5 kN (115.6 kW) · sweep 2.45..16.5 kN"
         },
         {
           "label": "2-DOF squat / trim",
-          "value": "-39.2 mm squat \u00b7 +1.78\u00b0 bow-up \u00b7 94% dry transom"
+          "value": "-39.2 mm squat · +1.78° bow-up · 94% dry transom"
         },
         {
-          "label": "Free surface \u03b7",
-          "value": "-183 to +105 mm (RMS 1.4e-5 m \u00b7 61 iters)"
+          "label": "Free surface η",
+          "value": "-183 to +105 mm (RMS 1.4e-5 m · 61 iters)"
         }
       ],
       "tableRow": {
         "geometry": "Nootka Princess 13.1 m (20 t)",
         "regime": "U = 7.0 m/s (13.6 kt), Fn = 0.65, 2-DOF",
-        "keyResult": "R_T = 16.5 kN (115.7 kW), trim +1.78\u00b0",
-        "grid": "43\u00d722\u00d78 \u03c3-grid"
+        "keyResult": "R_T = 16.5 kN (115.7 kW), trim +1.78°",
+        "grid": "43×22×8 σ-grid"
       },
       "wakeFx": {
         "speedMps": 7.0,
@@ -145,7 +145,7 @@
         "shoreDist": 240.0,
         "shoreHeight": 28.0
       },
-      "runtimeNote": "6 speeds (3..8 m/s) in 27.1 s \u00b7 5.8 s at 7 m/s",
+      "runtimeNote": "6 speeds (3..8 m/s) in 27.1 s · 5.8 s at 7 m/s",
       "speedSweep": {
         "defaultSpeedMps": 7.0,
         "points": [
@@ -218,7 +218,7 @@
         ]
       },
       "compareWith": "nootka-hullwave-bulb",
-      "compareLabel": "Compare: @grad Bulbous Bow \u21c4",
+      "compareLabel": "Compare: @grad Bulbous Bow ⇄",
       "cameraAnchor": {
         "center": [
           -1.45,
@@ -230,10 +230,10 @@
     },
     {
       "id": "nootka-hullwave-bulb",
-      "title": "Nootka Princess @grad Bulbous Bow (20 t, -26% Drag, 3\u20138 m/s A/B)",
+      "title": "Nootka Princess @grad Bulbous Bow (20 t, -26% Drag, 3–8 m/s A/B)",
       "shortTitle": "Nootka @grad Bulb",
       "category": "hullwave",
-      "categoryLabel": "HullWave \u00b7 @grad A/B",
+      "categoryLabel": "HullWave · @grad A/B",
       "solver": "lamx hullwave opt --bulb",
       "kind": "steady",
       "brickId": "nootka_20t_bulb",
@@ -246,9 +246,9 @@
       "solveWallS": 17.27,
       "simDurationS": 0.0,
       "tankWidthM": 20.0,
-      "runtimeNote": "19 L-BFGS-B iters (FD err 7.8e-05) \u00b7 6-speed sweep 3..8 m/s",
+      "runtimeNote": "19 L-BFGS-B iters (FD err 7.8e-05) · 6-speed sweep 3..8 m/s",
       "compareWith": "nootka-hullwave",
-      "compareLabel": "Compare: Baseline Nootka \u21c4",
+      "compareLabel": "Compare: Baseline Nootka ⇄",
       "cameraAnchor": {
         "center": [
           -1.45,
@@ -265,39 +265,39 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Reverse-mode @grad L-BFGS-B hull + Kracht bulbous-bow SDF optimization on the 13.1 m Nootka Princess at 20.0 t displacement and U = 7.0 m/s (dry-transom + live ITTC-78 wetted-area friction adjoint, 19 iterations in 28.6 s, central-FD max rel err 7.8e-5 across all 6 shape & bulb parameters). The optimizer sculpts a streamlined submerged bow bulb (r = 0.39 m, protruding 0.60 m ahead of the waterline stem at z = -0.37 m) and refines forebody shoulders; verified independently in the high-res M6 WLS steady solver at exact 20.00 t displacement, it slashes wave drag by 31.1% and total drag by 26.1% at 7 m/s (115.6 \u2192 85.5 kW, saving 30.1 kW) and beats the baseline at every speed from 3 to 8 m/s. Open Side-by-side and orbit Under Keel to compare the sculpted bulbous bow against baseline Nootka.",
+      "summary": "Reverse-mode @grad L-BFGS-B hull + Kracht bulbous-bow SDF optimization on the 13.1 m Nootka Princess at 20.0 t displacement and U = 7.0 m/s (dry-transom + live ITTC-78 wetted-area friction adjoint, 19 iterations in 28.6 s, central-FD max rel err 7.8e-5 across all 6 shape & bulb parameters). The optimizer sculpts a streamlined submerged bow bulb (r = 0.39 m, protruding 0.60 m ahead of the waterline stem at z = -0.37 m) and refines forebody shoulders; verified independently in the high-res M6 WLS steady solver at exact 20.00 t displacement, it slashes wave drag by 31.1% and total drag by 26.1% at 7 m/s (115.6 → 85.5 kW, saving 30.1 kW) and beats the baseline at every speed from 3 to 8 m/s. Open Side-by-side and orbit Under Keel to compare the sculpted bulbous bow against baseline Nootka.",
       "reproCommand": "lamx hullwave opt nootka_20t_fwdx.json --speed 7.0 --free-2dof --mass 20000 --length 11.73 --depth 25.0 --cells-per-len 12 --nz 6 --bulb --transom-x -4.2 --max-morph 0.18 --reg-weight 40 --max-iters 18 --check-fd -o nootka_20t_bulb",
       "metrics": [
         {
           "label": "@grad bulb opt (7 m/s)",
-          "value": "28.6 s (19 L-BFGS-B iters \u00b7 FD rel err 7.8e-05)"
+          "value": "28.6 s (19 L-BFGS-B iters · FD rel err 7.8e-05)"
         },
         {
           "label": "Sculpted Kracht bulb",
-          "value": "r = 0.39 m \u00b7 +0.60 m protrude \u00b7 z = -0.37 m"
+          "value": "r = 0.39 m · +0.60 m protrude · z = -0.37 m"
         },
         {
           "label": "Verified 20 t hydrostatics",
-          "value": "20.005 t disp (+0.02%) \u00b7 S_wet 50.25 m\u00b2 (+1.5%)"
+          "value": "20.005 t disp (+0.02%) · S_wet 50.25 m² (+1.5%)"
         },
         {
           "label": "Drag at 7 m/s (vs base)",
-          "value": "Rw 9.59 kN (-31.1%) \u00b7 RT 12.21 kN (-26.1% \u00b7 -30.1 kW)"
+          "value": "Rw 9.59 kN (-31.1%) · RT 12.21 kN (-26.1% · -30.1 kW)"
         },
         {
           "label": "All-speed gain (3..8 m/s)",
-          "value": "-32.8% (3) \u00b7 -13.5% (4) \u00b7 -2.9% (5) \u00b7 -18.5% (6) \u00b7 -26.1% (7) \u00b7 -9.8% (8)"
+          "value": "-32.8% (3) · -13.5% (4) · -2.9% (5) · -18.5% (6) · -26.1% (7) · -9.8% (8)"
         },
         {
           "label": "2-DOF squat / trim (7 m/s)",
-          "value": "-20.2 mm squat \u00b7 +1.33\u00b0 trim (hump squat -133 \u2192 -1.5 mm)"
+          "value": "-20.2 mm squat · +1.33° trim (hump squat -133 → -1.5 mm)"
         }
       ],
       "tableRow": {
         "geometry": "Nootka Princess 13.1 m + @grad bulb (20 t)",
-        "regime": "U = 3\u20138 m/s (opt at 7.0 m/s), 2-DOF",
+        "regime": "U = 3–8 m/s (opt at 7.0 m/s), 2-DOF",
         "keyResult": "Rw -31.1%, RT -26.1% (85.5 vs 115.6 kW)",
-        "grid": "43\u00d722\u00d78 \u03c3-grid (6 speeds)"
+        "grid": "43×22×8 σ-grid (6 speeds)"
       },
       "speedSweep": {
         "defaultSpeedMps": 7.0,
@@ -388,7 +388,7 @@
     },
     {
       "id": "larry-catamaran-hullwave",
-      "title": "Larry 7.25 m Catamaran Tunnel Wake (2.0 t, 3\u20137 m/s Speed Sweep)",
+      "title": "Larry 7.25 m Catamaran Tunnel Wake (2.0 t, 3–7 m/s Speed Sweep)",
       "shortTitle": "Larry Catamaran Wake",
       "category": "hullwave",
       "categoryLabel": "HullWave",
@@ -409,35 +409,35 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Full-scale 7.25 m (24 ft) Larry bridgedeck power catamaran (2.0 t, L_wl = 6.46 m, B = 2.56 m, T = 0.39 m) swept across 5 steady speeds from U = 3.0 to 7.0 m/s (5.8\u201313.6 kt, Fn = 0.38\u20130.88). Drag the Speed slider at right (or the drag curve below) to sweep through the classic Fn = 0.50 catamaran hump wave at 4 m/s (+4.30\u00b0 trim, 564 mm wave) into the Fn = 0.75 post-hump drag hollow at 6 m/s (R_T drops to 1.47 kN) and 100% dry-transom tunnel wake at 7 m/s.",
+      "summary": "Full-scale 7.25 m (24 ft) Larry bridgedeck power catamaran (2.0 t, L_wl = 6.46 m, B = 2.56 m, T = 0.39 m) swept across 5 steady speeds from U = 3.0 to 7.0 m/s (5.8–13.6 kt, Fn = 0.38–0.88). Drag the Speed slider at right (or the drag curve below) to sweep through the classic Fn = 0.50 catamaran hump wave at 4 m/s (+4.30° trim, 564 mm wave) into the Fn = 0.75 post-hump drag hollow at 6 m/s (R_T drops to 1.47 kN) and 100% dry-transom tunnel wake at 7 m/s.",
       "reproCommand": "lamx hullwave steady larry_2t.json --mesh larry_2t.stl --speed 7.0 --depth 9.0 --cells-per-len 24 --nz 14 --yaw180 --transom-mode auto --free-2dof --mass 2000 --wetted-area 13.67 --length 6.464 --wave-out larry_cat_7mps",
       "metrics": [
         {
           "label": "Vessel / displacement",
-          "value": "7.25 \u00d7 2.56 m bridgedeck cat (T = 0.39 m) \u00b7 2.0 t"
+          "value": "7.25 × 2.56 m bridgedeck cat (T = 0.39 m) · 2.0 t"
         },
         {
           "label": "Speed sweep / Fn",
-          "value": "3.0\u20137.0 m/s (5.8\u201313.6 kt \u00b7 Fn = 0.38\u20130.88)"
+          "value": "3.0–7.0 m/s (5.8–13.6 kt · Fn = 0.38–0.88)"
         },
         {
           "label": "Drag at 7 m/s (3..7)",
-          "value": "R_T 1.84 kN (12.9 kW) \u00b7 hump 1.64 / hollow 1.47 kN"
+          "value": "R_T 1.84 kN (12.9 kW) · hump 1.64 / hollow 1.47 kN"
         },
         {
           "label": "2-DOF squat / trim",
-          "value": "-28.7 mm squat \u00b7 +1.40\u00b0 bow-up \u00b7 100% dry transoms"
+          "value": "-28.7 mm squat · +1.40° bow-up · 100% dry transoms"
         },
         {
-          "label": "Free surface \u03b7",
-          "value": "-194 to +136 mm (RMS 3.2e-5 m \u00b7 29 iters)"
+          "label": "Free surface η",
+          "value": "-194 to +136 mm (RMS 3.2e-5 m · 29 iters)"
         }
       ],
       "tableRow": {
         "geometry": "Larry 7.25 m catamaran (2.0 t)",
         "regime": "U = 7.0 m/s (13.6 kt), Fn = 0.88, 2-DOF",
-        "keyResult": "R_T = 1.84 kN (12.9 kW), \u03b7 -194..+136 mm",
-        "grid": "43\u00d724\u00d714 \u03c3-grid"
+        "keyResult": "R_T = 1.84 kN (12.9 kW), η -194..+136 mm",
+        "grid": "43×24×14 σ-grid"
       },
       "wakeFx": {
         "speedMps": 7.0,
@@ -454,7 +454,7 @@
         "shoreDist": 145.0,
         "shoreHeight": 18.0
       },
-      "runtimeNote": "5 speeds (3..7 m/s) in 25.9 s \u00b7 3.6 s at 7 m/s",
+      "runtimeNote": "5 speeds (3..7 m/s) in 25.9 s · 3.6 s at 7 m/s",
       "speedSweep": {
         "defaultSpeedMps": 7.0,
         "points": [
@@ -518,10 +518,10 @@
     },
     {
       "id": "nootka-hullwave-regular",
-      "title": "Nootka Princess Head Waves \u2014 HullWave Time-Domain (vs VOF)",
-      "shortTitle": "Nootka Head Waves \u00b7 HW",
+      "title": "Nootka Princess Head Waves — HullWave Time-Domain (vs VOF)",
+      "shortTitle": "Nootka Head Waves · HW",
       "category": "hullwave",
-      "categoryLabel": "HullWave TD \u00b7 A/B",
+      "categoryLabel": "HullWave TD · A/B",
       "solver": "HullWave M6 WLS (TD 2-DOF)",
       "kind": "transient",
       "brickId": "nootka_20t",
@@ -532,7 +532,7 @@
       "simDurationS": 8.0,
       "tankWidthM": 48.0,
       "compareWith": "nootka-seakeeping-regular",
-      "compareLabel": "Compare: Two-Phase VOF CFD \u21c4",
+      "compareLabel": "Compare: Two-Phase VOF CFD ⇄",
       "cameraAnchor": {
         "center": [
           -1.34,
@@ -549,12 +549,12 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Direct time-domain nonlinear potential-flow (HullWave RK4 + M6 WLS + dry-transom BC) counterpart to the Two-Phase VOF CFD head-wave run on the 13.1 m Nootka Princess (20 t, U = 7.0 m/s, regular head waves A = 0.25 m, \u03bb = 18.0 m, 8.0 s, 81 matched frames in a 48 m wide tank). Click Compare above to flip directly against viscous VOF CFD at the exact same timestamp and camera angle.",
+      "summary": "Direct time-domain nonlinear potential-flow (HullWave RK4 + M6 WLS + dry-transom BC) counterpart to the Two-Phase VOF CFD head-wave run on the 13.1 m Nootka Princess (20 t, U = 7.0 m/s, regular head waves A = 0.25 m, λ = 18.0 m, 8.0 s, 81 matched frames in a 48 m wide tank). Click Compare above to flip directly against viscous VOF CFD at the exact same timestamp and camera angle.",
       "reproCommand": "lamx hullwave seakeeping nootka_20t.json --mesh nootka_20t.stl --speed 7.0 --wave-amp 0.25 --wave-len 18.0 --heading-deg 180 --dof-mask 20 --mass 20000 --z-cg -0.35 --depth 25.0 --tank-width 48 --cells-per-len 18 --nz 8 --steps 320 --dt 0.025 --t-fade 0.8 --yaw180 --frame-every 4 --trace-out nootka_hw_regular",
       "metrics": [
         {
           "label": "Matched wave case",
-          "value": "A = 0.25 m (0.50 m H), \u03bb = 18.0 m (\u03bb/L_wl 1.53), U = 7.0 m/s"
+          "value": "A = 0.25 m (0.50 m H), λ = 18.0 m (λ/L_wl 1.53), U = 7.0 m/s"
         },
         {
           "label": "Heave range (vs VOF)",
@@ -562,26 +562,26 @@
         },
         {
           "label": "Pitch range (vs VOF)",
-          "value": "+0.43\u00b0 to +5.67\u00b0 (VOF: +1.18\u00b0..+5.14\u00b0)"
+          "value": "+0.43° to +5.67° (VOF: +1.18°..+5.14°)"
         },
         {
           "label": "Mean Fx (inviscid vs VOF)",
           "value": "16.5 kN wave+added (VOF total: 36.3 kN)"
         },
         {
-          "label": "Free surface \u03b7",
-          "value": "-0.51 to +0.91 m \u00b7 79% dry transom"
+          "label": "Free surface η",
+          "value": "-0.51 to +0.91 m · 79% dry transom"
         },
         {
           "label": "Tank / duration",
-          "value": "48.0 m wide \u00b7 81f \u00b7 8.00 s (0 fallbacks)"
+          "value": "48.0 m wide · 81f · 8.00 s (0 fallbacks)"
         }
       ],
       "tableRow": {
         "geometry": "Nootka Princess 13.1 m (2-DOF A/B)",
-        "regime": "U = 7.0 m/s, A = 0.25 m, \u03bb = 18 m, HullWave TD",
-        "keyResult": "Pitch +0.4..+5.7\u00b0, Fx 16.5 kN inviscid",
-        "grid": "35\u00d730\u00d78, 48 m wide (81f)"
+        "regime": "U = 7.0 m/s, A = 0.25 m, λ = 18 m, HullWave TD",
+        "keyResult": "Pitch +0.4..+5.7°, Fx 16.5 kN inviscid",
+        "grid": "35×30×8, 48 m wide (81f)"
       },
       "wakeFx": {
         "speedMps": 7.0,
@@ -601,10 +601,10 @@
     },
     {
       "id": "nootka-seakeeping-regular",
-      "title": "Nootka Princess Head Waves \u2014 Two-Phase VOF CFD (vs HullWave)",
-      "shortTitle": "Nootka Head Waves \u00b7 VOF",
+      "title": "Nootka Princess Head Waves — Two-Phase VOF CFD (vs HullWave)",
+      "shortTitle": "Nootka Head Waves · VOF",
       "category": "cfd",
-      "categoryLabel": "Two-Phase CFD \u00b7 A/B",
+      "categoryLabel": "Two-Phase CFD · A/B",
       "solver": "lamx seakeeping tank",
       "kind": "transient",
       "brickId": "nootka_20t",
@@ -615,7 +615,7 @@
       "simDurationS": 8.0,
       "tankWidthM": 114.5,
       "compareWith": "nootka-hullwave-regular",
-      "compareLabel": "Compare: HullWave Time-Domain \u21c4",
+      "compareLabel": "Compare: HullWave Time-Domain ⇄",
       "cameraAnchor": {
         "center": [
           -1.34,
@@ -632,12 +632,12 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Time-stepped 3D two-phase viscous CFD (k-\u03c9 SST + MYC-PLIC) on the 13.1 m Nootka Princess (20 t, I_yy = 215,000 kg\u00b7m\u00b2) in matched regular head waves (A = 0.25 m, \u03bb = 18.0 m, U = 7.0 m/s) over 8.0 s in a 114.5 m wide stretched GPU basin (26.9 s solve). Renders the live 3D k-\u03c9 SST turbulent stern wake volume (\u03bd_t + submerged |\u03c9|, 60\u00d728\u00d716 R8 across all 80 frames) \u2014 orbit Under Keel or click Compare above to contrast real viscous wake separation against irrotational HullWave potential flow.",
+      "summary": "Time-stepped 3D two-phase viscous CFD (k-ω SST + MYC-PLIC) on the 13.1 m Nootka Princess (20 t, I_yy = 215,000 kg·m²) in matched regular head waves (A = 0.25 m, λ = 18.0 m, U = 7.0 m/s) over 8.0 s in a 114.5 m wide stretched GPU basin (26.9 s solve). Renders the live 3D k-ω SST turbulent stern wake volume (ν_t + submerged |ω|, 60×28×16 R8 across all 80 frames) — orbit Under Keel or click Compare above to contrast real viscous wake separation against irrotational HullWave potential flow.",
       "reproCommand": "lamx seakeeping tank --brick nootka_20t.json --stretched --free-heave-pitch --mass-kg 20000 --iyy-kg-m2 215000 --speed 7.0 --wave-amp 0.25 --wave-len 18.0 --nx 64 --ny 40 --nz 24 --steps 1600 --frame-every 20 --snapshots-dir snaps",
       "metrics": [
         {
           "label": "Matched wave case",
-          "value": "A = 0.25 m (0.50 m H), \u03bb = 18.0 m (\u03bb/L_wl 1.53), U = 7.0 m/s"
+          "value": "A = 0.25 m (0.50 m H), λ = 18.0 m (λ/L_wl 1.53), U = 7.0 m/s"
         },
         {
           "label": "Heave range (vs HW)",
@@ -645,7 +645,7 @@
         },
         {
           "label": "Pitch range (vs HW)",
-          "value": "+1.18\u00b0 to +5.14\u00b0 (HW: +0.43\u00b0..+5.67\u00b0)"
+          "value": "+1.18° to +5.14° (HW: +0.43°..+5.67°)"
         },
         {
           "label": "Mean Fx (total vs wave)",
@@ -653,18 +653,18 @@
         },
         {
           "label": "3D wake volume",
-          "value": "k-\u03c9 SST \u03bd_t + |\u03c9| \u00b7 60\u00d728\u00d716\u00d780f R8 (430 KB gz)"
+          "value": "k-ω SST ν_t + |ω| · 60×28×16×80f R8 (430 KB gz)"
         },
         {
           "label": "Tank / mass err",
-          "value": "114.5 m wide \u00b7 80f \u00b7 8.00 s \u00b7 mass err 0.16%, Co 0.054"
+          "value": "114.5 m wide · 80f · 8.00 s · mass err 0.16%, Co 0.054"
         }
       ],
       "tableRow": {
         "geometry": "Nootka Princess 13.1 m (2-DOF A/B)",
-        "regime": "U = 7.0 m/s, A = 0.25 m, \u03bb = 18 m, VOF CFD",
-        "keyResult": "Pitch +1.2..+5.1\u00b0, Fx 36.3 kN total",
-        "grid": "64\u00d740\u00d724, 114.5 m wide (80f)"
+        "regime": "U = 7.0 m/s, A = 0.25 m, λ = 18 m, VOF CFD",
+        "keyResult": "Pitch +1.2..+5.1°, Fx 36.3 kN total",
+        "grid": "64×40×24, 114.5 m wide (80f)"
       },
       "volParams": {
         "densityScale": 0.48,
@@ -691,7 +691,7 @@
       "title": "Larry Catamaran Hull-Borne in Coastal Chop (Hs = 0.26 m, 3-DOF Baseline)",
       "shortTitle": "Larry Hull-Borne Chop",
       "category": "foils",
-      "categoryLabel": "Hull-Borne \u00b7 A/B",
+      "categoryLabel": "Hull-Borne · A/B",
       "solver": "HullWave M6 WLS",
       "kind": "transient",
       "brickId": "larry_2t",
@@ -702,7 +702,7 @@
       "simDurationS": 5.25,
       "tankWidthM": 24.0,
       "compareWith": "larry-storm-foiling",
-      "compareLabel": "Compare: @grad T-Foil Larry \u21c4",
+      "compareLabel": "Compare: @grad T-Foil Larry ⇄",
       "cameraAnchor": {
         "center": [
           -0.95,
@@ -719,12 +719,12 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Bare 7.25 m Larry bridgedeck catamaran (2.0 t, T = 0.39 m, no foils) advancing at U = 6.5 m/s (12.6 kt) through a 24-component oblique JONSWAP coastal chop (Hs = 0.26 m, Tp = 2.8 s, \u03b2 = 150\u00b0) in a 24 m wide basin. Without foils, the cat experiences 653 mm significant heave and 10.6\u00b0 significant pitch. Click Compare above to flip directly to the @grad Tandem T-Foil Larry at the exact same timestamp and camera angle.",
+      "summary": "Bare 7.25 m Larry bridgedeck catamaran (2.0 t, T = 0.39 m, no foils) advancing at U = 6.5 m/s (12.6 kt) through a 24-component oblique JONSWAP coastal chop (Hs = 0.26 m, Tp = 2.8 s, β = 150°) in a 24 m wide basin. Without foils, the cat experiences 653 mm significant heave and 10.6° significant pitch. Click Compare above to flip directly to the @grad Tandem T-Foil Larry at the exact same timestamp and camera angle.",
       "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --speed 6.5 --hs 0.26 --tp 2.8 --heading-deg 150 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.3 --depth 14.0 --tank-width 24 --cells-per-len 14 --nz 7 --steps 150 --dt 0.035 --t-fade 0.7 --yaw180 --frame-every 2 --trace-out larry_storm_hullborne",
       "metrics": [
         {
           "label": "Oblique coastal chop",
-          "value": "U = 6.5 m/s (12.6 kt) \u00b7 JONSWAP Hs = 0.26 m, Tp = 2.8 s, \u03b2 = 150\u00b0"
+          "value": "U = 6.5 m/s (12.6 kt) · JONSWAP Hs = 0.26 m, Tp = 2.8 s, β = 150°"
         },
         {
           "label": "Mean heave / range",
@@ -736,22 +736,22 @@
         },
         {
           "label": "Pitch Hs / range",
-          "value": "10.59\u00b0 (-3.32\u00b0..+5.94\u00b0)"
+          "value": "10.59° (-3.32°..+5.94°)"
         },
         {
           "label": "Roll Hs / range",
-          "value": "2.78\u00b0 (-1.29\u00b0..+0.99\u00b0)"
+          "value": "2.78° (-1.29°..+0.99°)"
         },
         {
           "label": "Tank / duration",
-          "value": "24.0 m wide \u00b7 76f \u00b7 5.25 s (0 limit hits)"
+          "value": "24.0 m wide · 76f · 5.25 s (0 limit hits)"
         }
       ],
       "tableRow": {
         "geometry": "Larry 7.25 m bare catamaran (no foils)",
         "regime": "U = 6.5 m/s, oblique JONSWAP Hs = 0.26 m",
-        "keyResult": "Heave Hs 653 mm, pitch 10.6\u00b0, roll 2.8\u00b0",
-        "grid": "35\u00d730\u00d77, 24 m wide (76f)"
+        "keyResult": "Heave Hs 653 mm, pitch 10.6°, roll 2.8°",
+        "grid": "35×30×7, 24 m wide (76f)"
       },
       "wakeFx": {
         "speedMps": 6.5,
@@ -774,7 +774,7 @@
       "title": "@grad Tandem T-Foil Larry Catamaran in Coastal Chop (Hs = 0.26 m, 3-DOF vs Bare)",
       "shortTitle": "Larry T-Foil Chop",
       "category": "foils",
-      "categoryLabel": "Hydrofoils \u00b7 @grad A/B",
+      "categoryLabel": "Hydrofoils · @grad A/B",
       "solver": "@grad VLM + HullWave M6/M7",
       "kind": "transient",
       "brickId": "larry_tfoil_2t",
@@ -785,7 +785,7 @@
       "simDurationS": 5.25,
       "tankWidthM": 24.0,
       "compareWith": "larry-storm-hullborne",
-      "compareLabel": "Compare: Bare Larry Catamaran \u21c4",
+      "compareLabel": "Compare: Bare Larry Catamaran ⇄",
       "cameraAnchor": {
         "center": [
           -0.95,
@@ -802,20 +802,20 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "7.25 m Larry catamaran (2.0 t) fitted with tandem spanning hydrofoils optimized via reverse-mode @grad L-BFGS-B (1.06 s, VJP vs FD rel err 9.2e-10): 3.20 \u00d7 0.22 m bow main wing (x = -1.45 m, \u03b1 = +4.35\u00b0) and 2.60 \u00d7 0.24 m aft stabilizer (x = +2.25 m, \u03b1 = +3.30\u00b0) at z = -1.05 m on twin catamaran struts (y = \u00b10.85 m). Verified in the full 3D coupled M6 WLS + M7 VLM solver in the exact same oblique JONSWAP coastal chop (U = 6.5 m/s, Hs = 0.26 m, \u03b2 = 150\u00b0), it lifts the hulls +160 mm higher while slashing heave Hs by 89% (75 vs 653 mm), pitch Hs by 89% (1.20\u00b0 vs 10.59\u00b0), and roll Hs by 73% (0.76\u00b0 vs 2.78\u00b0). Renders 4 live trailing 3D tip-vortex ribbons (try Under Keel view).",
+      "summary": "7.25 m Larry catamaran (2.0 t) fitted with tandem spanning hydrofoils optimized via reverse-mode @grad L-BFGS-B (1.06 s, VJP vs FD rel err 9.2e-10): 3.20 × 0.22 m bow main wing (x = -1.45 m, α = +4.35°) and 2.60 × 0.24 m aft stabilizer (x = +2.25 m, α = +3.30°) at z = -1.05 m on twin catamaran struts (y = ±0.85 m). Verified in the full 3D coupled M6 WLS + M7 VLM solver in the exact same oblique JONSWAP coastal chop (U = 6.5 m/s, Hs = 0.26 m, β = 150°), it lifts the hulls +160 mm higher while slashing heave Hs by 89% (75 vs 653 mm), pitch Hs by 89% (1.20° vs 10.59°), and roll Hs by 73% (0.76° vs 2.78°). Renders 4 live trailing 3D tip-vortex ribbons (try Under Keel view).",
       "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --tfoil-spec larry_tfoil_spec.json --speed 6.5 --hs 0.26 --tp 2.8 --heading-deg 150 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.3 --depth 14.0 --tank-width 24 --cells-per-len 14 --nz 7 --steps 150 --dt 0.035 --t-fade 0.7 --yaw180 --frame-every 2 --trace-out larry_storm_foiling",
       "metrics": [
         {
           "label": "@grad VLM optimization",
-          "value": "1.06 s (35 L-BFGS-B iters \u00b7 VJP err 9.2e-10 \u00b7 e = 1.08)"
+          "value": "1.06 s (35 L-BFGS-B iters · VJP err 9.2e-10 · e = 1.08)"
         },
         {
           "label": "Tandem spanning foils",
-          "value": "3.20\u00d70.22 m bow (-1.45 m) \u00b7 2.60\u00d70.24 m aft (+2.25 m) \u00b7 z = -1.05 m"
+          "value": "3.20×0.22 m bow (-1.45 m) · 2.60×0.24 m aft (+2.25 m) · z = -1.05 m"
         },
         {
           "label": "Ride height lift-off",
-          "value": "+140 mm mean (+160 mm vs bare \u00b7 range +102..+172 mm)"
+          "value": "+140 mm mean (+160 mm vs bare · range +102..+172 mm)"
         },
         {
           "label": "Heave Hs (vs bare)",
@@ -823,18 +823,18 @@
         },
         {
           "label": "Pitch / Roll Hs (vs bare)",
-          "value": "Pitch 1.20\u00b0 (-88.7% vs 10.59\u00b0) \u00b7 Roll 0.76\u00b0 (-72.7% vs 2.78\u00b0)"
+          "value": "Pitch 1.20° (-88.7% vs 10.59°) · Roll 0.76° (-72.7% vs 2.78°)"
         },
         {
           "label": "Tank / duration",
-          "value": "24.0 m wide \u00b7 76f \u00b7 5.25 s (0 limit hits)"
+          "value": "24.0 m wide · 76f · 5.25 s (0 limit hits)"
         }
       ],
       "tableRow": {
         "geometry": "Larry 7.25 m + @grad tandem foils (3.2 m / 2.6 m)",
         "regime": "U = 6.5 m/s, oblique JONSWAP Hs = 0.26 m",
-        "keyResult": "Heave -89% (75 mm), pitch -89% (1.2\u00b0), roll -73%",
-        "grid": "35\u00d730\u00d77 + M7 VLM, 24 m wide (76f)"
+        "keyResult": "Heave -89% (75 mm), pitch -89% (1.2°), roll -73%",
+        "grid": "35×30×7 + M7 VLM, 24 m wide (76f)"
       },
       "optWallS": 1.063,
       "optLabel": "@grad opt",
@@ -891,20 +891,30 @@
     },
     {
       "id": "larry-tfoil-takeoff",
-      "title": "Larry Catamaran T-Foil Takeoff (0 \u2192 6.8 m/s, Displacement to Flight)",
-      "shortTitle": "Larry T-Foil Takeoff",
+      "title": "Larry Catamaran Self-Propelled T-Foil Takeoff (0 → 7.6 m/s, Electric Pods)",
+      "shortTitle": "Larry Takeoff (HullWave)",
       "category": "foils",
-      "categoryLabel": "Hydrofoils \u00b7 Takeoff",
-      "solver": "lamx hullwave seakeeping --speed-ramp-t",
+      "categoryLabel": "Hydrofoils · Takeoff A/B",
+      "solver": "HullWave M6/M7 + self-prop",
       "kind": "transient",
       "brickId": "larry_tfoil_2t",
       "brickUrl": "results-data/bricks/larry_tfoil_2t.json",
       "traceUrl": "results-data/traces/larry_tfoil_takeoff.6dof.json",
-      "bytesGz": 2167024,
-      "solveWallS": 117.0,
-      "simDurationS": 6.3,
+      "bytesGz": 2162261,
+      "solveWallS": 81.8,
+      "simDurationS": 7.2,
       "tankWidthM": 24.0,
-      "runtimeNote": "180 RK4 steps \u00b7 2-way M7 VLM + medoid M6 WLS \u00b7 cosine speed ramp 0\u21926.8 m/s",
+      "runtimeNote": "180 RK4 steps · downwash-trimmed M7 VLM + twin D=0.30 m electric pods",
+      "compareWith": "larry-tfoil-takeoff-vof",
+      "compareLabel": "Compare: Two-Phase VOF CFD ⇄",
+      "cameraAnchor": {
+        "center": [
+          -0.95,
+          0.0,
+          -0.1
+        ],
+        "scale": 9.6
+      },
       "defaultCamera": {
         "azimuthDeg": -128,
         "elevationDeg": 16,
@@ -913,35 +923,39 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "translation",
-      "summary": "Two-way coupled 3D time-domain HullWave + M7 Vortex-Lattice hydrofoil takeoff of the 2.0 t Larry catamaran accelerating smoothly along a 3.2 s cosine speed ramp from rest (U = 0 m/s, displacement floating) to 6.8 m/s (13.2 kt) in oblique coastal chop (Hs = 0.14 m, Tp = 2.6 s). Watch the drag climb to its 895 N hump peak at t = 2.1 s, then watch the @grad-optimized tandem T-foils lift both hulls clean out of the water (+168 mm heave) into rock-solid foil-borne flight (\u00b10.3\u00b0 pitch, \u00b10.06\u00b0 roll) while trailing four wingtip vortex ribbons.",
-      "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --tfoil-spec larry_tfoil_spec.json --speed 6.8 --speed-ramp-t 3.2 --hs 0.14 --tp 2.6 --heading-deg 165 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.3 --depth 14.0 --tank-width 24 --cells-per-len 14 --nz 7 --steps 180 --dt 0.035 --t-fade 0.5 --yaw180 --frame-every 2 --trace-out larry_tfoil_takeoff",
+      "summary": "Self-propelled 3D HullWave + M7 Vortex-Lattice takeoff of the 2.0 t Larry catamaran accelerating from rest to 7.6 m/s (14.8 kt) along a 4.0 s cosine ramp in Hs = 0.10 m head seas with downwash-trimmed tandem spanning T-foils (5.1° bow / 6.1° aft). The foils carry 69% of displacement (13.5 kN, heave +212 mm, S_wet 13.7 → 7.7 m², pitch -1.05°). Coupled with lamx self-prop solve for twin D = 0.30 m direct-drive electric pods (η_shaft = 99%, η_motor×inv = 91%), battery draw peaks at 102.0 kW during the 4 s sprint (43.1 kW for a 10 s gentle takeoff; 67.4 Wh takeoff energy) and settles to 23.1 kW steady cruise (1.56 kWh/nm, 64.1 nm per 100 kWh). Open Side-by-side to compare against the matched two-phase k-ω SST VOF CFD run.",
+      "reproCommand": "lamx hullwave seakeeping larry_2t.json --mesh larry_2t.stl --tfoil-spec larry_tfoil_takeoff_trimmed.json --speed 7.6 --speed-ramp-t 4.0 --hs 0.10 --tp 2.6 --heading-deg 180 --dof-mask 28 --mass 2000 --z-cg -0.15 --roll-damp-lin 200 --roll-damp-quad 400 --upwind 1.3 --depth 14.0 --tank-width 24 --cells-per-len 12 --nz 7 --steps 180 --dt 0.04 --t-fade 0.5 --yaw180 --frame-every 2 --trace-out larry_tfoil_takeoff_sp",
       "metrics": [
         {
-          "label": "Speed ramp",
-          "value": "U = 0 \u2192 6.8 m/s (13.2 kt) over 3.2 s cosine ramp"
+          "label": "Speed ramp / foil trim",
+          "value": "0 → 7.6 m/s (14.8 kt, 4 s ramp) · 5.1° bow / 6.1° aft"
         },
         {
-          "label": "Takeoff liftoff",
-          "value": "Heave 0 \u2192 +167.7 mm at t = 2.83 s (cruising +150 mm)"
+          "label": "Takeoff heave / pitch",
+          "value": "+211.6 mm (+69% foil lift, 13.5 kN) · pitch -1.05°"
         },
         {
-          "label": "Hump \u2192 Flight drag",
-          "value": "Fx peak +895 N (hump, t=2.1 s) \u2192 ~145 N foil-borne"
+          "label": "4 s sprint battery peak",
+          "value": "102.0 kW @ 4.9 m/s (2,363 RPM · 67.4 Wh takeoff)"
         },
         {
-          "label": "Foil-borne attitude",
-          "value": "Pitch -0.2\u00b0..-0.5\u00b0 \u00b7 Roll \u00b10.06\u00b0 in Hs = 0.14 m chop"
+          "label": "10 s gentle takeoff peak",
+          "value": "43.1 kW (0.12 g ramp · twin D = 0.30 m electric pods)"
         },
         {
-          "label": "Coupled M7 VLM",
-          "value": "2-way potential-split bow + aft T-foils, exact wake disp."
+          "label": "Steady cruise (14.8 kt)",
+          "value": "23.1 kW (1,775 RPM · η_D 57.0%) · 1.56 kWh/nm"
+        },
+        {
+          "label": "Range per 100 kWh",
+          "value": "64.1 nm (vs 51.4 nm in 3D viscous VOF CFD)"
         }
       ],
       "tableRow": {
-        "geometry": "Larry 7.25 m Cat + @grad T-foil (2.0 t)",
-        "regime": "U = 0 \u2192 6.8 m/s takeoff, Hs = 0.14 m",
-        "keyResult": "Liftoff +168 mm at 2.8 s, pitch \u00b10.3\u00b0, roll \u00b10.06\u00b0",
-        "grid": "35\u00d730\u00d77 + M7 VLM (91f)"
+        "geometry": "Larry 7.25 m + T-Foils + Twin Electric Pods",
+        "regime": "0 → 7.6 m/s takeoff, Hs = 0.10 m, HullWave + M7 VLM",
+        "keyResult": "Heave +212 mm, 102 kW peak (43 kW 10s), 23.1 kW cruise",
+        "grid": "29×24×7 + M7 VLM (91f)"
       },
       "vortexRibbons": {
         "tips": [
@@ -970,15 +984,163 @@
             0.85
           ]
         ],
-        "speedMps": 6.8,
+        "speedMps": 7.6,
         "wakeLen": 9.0,
         "coreRadius": 0.036,
         "intensity": 1.25,
         "refForceN": 19620.0,
         "maxSegments": 32
       },
+      "propwash": {
+        "origin": [
+          2.35,
+          0.0,
+          -1.05
+        ],
+        "radius": 0.16,
+        "pitch": 0.3,
+        "ct": 0.72,
+        "wakeLen": 4.0,
+        "blades": 4,
+        "tipPhaseRad": 0.4
+      },
       "wakeFx": {
-        "speedMps": 6.0,
+        "speedMps": 6.5,
+        "foamStrength": 0.0,
+        "hullHalfLen": 3.63,
+        "sternX": 2.6,
+        "wakeHalfWidth": 1.15,
+        "plumeDepth": 0.0
+      },
+      "envMotion": {
+        "buoyLaneY": 8.2,
+        "buoySpacing": 16.0,
+        "buoyRadius": 0.28,
+        "shoreDist": 145.0,
+        "shoreHeight": 18.0
+      }
+    },
+    {
+      "id": "larry-tfoil-takeoff-vof",
+      "title": "Larry Self-Propelled T-Foil Takeoff — Two-Phase k-ω SST VOF CFD (A/B)",
+      "shortTitle": "Larry Takeoff (VOF CFD)",
+      "category": "cfd",
+      "categoryLabel": "Two-Phase CFD · Takeoff A/B",
+      "solver": "lamx seakeeping tank --speed-ramp-t",
+      "kind": "transient",
+      "brickId": "larry_tfoil_2t",
+      "brickUrl": "results-data/bricks/larry_tfoil_2t.json",
+      "traceUrl": "results-data/traces/larry_tfoil_takeoff_vof.6dof.json",
+      "bytesGz": 2609677,
+      "solveWallS": 30.2,
+      "simDurationS": 7.2,
+      "tankWidthM": 17.9,
+      "runtimeNote": "1,440 Metal GPU steps (84×48×36) · 2.7× faster than HullWave · dVol/Vol 0.049%",
+      "compareWith": "larry-tfoil-takeoff",
+      "compareLabel": "Compare: HullWave + M7 VLM ⇄",
+      "cameraAnchor": {
+        "center": [
+          -0.95,
+          0.0,
+          -0.1
+        ],
+        "scale": 9.6
+      },
+      "defaultCamera": {
+        "azimuthDeg": -128,
+        "elevationDeg": 16,
+        "distanceScale": 1.5,
+        "cameraMode": "rest"
+      },
+      "defaultWaveScale": 1.0,
+      "defaultPlotSeries": "translation",
+      "summary": "Independent two-phase viscous CFD duplicate of the Larry 0 → 7.6 m/s self-propelled takeoff in the stretched GPU k-ω SST VOF basin (84×48×36 = 145k cells, dx_core = 0.24 m, 1,440 steps in 30.2 s on Metal — 2.7× faster than CPU HullWave, 0.049% volume drift, 0 clip hits). Uses Galilean/d'Alembert non-inertial frame acceleration on the bare catamaran hull (larry_2t.json, zero foil double-counting) coupled with sub-grid 3D lifting-line tandem T-foils (identical 5.1° / 6.1° trim, twin struts, incident wave orbitals, 2×2 heave-pitch added mass). Reproduces HullWave ride height within 2% (+200 vs +212 mm), pitch within 0.36° (-1.41° vs -1.05°), and 4 s sprint battery peak within 3.6% (98.3 vs 102.0 kW; 66.3 vs 67.4 Wh), while resolving +430 N of 3D transom separation & tunnel spray drag at cruise (28.8 vs 23.1 kW; 1.95 kWh/nm). Renders the live 3D k-ω SST turbulent wake volume.",
+      "reproCommand": "lamx seakeeping tank --brick larry_2t.json --tfoil-spec larry_tfoil_takeoff_vof_spec.json --stretched --nx 84 --ny 48 --nz 36 --dx-core 0.24 --speed 7.6 --speed-ramp-t 4.0 --hs 0.10 --tp 2.6 --free-heave-pitch --mass-kg 2000 --iyy-kg-m2 6800 --steps 1440 --frame-every 16 --snapshots-dir vof_takeoff_snaps",
+      "metrics": [
+        {
+          "label": "Hybrid VOF + sub-grid foils",
+          "value": "k-ω SST VOF bare hull (145k cells) + 3D lifting-line foils"
+        },
+        {
+          "label": "Takeoff heave / pitch (vs HW)",
+          "value": "+200.2 mm (-2.0% vs HW) · pitch -1.41° (vs -1.05°)"
+        },
+        {
+          "label": "4 s sprint battery peak",
+          "value": "98.3 kW (-3.6% vs HW · 2,337 RPM · 66.3 Wh takeoff)"
+        },
+        {
+          "label": "10 s gentle takeoff peak",
+          "value": "40.5 kW (-6.0% vs 43.1 kW HW · 0.12 g ramp)"
+        },
+        {
+          "label": "Steady cruise (14.8 kt)",
+          "value": "28.8 kW (+25% viscous/spray · 1,859 RPM · 1.95 kWh/nm)"
+        },
+        {
+          "label": "Range / 3D wake / stability",
+          "value": "51.4 nm/100 kWh · 60×28×16×90f SST · 0.049% vol err"
+        }
+      ],
+      "tableRow": {
+        "geometry": "Larry 7.25 m + T-Foils (VOF CFD + Sub-grid)",
+        "regime": "0 → 7.6 m/s takeoff, Hs = 0.10 m, k-ω SST VOF",
+        "keyResult": "Heave +200 mm (-2%), 98.3 kW peak, 28.8 kW cruise",
+        "grid": "84×48×36 (145k cells, 90f)"
+      },
+      "volParams": {
+        "densityScale": 0.85,
+        "threshold": 0.08
+      },
+      "vortexRibbons": {
+        "tips": [
+          [
+            -1.45,
+            -1.6,
+            -1.05,
+            1.0
+          ],
+          [
+            -1.45,
+            1.6,
+            -1.05,
+            1.0
+          ],
+          [
+            2.25,
+            -1.3,
+            -1.05,
+            0.85
+          ],
+          [
+            2.25,
+            1.3,
+            -1.05,
+            0.85
+          ]
+        ],
+        "speedMps": 7.6,
+        "wakeLen": 9.0,
+        "coreRadius": 0.036,
+        "intensity": 1.25,
+        "refForceN": 19620.0,
+        "maxSegments": 32
+      },
+      "propwash": {
+        "origin": [
+          2.35,
+          0.0,
+          -1.05
+        ],
+        "radius": 0.16,
+        "pitch": 0.3,
+        "ct": 0.72,
+        "wakeLen": 4.0,
+        "blades": 4,
+        "tipPhaseRad": 0.4
+      },
+      "wakeFx": {
+        "speedMps": 6.5,
         "foamStrength": 0.0,
         "hullHalfLen": 3.63,
         "sternX": 2.6,
@@ -995,10 +1157,10 @@
     },
     {
       "id": "larry-vof-storm",
-      "title": "Larry 7.25 m Catamaran in Storm Seas \u2014 Two-Phase VOF CFD (Hs = 0.85 m)",
+      "title": "Larry 7.25 m Catamaran in Storm Seas — Two-Phase VOF CFD (Hs = 0.85 m)",
       "shortTitle": "Larry Storm VOF CFD",
       "category": "cfd",
-      "categoryLabel": "Two-Phase CFD \u00b7 Storm",
+      "categoryLabel": "Two-Phase CFD · Storm",
       "solver": "lamx seakeeping tank",
       "kind": "transient",
       "brickId": "larry_2t",
@@ -1016,16 +1178,16 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "3D two-phase viscous CFD (k-\u03c9 SST + 5-level MG + MYC-PLIC) pushing the 7.25 m Larry bridgedeck catamaran (2.0 t, T = 0.39 m, bridgedeck clearance +0.31 m) into steep 3D directional JONSWAP storm seas (Hs = 0.85 m, Tp = 3.4 s, 18\u00b0 spread, 1.84 m max peak-to-trough) at U = 6.5 m/s \u2014 over 3\u00d7 larger than the coastal chop limit of single-valued potential flow. Solved over 8.0 s (1,600 steps, 55.1 m wide stretched GPU basin) in 22.8 s on Metal with 0 clip hits and 0.15% mass error, capturing 1.04 m heave, +15.4\u00b0 bow-up crest launches, bridgedeck slamming, and live 3D k-\u03c9 SST tunnel turbulence (orbit Under Keel).",
+      "summary": "3D two-phase viscous CFD (k-ω SST + 5-level MG + MYC-PLIC) pushing the 7.25 m Larry bridgedeck catamaran (2.0 t, T = 0.39 m, bridgedeck clearance +0.31 m) into steep 3D directional JONSWAP storm seas (Hs = 0.85 m, Tp = 3.4 s, 18° spread, 1.84 m max peak-to-trough) at U = 6.5 m/s — over 3× larger than the coastal chop limit of single-valued potential flow. Solved over 8.0 s (1,600 steps, 55.1 m wide stretched GPU basin) in 22.8 s on Metal with 0 clip hits and 0.15% mass error, capturing 1.04 m heave, +15.4° bow-up crest launches, bridgedeck slamming, and live 3D k-ω SST tunnel turbulence (orbit Under Keel).",
       "reproCommand": "lamx seakeeping tank --brick larry_2t.json --stretched --free-heave-pitch --mass-kg 2000 --iyy-kg-m2 6800 --speed 6.5 --hs 0.85 --tp 3.4 --spread-deg 18 --sea-components 24 --nx 64 --ny 40 --nz 24 --steps 1600 --frame-every 20 --snapshots-dir vof_storm_snaps",
       "metrics": [
         {
           "label": "3D JONSWAP storm sea",
-          "value": "Hs = 0.85 m, Tp = 3.4 s, 18\u00b0 spread \u00b7 U = 6.5 m/s"
+          "value": "Hs = 0.85 m, Tp = 3.4 s, 18° spread · U = 6.5 m/s"
         },
         {
           "label": "Wave peak-to-trough",
-          "value": "-0.96 to +0.88 m (1.84 m max \u00b7 4.7\u00d7 draft)"
+          "value": "-0.96 to +0.88 m (1.84 m max · 4.7× draft)"
         },
         {
           "label": "Heave range (2-DOF)",
@@ -1033,22 +1195,22 @@
         },
         {
           "label": "Pitch range (2-DOF)",
-          "value": "-2.67\u00b0 to +15.35\u00b0 (bridgedeck slamming)"
+          "value": "-2.67° to +15.35° (bridgedeck slamming)"
         },
         {
           "label": "Mean Fx / 3D wake",
-          "value": "6.03 kN mean drag \u00b7 k-\u03c9 SST 60\u00d728\u00d716\u00d780f R8"
+          "value": "6.03 kN mean drag · k-ω SST 60×28×16×80f R8"
         },
         {
           "label": "Tank / mass err",
-          "value": "55.1 m wide \u00b7 80f \u00b7 8.00 s \u00b7 0.15% err \u00b7 Co 0.13"
+          "value": "55.1 m wide · 80f · 8.00 s · 0.15% err · Co 0.13"
         }
       ],
       "tableRow": {
         "geometry": "Larry 7.25 m catamaran (2.0 t, 2-DOF)",
         "regime": "U = 6.5 m/s, 3D JONSWAP Hs = 0.85 m, VOF CFD",
-        "keyResult": "1.84 m waves, 1.04 m heave, pitch +15.4\u00b0 slamming",
-        "grid": "64\u00d740\u00d724, 55.1 m wide (80f)"
+        "keyResult": "1.84 m waves, 1.04 m heave, pitch +15.4° slamming",
+        "grid": "64×40×24, 55.1 m wide (80f)"
       },
       "volParams": {
         "densityScale": 0.72,
@@ -1075,7 +1237,7 @@
       "title": "VP1304 5-Blade Propeller (@grad VLM Optimization & Open-Water Polar)",
       "shortTitle": "5-Blade Prop @grad",
       "category": "foils",
-      "categoryLabel": "Propeller \u00b7 @grad VLM",
+      "categoryLabel": "Propeller · @grad VLM",
       "solver": "lamx prop opt + polar",
       "kind": "transient",
       "brickId": "vp1304_prop_opt",
@@ -1101,28 +1263,28 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Reverse-mode @grad L-BFGS-B blade pitch + camber optimization on the 5-blade VP1304 marine propeller (D = 0.25 m, n = 15 rps, J = 1.0, Va = 3.75 m/s) followed by a 10-point open-water VLM polar sweep (J = 0.4..1.3, \u03b7_O 63.8% \u2192 67.7%, peak 71.5% in 361 ms). Volumetric flow renders the contracting Rankine streamtube inflow, 5 helical tip vortices (CT = 0.72, V_slip = 4.91 m/s), and a live-steerable NACA 0015 spade rudder (-30\u00b0..+30\u00b0 helm slider at right) backed by a 6-point 3D viscous k-\u03c9 SST CFD helm polar (16.3 s on Metal GPU: Fy = 338.5 N, CL = 0.50 at 18\u00b0). Click Compare above to flip directly to the real 3D viscous CFD wake of the baked prop + 18\u00b0 rudder.",
+      "summary": "Reverse-mode @grad L-BFGS-B blade pitch + camber optimization on the 5-blade VP1304 marine propeller (D = 0.25 m, n = 15 rps, J = 1.0, Va = 3.75 m/s) followed by a 10-point open-water VLM polar sweep (J = 0.4..1.3, η_O 63.8% → 67.7%, peak 71.5% in 361 ms). Volumetric flow renders the contracting Rankine streamtube inflow, 5 helical tip vortices (CT = 0.72, V_slip = 4.91 m/s), and a live-steerable NACA 0015 spade rudder (-30°..+30° helm slider at right) backed by a 6-point 3D viscous k-ω SST CFD helm polar (16.3 s on Metal GPU: Fy = 338.5 N, CL = 0.50 at 18°). Click Compare above to flip directly to the real 3D viscous CFD wake of the baked prop + 18° rudder.",
       "reproCommand": "lamx prop opt --preset vp1304 --diam 0.25 --blades 5 --rps 15 --j-adv 1.0 --kt-target 0.28 --vary-camber -o vp1304_opt.prop.json && lamx prop polar --spec vp1304_opt.prop.json",
       "metrics": [
         {
           "label": "Propeller spec",
-          "value": "VP1304 5-blade \u00b7 D = 0.25 m \u00b7 Ae/A0 = 0.736"
+          "value": "VP1304 5-blade · D = 0.25 m · Ae/A0 = 0.736"
         },
         {
-          "label": "@grad \u03b7_O gain (J=1.0)",
-          "value": "63.84% \u2192 67.71% (+3.86 pts \u00b7 peak 71.46%)"
+          "label": "@grad η_O gain (J=1.0)",
+          "value": "63.84% → 67.71% (+3.86 pts · peak 71.46%)"
         },
         {
           "label": "Design KT / Thrust",
-          "value": "KT = 0.2816 \u00b7 T = 247.5 N \u00b7 Q = 14.52 N\u00b7m"
+          "value": "KT = 0.2816 · T = 247.5 N · Q = 14.52 N·m"
         },
         {
-          "label": "Rudder 3D CFD (18\u00b0)",
-          "value": "Fy = 338.5 N (CL 0.50) \u00b7 Fx = 98.7 N \u00b7 L/D = 3.4"
+          "label": "Rudder 3D CFD (18°)",
+          "value": "Fy = 338.5 N (CL 0.50) · Fx = 98.7 N · L/D = 3.4"
         },
         {
           "label": "6-pt CFD helm polar",
-          "value": "0\u00b0..30\u00b0 k-\u03c9 SST at V_slip 4.91 m/s (16.3 s Metal)"
+          "value": "0°..30° k-ω SST at V_slip 4.91 m/s (16.3 s Metal)"
         },
         {
           "label": "Opt + 10-pt polar time",
@@ -1132,7 +1294,7 @@
       "tableRow": {
         "geometry": "VP1304 5-blade propeller (D = 0.25 m)",
         "regime": "n = 15 rps, J = 0.4..1.3, @grad pitch+camber",
-        "keyResult": "\u03b7_O 63.8% \u2192 67.7% (peak 71.5%)",
+        "keyResult": "η_O 63.8% → 67.7% (peak 71.5%)",
         "grid": "VLM + 1.8 mm SDF brick"
       },
       "propwash": {
@@ -1211,7 +1373,7 @@
       "optLabel": "@grad opt",
       "simLabel": "10-pt polar",
       "compareWith": "vp1304-rudder-cfd",
-      "compareLabel": "Compare: 3D Viscous Rudder CFD \u21c4",
+      "compareLabel": "Compare: 3D Viscous Rudder CFD ⇄",
       "cameraAnchor": {
         "center": [
           0.16,
@@ -1223,10 +1385,10 @@
     },
     {
       "id": "vp1304-rudder-cfd",
-      "title": "VP1304 Prop + 18\u00b0 Spade Rudder \u2014 3D Viscous VOF CFD Wake",
+      "title": "VP1304 Prop + 18° Spade Rudder — 3D Viscous VOF CFD Wake",
       "shortTitle": "Prop + Rudder CFD",
       "category": "cfd",
-      "categoryLabel": "Two-Phase CFD \u00b7 A/B",
+      "categoryLabel": "Two-Phase CFD · A/B",
       "solver": "lamx interfoam tank",
       "kind": "transient",
       "brickId": "vp1304_rudder_18deg",
@@ -1237,7 +1399,7 @@
       "simDurationS": 0.44,
       "tankWidthM": 1.49,
       "compareWith": "vp1304-prop-opt",
-      "compareLabel": "Compare: Live Helm VLM Prop \u21c4",
+      "compareLabel": "Compare: Live Helm VLM Prop ⇄",
       "cameraAnchor": {
         "center": [
           0.16,
@@ -1260,39 +1422,39 @@
       "defaultShowWater": true,
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "3D sharp-GCIBM two-phase viscous CFD (k-\u03c9 SST + 5-level MG + MYC-PLIC) on the baked 5-blade VP1304 propeller + 18\u00b0 NACA 0015 spade rudder & stock in the V_slip = 4.91 m/s slipstream (Re_c = 9.3\u00d710\u2075, 92\u00d751\u00d784 stretched grid = 394k cells, 480 steps in 12.8 s on Apple M4 Max Metal with 0 clip hits and 0.27% volume drift). Renders the real 3D k-\u03c9 SST vorticity + eddy-viscosity wake volume (|\u03c9| up to 408 s\u207b\u00b9, 64\u00d732\u00d720 R8 across 60 frames) streaming off the blades, deflecting across the 18\u00b0 rudder, and disturbing the shallow free surface above the stock.",
+      "summary": "3D sharp-GCIBM two-phase viscous CFD (k-ω SST + 5-level MG + MYC-PLIC) on the baked 5-blade VP1304 propeller + 18° NACA 0015 spade rudder & stock in the V_slip = 4.91 m/s slipstream (Re_c = 9.3×10⁵, 92×51×84 stretched grid = 394k cells, 480 steps in 12.8 s on Apple M4 Max Metal with 0 clip hits and 0.27% volume drift). Renders the real 3D k-ω SST vorticity + eddy-viscosity wake volume (|ω| up to 408 s⁻¹, 64×32×20 R8 across 60 frames) streaming off the blades, deflecting across the 18° rudder, and disturbing the shallow free surface above the stock.",
       "reproCommand": "lamx interfoam tank --brick vp1304_rudder_18deg.json --stretched --vof plic --turbulence sst --speed 4.91 --z-ref 0.0 --dx 0.018 --steps 480 --frame-every 8 --snapshots-dir cfd_18deg_snaps",
       "metrics": [
         {
           "label": "Baked geometry",
-          "value": "VP1304 5-blade (D 0.25 m) + 18\u00b0 NACA 0015 rudder (c 0.19 m)"
+          "value": "VP1304 5-blade (D 0.25 m) + 18° NACA 0015 rudder (c 0.19 m)"
         },
         {
           "label": "Slipstream / Re",
-          "value": "V_slip = 4.91 m/s \u00b7 Re_c = 9.3\u00d710\u2075 \u00b7 h/R = 1.44"
+          "value": "V_slip = 4.91 m/s · Re_c = 9.3×10⁵ · h/R = 1.44"
         },
         {
-          "label": "Rudder forces (18\u00b0)",
-          "value": "Fy = 338.5 N (CL 0.50) \u00b7 Fx_rud = 98.7 N \u00b7 Fx_tot = 333.7 N"
+          "label": "Rudder forces (18°)",
+          "value": "Fy = 338.5 N (CL 0.50) · Fx_rud = 98.7 N · Fx_tot = 333.7 N"
         },
         {
           "label": "3D wake volume",
-          "value": "k-\u03c9 SST |\u03c9| (p99 101 s\u207b\u00b9) + \u03bd_t \u00b7 64\u00d732\u00d720\u00d760f R8"
+          "value": "k-ω SST |ω| (p99 101 s⁻¹) + ν_t · 64×32×20×60f R8"
         },
         {
-          "label": "Free surface \u03b7",
+          "label": "Free surface η",
           "value": "-227 to +108 mm above shallow stock & blades"
         },
         {
           "label": "Grid / stability",
-          "value": "96\u00d752\u00d782 (409k cells) \u00b7 Co 0.97 \u00b7 0 clips \u00b7 0.25% drift"
+          "value": "96×52×82 (409k cells) · Co 0.97 · 0 clips · 0.25% drift"
         }
       ],
       "tableRow": {
-        "geometry": "VP1304 prop + 18\u00b0 NACA 0015 rudder",
-        "regime": "V_slip = 4.91 m/s, 3D k-\u03c9 SST VOF CFD",
-        "keyResult": "Fy 338.5 N (CL 0.50), |\u03c9| 408 s\u207b\u00b9 deflected wake",
-        "grid": "92\u00d751\u00d784 (394k cells, 60f)"
+        "geometry": "VP1304 prop + 18° NACA 0015 rudder",
+        "regime": "V_slip = 4.91 m/s, 3D k-ω SST VOF CFD",
+        "keyResult": "Fy 338.5 N (CL 0.50), |ω| 408 s⁻¹ deflected wake",
+        "grid": "92×51×84 (394k cells, 60f)"
       },
       "volParams": {
         "densityScale": 9.0,
@@ -1301,10 +1463,10 @@
     },
     {
       "id": "nootka-self-prop",
-      "title": "Nootka Princess ITTC-78 Self-Propulsion (3\u20138 m/s, D = 0.72 m Prop + Rudder)",
+      "title": "Nootka Princess ITTC-78 Self-Propulsion (3–8 m/s, D = 0.72 m Prop + Rudder)",
       "shortTitle": "Nootka Self-Propulsion",
       "category": "foils",
-      "categoryLabel": "Self-Propulsion \u00b7 3\u20138 m/s",
+      "categoryLabel": "Self-Propulsion · 3–8 m/s",
       "solver": "lamx self-prop solve",
       "kind": "steady",
       "brickId": "nootka_20t_bulb",
@@ -1314,7 +1476,7 @@
       "solveWallS": 0.01,
       "simDurationS": 0.0,
       "tankWidthM": 20.0,
-      "runtimeNote": "6-speed ITTC-78 FPP solve in 10 ms \u00b7 D=0.72 m prop (w=0.12, t=0.08, \u03b7_R=1.01)",
+      "runtimeNote": "6-speed ITTC-78 FPP solve in 10 ms · D=0.72 m prop (w=0.12, t=0.08, η_R=1.01)",
       "defaultCamera": {
         "azimuthDeg": -48,
         "elevationDeg": -10,
@@ -1331,35 +1493,35 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
-      "summary": "Coupled ITTC-78 self-propulsion operating curve on the 13.1 m (20 t) Nootka Princess with the @grad bulbous bow, a D = 0.72 m stern propeller (w = 0.12, t = 0.08, \u03b7_R = 1.01, \u03b7_S = 0.98), and a live-steerable NACA 0015 spade rudder in the slipstream. Across 3\u20138 m/s, the bulb's -26.1% drag reduction unloads the propeller (J = 0.529 \u2192 0.584 at 7 m/s, boosting \u03b7_D from 52.7% to 56.3%), amplifying the 30.1 kW effective power savings into -69.0 kW (-30.8%) engine brake power (223.9 \u2192 154.9 kW, 971 \u2192 880 RPM). Sweep speed 3\u20138 m/s and steer the rudder live.",
+      "summary": "Coupled ITTC-78 self-propulsion operating curve on the 13.1 m (20 t) Nootka Princess with the @grad bulbous bow, a D = 0.72 m stern propeller (w = 0.12, t = 0.08, η_R = 1.01, η_S = 0.98), and a live-steerable NACA 0015 spade rudder in the slipstream. Across 3–8 m/s, the bulb's -26.1% drag reduction unloads the propeller (J = 0.529 → 0.584 at 7 m/s, boosting η_D from 52.7% to 56.3%), amplifying the 30.1 kW effective power savings into -69.0 kW (-30.8%) engine brake power (223.9 → 154.9 kW, 971 → 880 RPM). Sweep speed 3–8 m/s and steer the rudder live.",
       "reproCommand": "lamx self-prop solve --polar nootka_bulb_polar.table.json --diam 0.72 --rho 1025 --wake-frac 0.12 --thrust-ded 0.08 --eta-r 1.01 -o nootka_selfprop.table.json",
       "metrics": [
         {
           "label": "Propeller / hull factors",
-          "value": "D = 0.72 m FPP \u00b7 w = 0.12 \u00b7 t = 0.08 \u00b7 \u03b7_R = 1.01"
+          "value": "D = 0.72 m FPP · w = 0.12 · t = 0.08 · η_R = 1.01"
         },
         {
           "label": "7 m/s operating point",
-          "value": "880 RPM (J = 0.584) \u00b7 T = 13.27 kN \u00b7 Q = 1.65 kN\u00b7m"
+          "value": "880 RPM (J = 0.584) · T = 13.27 kN · Q = 1.65 kN·m"
         },
         {
           "label": "7 m/s brake power (vs base)",
           "value": "P_B = 154.9 kW vs 223.9 kW (-69.0 kW / -30.8%)"
         },
         {
-          "label": "Propulsive efficiency \u03b7_D",
-          "value": "56.3% at 7 m/s (+3.6 pts vs base 52.7% \u00b7 peak 60.1%)"
+          "label": "Propulsive efficiency η_D",
+          "value": "56.3% at 7 m/s (+3.6 pts vs base 52.7% · peak 60.1%)"
         },
         {
           "label": "Speed sweep (3..8 m/s)",
-          "value": "344..888 RPM \u00b7 P_B 8.5..154.9 kW \u00b7 P_E 4.9..85.5 kW"
+          "value": "344..888 RPM · P_B 8.5..154.9 kW · P_E 4.9..85.5 kW"
         }
       ],
       "tableRow": {
         "geometry": "Nootka 13.1 m + Bulb + 0.72 m Prop",
-        "regime": "U = 3\u20138 m/s, ITTC-78 (w=0.12, t=0.08)",
-        "keyResult": "880 RPM, P_B 154.9 kW (-30.8% vs base), \u03b7_D 56.3%",
-        "grid": "ITTC-78 + 43\u00d722\u00d78 \u03c3-grid"
+        "regime": "U = 3–8 m/s, ITTC-78 (w=0.12, t=0.08)",
+        "keyResult": "880 RPM, P_B 154.9 kW (-30.8% vs base), η_D 56.3%",
+        "grid": "ITTC-78 + 43×22×8 σ-grid"
       },
       "speedSweep": {
         "defaultSpeedMps": 7.0,
@@ -1472,10 +1634,10 @@
     },
     {
       "id": "nootka-seakeeping-jonswap",
-      "title": "Nootka Princess 6-DOF Quartering Storm Broach (17.6 s, Yaw to +69\u00b0)",
+      "title": "Nootka Princess 6-DOF Quartering Storm Broach (17.6 s, Yaw to +69°)",
       "shortTitle": "Nootka 6-DOF Broach",
       "category": "hullwave",
-      "categoryLabel": "6-DOF \u00b7 Storm Sea",
+      "categoryLabel": "6-DOF · Storm Sea",
       "solver": "HullWave M6 WLS (6-DOF)",
       "kind": "transient",
       "brickId": "nootka_20t",
@@ -1493,12 +1655,12 @@
       },
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "attitude",
-      "summary": "Full 6-DOF (surge, sway, heave, roll, pitch, yaw) coupled seakeeping on the 13.1 m Nootka Princess (20 t) advancing at U = 4.5 m/s into a 24-component oblique 3D directional JONSWAP storm sea (Hs = 0.90 m, Tp = 4.6 s, \u03b2 = 130\u00b0, cos\u00b2\u02e2 spread s = 4, 1.83 m max peak-to-trough) over 17.6 s in a 50 m wide basin with zero position-limit hits. Destabilizing quartering-sea Munk yaw moments swing the cruiser from straight ahead through +19\u00b0 at 12 s to a full +69.0\u00b0 broach at 17.6 s while surging +3.58 m, swaying -2.73 m, and rolling -12.2\u00b0..+11.1\u00b0. Switch the telemetry plot below between Roll/Pitch/Yaw and Surge/Sway/Heave.",
+      "summary": "Full 6-DOF (surge, sway, heave, roll, pitch, yaw) coupled seakeeping on the 13.1 m Nootka Princess (20 t) advancing at U = 4.5 m/s into a 24-component oblique 3D directional JONSWAP storm sea (Hs = 0.90 m, Tp = 4.6 s, β = 130°, cos²ˢ spread s = 4, 1.83 m max peak-to-trough) over 17.6 s in a 50 m wide basin with zero position-limit hits. Destabilizing quartering-sea Munk yaw moments swing the cruiser from straight ahead through +19° at 12 s to a full +69.0° broach at 17.6 s while surging +3.58 m, swaying -2.73 m, and rolling -12.2°..+11.1°. Switch the telemetry plot below between Roll/Pitch/Yaw and Surge/Sway/Heave.",
       "reproCommand": "lamx hullwave seakeeping nootka_20t.json --mesh nootka_20t.stl --speed 4.5 --hs 0.90 --tp 4.6 --heading-deg 130 --spread-s 4 --dof-mask 63 --mass 20000 --z-cg -0.35 --omega-moor 0.35 --roll-damp-lin 1200 --roll-damp-quad 2500 --upwind 1.35 --depth 25.0 --tank-width 50 --cells-per-len 14 --nz 7 --steps 440 --dt 0.04 --t-fade 0.8 --yaw180 --frame-every 5 --trace-out nootka_6dof_broach_18s",
       "metrics": [
         {
           "label": "Quartering storm sea",
-          "value": "JONSWAP Hs = 0.90 m, Tp = 4.6 s, \u03b2 = 130\u00b0, s = 4"
+          "value": "JONSWAP Hs = 0.90 m, Tp = 4.6 s, β = 130°, s = 4"
         },
         {
           "label": "Wave peak-to-trough",
@@ -1506,7 +1668,7 @@
         },
         {
           "label": "Surge / Sway (6-DOF)",
-          "value": "Surge 0..+3.58 m \u00b7 Sway -2.73..+0.21 m (0 limit hits)"
+          "value": "Surge 0..+3.58 m · Sway -2.73..+0.21 m (0 limit hits)"
         },
         {
           "label": "Heave range",
@@ -1514,18 +1676,18 @@
         },
         {
           "label": "Roll / Pitch / Yaw",
-          "value": "Roll -12.2\u00b0..+11.1\u00b0 \u00b7 Pitch -4.4\u00b0..+4.4\u00b0 \u00b7 Yaw -0.9\u00b0..+69.0\u00b0"
+          "value": "Roll -12.2°..+11.1° · Pitch -4.4°..+4.4° · Yaw -0.9°..+69.0°"
         },
         {
           "label": "Tank / duration",
-          "value": "50.0 m wide \u00b7 89f \u00b7 17.60 s (47\u00d738\u00d77)"
+          "value": "50.0 m wide · 89f · 17.60 s (47×38×7)"
         }
       ],
       "tableRow": {
         "geometry": "Nootka Princess 13.1 m (20 t, 6-DOF)",
-        "regime": "U = 4.5 m/s, \u03b2 = 130\u00b0 JONSWAP Hs = 0.90 m",
-        "keyResult": "Yaw to +69.0\u00b0 broach, surge +3.6 m, roll -12.2..+11.1\u00b0",
-        "grid": "47\u00d738\u00d77, 50 m wide (89f)"
+        "regime": "U = 4.5 m/s, β = 130° JONSWAP Hs = 0.90 m",
+        "keyResult": "Yaw to +69.0° broach, surge +3.6 m, roll -12.2..+11.1°",
+        "grid": "47×38×7, 50 m wide (89f)"
       },
       "wakeFx": {
         "speedMps": 4.5,
