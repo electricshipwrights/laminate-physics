@@ -527,8 +527,8 @@ def spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, n_wall_faces):
     return (0.0, 0.0, 0.0)
 
 
-def gcibm_interp_fluid8_vec3_py(u000, u100, u010, u001, u110, u101, u011, u111,
-                                ok100, ok010, ok001, ok110, ok101, ok011, ok111, off):
+def gcibm_interp_fluid8_vec3_with_nb_py(u000, u100, u010, u001, u110, u101, u011, u111,
+                                        ok100, ok010, ok001, ok110, ok101, ok011, ok111, off):
     ax = min(abs(off[0]), 1.0)
     ay = min(abs(off[1]), 1.0)
     az = min(abs(off[2]), 1.0)
@@ -541,12 +541,23 @@ def gcibm_interp_fluid8_vec3_py(u000, u100, u010, u001, u110, u101, u011, u111,
     w101 = ax * my * az if ok101 else 0.0
     w011 = mx * ay * az if ok011 else 0.0
     w111 = ax * ay * az if ok111 else 0.0
-    inv_w = 1.0 / max(w000 + w100 + w010 + w001 + w110 + w101 + w011 + w111, 1.0e-12)
-    return [
-        (u000[j] * w000 + u100[j] * w100 + u010[j] * w010 + u001[j] * w001 +
+    w_nb = w100 + w010 + w001 + w110 + w101 + w011 + w111
+    w000_eff = w000 if (w000 + w_nb) > 1.0e-6 else 1.0
+    inv_w = 1.0 / (w000_eff + w_nb)
+    u_ip = [
+        (u000[j] * w000_eff + u100[j] * w100 + u010[j] * w010 + u001[j] * w001 +
          u110[j] * w110 + u101[j] * w101 + u011[j] * w011 + u111[j] * w111) * inv_w
         for j in range(3)
     ]
+    return u_ip, (w_nb > 1.0e-6)
+
+
+def gcibm_interp_fluid8_vec3_py(u000, u100, u010, u001, u110, u101, u011, u111,
+                                ok100, ok010, ok001, ok110, ok101, ok011, ok111, off):
+    return gcibm_interp_fluid8_vec3_with_nb_py(
+        u000, u100, u010, u001, u110, u101, u011, u111,
+        ok100, ok010, ok001, ok110, ok101, ok011, ok111, off,
+    )[0]
 
 
 def if_sdf_interp_fluid8_py(grid, dims, idx, c, cm1, cp1, off):
@@ -569,9 +580,11 @@ def if_sdf_interp_fluid8_py(grid, dims, idx, c, cm1, cp1, off):
     c100 = xp if sx_pos else xm
     c010 = yp if sy_pos else ym
     c001 = zp if sz_pos else zm
-    ok100 = (sdf_is_p_active_py(xp) and c[12] > 0.0) if sx_pos else (sdf_is_p_active_py(xm) and xm[12] > 0.0)
-    ok010 = (sdf_is_p_active_py(yp) and c[13] > 0.0) if sy_pos else (sdf_is_p_active_py(ym) and ym[13] > 0.0)
-    ok001 = (sdf_is_p_active_py(zp) and c[14] > 0.0) if sz_pos else (sdf_is_p_active_py(zm) and zm[14] > 0.0)
+    def _same_ph(nb):
+        return (nb[0] > 0.1) if (c[0] > 0.1) else (nb[0] < 0.9)
+    ok100 = (sdf_is_p_active_py(xp) and _same_ph(xp) and c[12] > 0.0) if sx_pos else (sdf_is_p_active_py(xm) and _same_ph(xm) and xm[12] > 0.0)
+    ok010 = (sdf_is_p_active_py(yp) and _same_ph(yp) and c[13] > 0.0) if sy_pos else (sdf_is_p_active_py(ym) and _same_ph(ym) and ym[13] > 0.0)
+    ok001 = (sdf_is_p_active_py(zp) and _same_ph(zp) and c[14] > 0.0) if sz_pos else (sdf_is_p_active_py(zm) and _same_ph(zm) and zm[14] > 0.0)
 
     need_xy = off[0] != 0.0 and off[1] != 0.0
     need_xz = off[0] != 0.0 and off[2] != 0.0
@@ -585,27 +598,25 @@ def if_sdf_interp_fluid8_py(grid, dims, idx, c, cm1, cp1, off):
 
     op100_110 = (c100[13] > 0.0) if sy_pos else (c110[13] > 0.0)
     op010_110 = (c010[12] > 0.0) if sx_pos else (c110[12] > 0.0)
-    ok110 = need_xy and sdf_is_p_active_py(c110) and ((ok100 and op100_110) or (ok010 and op010_110))
+    ok110 = need_xy and sdf_is_p_active_py(c110) and _same_ph(c110) and ((ok100 and op100_110) or (ok010 and op010_110))
 
     op100_101 = (c100[14] > 0.0) if sz_pos else (c101[14] > 0.0)
     op001_101 = (c001[12] > 0.0) if sx_pos else (c101[12] > 0.0)
-    ok101 = need_xz and sdf_is_p_active_py(c101) and ((ok100 and op100_101) or (ok001 and op001_101))
+    ok101 = need_xz and sdf_is_p_active_py(c101) and _same_ph(c101) and ((ok100 and op100_101) or (ok001 and op001_101))
 
     op010_011 = (c010[14] > 0.0) if sz_pos else (c011[14] > 0.0)
     op001_011 = (c001[13] > 0.0) if sy_pos else (c011[13] > 0.0)
-    ok011 = need_yz and sdf_is_p_active_py(c011) and ((ok010 and op010_011) or (ok001 and op001_011))
+    ok011 = need_yz and sdf_is_p_active_py(c011) and _same_ph(c011) and ((ok010 and op010_011) or (ok001 and op001_011))
 
     op110_111 = (c110[14] > 0.0) if sz_pos else (c111[14] > 0.0)
     op101_111 = (c101[13] > 0.0) if sy_pos else (c111[13] > 0.0)
     op011_111 = (c011[12] > 0.0) if sx_pos else (c111[12] > 0.0)
-    ok111 = need_xyz and sdf_is_p_active_py(c111) and ((ok110 and op110_111) or (ok101 and op101_111) or (ok011 and op011_111))
+    ok111 = need_xyz and sdf_is_p_active_py(c111) and _same_ph(c111) and ((ok110 and op110_111) or (ok101 and op101_111) or (ok011 and op011_111))
 
-    u_ip = gcibm_interp_fluid8_vec3_py(
+    return gcibm_interp_fluid8_vec3_with_nb_py(
         c[6:9], c100[6:9], c010[6:9], c001[6:9], c110[6:9], c101[6:9], c011[6:9], c111[6:9],
         ok100, ok010, ok001, ok110, ok101, ok011, ok111, off,
     )
-    has_nb = (ok100 and off[0] != 0.0) or (ok010 and off[1] != 0.0) or (ok001 and off[2] != 0.0) or ok110 or ok101 or ok011 or ok111
-    return u_ip, has_nb
 
 
 def gcibm_ghost_vel_py(u_ip, u_w, n_hat, alpha_n, slip=1.0):
@@ -1002,7 +1013,7 @@ def generate_problems():
         "if4_sdf_stretched_prgh_poisson_pcg": (365, 3200.0),
         "if5_sdf_stretched_vel_correct": (2, 115.0),
         "if5_sdf_stretched_plic_vof_vel_step": (110, 5200.0),
-        "if6_sdf_stretched_two_phase_forces": (5, 510.0),
+        "if6_sdf_stretched_two_phase_forces": (5, 520.0),
         "if6_sdf_stretched_forces_moments": (5, 520.0),
     }
     for prob in problems:

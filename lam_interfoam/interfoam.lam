@@ -85,16 +85,18 @@ def sdfStretchedBodyCutMask(s) =
 // Shared octant neighbor index helper delegated to `stdlib.cutcell.gcibmOctantIdx`.
 def ifSdfOctantIdx(idx, dims, off) = gcibmOctantIdx(idx, dims, off)
 
+def ifSdfSamePhase(isWaterC, nb) = {
+  val aNb = nb._1._1._1.re
+  select(isWaterC, aNb > 0.1, aNb < 0.9)
+}
+
 // Shared connectivity-masked 2x2x2 octant fluid-only velocity interpolation at `x_C + off * dx`
-// (delegates to `stdlib.cutcell.gcibmInterpFluid8Connected`).
+// (delegates to `ifSdfInterpVel8Core` with same-phase compatibility for two-phase cut cells).
 def ifSdfInterpFluid8Core(c, xm, xp, ym, yp, zm, zp, c110, c101, c011, c111, off) =
-  gcibmInterpFluid8Connected(
-    c._2._1, c._2._2._2,
-    xm._2._1, xm._2._2._2, sdfIsPActive(xm), xp._2._1, xp._2._2._2, sdfIsPActive(xp),
-    ym._2._1, ym._2._2._2, sdfIsPActive(ym), yp._2._1, yp._2._2._2, sdfIsPActive(yp),
-    zm._2._1, zm._2._2._2, sdfIsPActive(zm), zp._2._1, zp._2._2._2, sdfIsPActive(zp),
-    c110._2._1, c110._2._2._2, sdfIsPActive(c110), c101._2._1, c101._2._2._2, sdfIsPActive(c101),
-    c011._2._1, c011._2._2._2, sdfIsPActive(c011), c111._2._1, c111._2._2._2, sdfIsPActive(c111),
+  ifSdfInterpVel8Core(
+    c, xm, xp, ym, yp, zm, zp, c110, c101, c011, c111,
+    c._2._1, xm._2._1, xp._2._1, ym._2._1, yp._2._1, zm._2._1, zp._2._1,
+    c110._2._1, c101._2._1, c011._2._1, c111._2._1,
     off,
   )
 
@@ -139,16 +141,18 @@ def ifSdfInterpVel8Core(
   c, xm, xp, ym, yp, zm, zp, c110, c101, c011, c111,
   vc, vxm, vxp, vym, vyp, vzm, vzp, v110, v101, v011, v111,
   off,
-) =
+) = {
+  val isWaterC = c._1._1._1.re > 0.1
   gcibmInterpFluid8Connected(
     vc, c._2._2._2,
-    vxm, xm._2._2._2, sdfIsPActive(xm), vxp, xp._2._2._2, sdfIsPActive(xp),
-    vym, ym._2._2._2, sdfIsPActive(ym), vyp, yp._2._2._2, sdfIsPActive(yp),
-    vzm, zm._2._2._2, sdfIsPActive(zm), vzp, zp._2._2._2, sdfIsPActive(zp),
-    v110, c110._2._2._2, sdfIsPActive(c110), v101, c101._2._2._2, sdfIsPActive(c101),
-    v011, c011._2._2._2, sdfIsPActive(c011), v111, c111._2._2._2, sdfIsPActive(c111),
+    vxm, xm._2._2._2, sdfIsPActive(xm) && ifSdfSamePhase(isWaterC, xm), vxp, xp._2._2._2, sdfIsPActive(xp) && ifSdfSamePhase(isWaterC, xp),
+    vym, ym._2._2._2, sdfIsPActive(ym) && ifSdfSamePhase(isWaterC, ym), vyp, yp._2._2._2, sdfIsPActive(yp) && ifSdfSamePhase(isWaterC, yp),
+    vzm, zm._2._2._2, sdfIsPActive(zm) && ifSdfSamePhase(isWaterC, zm), vzp, zp._2._2._2, sdfIsPActive(zp) && ifSdfSamePhase(isWaterC, zp),
+    v110, c110._2._2._2, sdfIsPActive(c110) && ifSdfSamePhase(isWaterC, c110), v101, c101._2._2._2, sdfIsPActive(c101) && ifSdfSamePhase(isWaterC, c101),
+    v011, c011._2._2._2, sdfIsPActive(c011) && ifSdfSamePhase(isWaterC, c011), v111, c111._2._2._2, sdfIsPActive(c111) && ifSdfSamePhase(isWaterC, c111),
     off,
   )
+}
 
 // Fluid-side Spalding (1961) wall-law solver on GCIBM cut cells given pre-interpolated outer
 // fluid-side probe velocity `uRef` at `x_C + nHat * dx` (`yRef = phiC + dx` when fluid neighbors
@@ -341,15 +345,29 @@ def if2SdfMomLesStage1Core(
       val dVol = dVol2.sqrt
       val wBl = ((4.0 - phi / dVol) * 0.5).clamp(0.0, 1.0)
       val lMix = (SpaldingKappa * phi).min(0.17 * dVol)
-      val nuMix = lMix.sq * (s2 + 1e-24).sqrt * fRot * wBl
+      val sMag = (s2 + 1e-24).sqrt
+      val nuMix = lMix.sq * sMag * fRot * wBl
+      // Separated near-wake mixing length for wet-transom / bluff-body recirculation zones
+      // where Vreman's B_beta invariant vanishes in quasi-2D planar shear layers (`phi <= 10*dVol`
+      // and strong velocity defect `|u| < 0.75 * uInf`). Strictly zero in attached outer flow,
+      // irrotational waves (`fRot == 0`), and free-stream/MMS benchmarks (`phi / dVol >= 10`).
+      val wWake = ((10.0 - phi / dVol) * 0.25).clamp(0.0, 1.0)
+      val uInfAbs = uInf.abs
+      val wDef = if (uInfAbs > 0.25) { ((0.75 - velC.normSq.sqrt / uInfAbs) * 2.5).clamp(0.0, 1.0) } else { 0.0 }
+      val lWake = (SpaldingKappa * phi).min(0.35 * dVol)
+      val nuWake = lWake.sq * sMag * fRot * wWake * wDef
       val dFs2 = sstStretchedFsWidth(da0, da1, da2, gradASq, dC, dMin2).sq
       val fFs = egorovFsDamp(gradASq, 4.0 * dFs2)
+      // Squared Egorov interface damping on SGS viscosity (matching SST's `aInt^2` in
+      // `stdlib/turbulence.lam`) so shallow wet-transom cavities are not prematurely over-damped.
+      val aIntFs = (4.0 * dFs2 * gradASq).clamp(0.0, 1.0)
+      val fFsLes = 1.0 / (1.0 + 4.0 * aIntFs.sq)
       val co3d = (velC.x.abs / dC.x + velC.y.abs / dC.y + velC.z.abs / dC.z) * dt
       val wQuick = fFs * ((0.65 - co3d) * 4.0).clamp(0.0, 1.0)
 
       val dNorm = cutWallNormalWidth(nHat, dC).max(dMin)
       val (utNut, (_, (_, tHat))) = ifSdfSpaldingFromProbe(phi, uRefSp, hasNbSp, nHat, dArea, dNorm, nuMol)
-      val nuSgs = (nuVreman.max(nuMix).max(utNut.im) * fFs).min(nuCap)
+      val nuSgs = (nuVreman.max(nuMix).max(nuWake).max(utNut.im) * fFsLes).min(nuCap)
 
       val muC = muMol + rhoC * (nuSgs + vofAirStabNu(alpha, velC, dMin))
       val ((adv0, vd0), (wf0, dv0)) = ifSdfMomAxisUnified(velC, uInf, xm2, xm1, xp1, xp2, uXmE, uXpE, opXm1, opXp1, cutXm1, cutXp1, 0, rhoC, nuMol, muC, dXm, dC.x, dXp, dt, wQuick)

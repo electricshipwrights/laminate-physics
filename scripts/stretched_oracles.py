@@ -773,6 +773,8 @@ def oracle_if2_sdf_stretched_mom_les_predict(sgrid, dims, cfg, helpers):
         else:
             d_fs2 = d_min2
         f_fs = 1.0 / (1.0 + 4.0 * d_fs2 * da_sq)
+        a_int_fs = clamp_py(4.0 * d_fs2 * da_sq, 0.0, 1.0)
+        f_fs_les = 1.0 / (1.0 + 4.0 * a_int_fs * a_int_fs)
         co3d = (abs(vel_c[0]) / d_c[0] + abs(vel_c[1]) / d_c[1] + abs(vel_c[2]) / d_c[2]) * dt
         w_quick = f_fs * clamp_py((0.65 - co3d) * 4.0, 0.0, 1.0)
         d_norm = max(cut_wall_normal_width(n_hat, d_c), d_min)
@@ -780,10 +782,17 @@ def oracle_if2_sdf_stretched_mom_les_predict(sgrid, dims, cfg, helpers):
         f_rot = min(1.0, om2 / (s2_v + 1.0e-12))
         nu_vreman = vreman_aniso_nu_sgs_py(g_rows, d_c, 0.036) * f_rot
         d_vol = math.sqrt(d_vol2)
+        s_mag = math.sqrt(s2_v + 1.0e-24)
         w_bl = clamp_py((4.0 - phi / d_vol) * 0.5, 0.0, 1.0)
         l_mix = min(0.41 * phi, 0.17 * d_vol)
-        nu_mix = (l_mix * l_mix) * math.sqrt(s2_v + 1.0e-24) * f_rot * w_bl
-        nu_new = min(max(nu_vreman, nu_mix, nu_tw) * f_fs, nu_cap)
+        nu_mix = (l_mix * l_mix) * s_mag * f_rot * w_bl
+        w_wake = clamp_py((10.0 - phi / d_vol) * 0.25, 0.0, 1.0)
+        v_mag = math.sqrt(vel_c[0] * vel_c[0] + vel_c[1] * vel_c[1] + vel_c[2] * vel_c[2])
+        u_inf_abs = abs(u_inf)
+        w_def = clamp_py((0.75 - v_mag / u_inf_abs) * 2.5, 0.0, 1.0) if u_inf_abs > 0.25 else 0.0
+        l_wake = min(0.41 * phi, 0.35 * d_vol)
+        nu_wake = (l_wake * l_wake) * s_mag * f_rot * w_wake * w_def
+        nu_new = min(max(nu_vreman, nu_mix, nu_wake, nu_tw) * f_fs_les, nu_cap)
 
         mu_c = mu_mol + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, d_min))
         adv_tot, vd_tot, wf_tot, diag_diff = _if_sdf_stretched_mom_axes_py(
@@ -2081,6 +2090,8 @@ def _sk6_stretched_forces_moments_core(sgrid, dims, cfg, helpers, hybrid: bool =
             w_zm, w_zp = 1.0 - not_wall(scm1[2][0][2]), 1.0 - nw_zp
             fz_ct = area_z * rho_ec * (w_zm * gzf_zm - w_zp * gzf_zp) if (w_zm > 0.0 or w_zp > 0.0) else 0.0
             df = [0.0, 0.0, fz_if + fz_b + fz_ct]
+            rx, ry, rz = pos[0] - cg[0], pos[1] - cg[1], pos[2] - cg[2]
+            dm = [ry * df[2] - rz * df[1], rz * df[0] - rx * df[2], rx * df[1] - ry * df[0]]
         else:
             alpha = c[0]
             vel = c[8:11]
@@ -2105,7 +2116,11 @@ def _sk6_stretched_forces_moments_core(sgrid, dims, cfg, helpers, hybrid: bool =
             fz_if = area_z * op_blk_zp * gzf_zp * (rho_of(ae_zp) - rho_of(ae_c)) if (op_blk_zp != 0.0 and ae_zp != ae_c) else 0.0
             fz_b = rho_of(ae_c) * 9.81 * chi * dv if chi > 0.0 else 0.0
             fz_ct = area_z * rho_of(ae_c) * (w_m[2] * (1.0 - scm1[2][0][16]) * gzf_zm - w_p[2] * (1.0 - c[16]) * gzf_zp) if (w_m[2] > 0.0 or w_p[2] > 0.0) else 0.0
+            df_p = [fx_p, fy_p, fz_d + fz_if + fz_b + fz_ct]
+            rx, ry, rz = pos[0] - cg[0], pos[1] - cg[1], pos[2] - cg[2]
+            dm_p = [ry * df_p[2] - rz * df_p[1], rz * df_p[0] - rx * df_p[2], rx * df_p[1] - ry * df_p[0]]
             df_sh = [0.0, 0.0, 0.0]
+            dm_sh = [0.0, 0.0, 0.0]
             if phi > 0.0:
                 if hybrid:
                     n_hat, d_area, u_ref, has_nb = wall_probe[i]
@@ -2114,15 +2129,19 @@ def _sk6_stretched_forces_moments_core(sgrid, dims, cfg, helpers, hybrid: bool =
                         u_tau, _, t_hat = _skh_spalding_from_probe_py(phi, pos, u_ref, has_nb, n_hat, d_area, d_norm, mu_of(alpha) / rho_c, cfg, helpers)
                         sc_sh = rho_c * (u_tau * u_tau) * d_area
                         df_sh = [t_hat[j] * sc_sh for j in range(3)]
+                        d_proj = min(phi, d_norm)
+                        rsx = pos[0] - n_hat[0] * d_proj - cg[0]
+                        rsy = pos[1] - n_hat[1] * d_proj - cg[1]
+                        rsz = pos[2] - n_hat[2] * d_proj - cg[2]
+                        dm_sh = [rsy * df_sh[2] - rsz * df_sh[1], rsz * df_sh[0] - rsx * df_sh[2], rsx * df_sh[1] - rsy * df_sh[0]]
                 else:
                     u_tau, _, d_area, _, t_hat = _sk_stretched_spalding_wall(sc, scm1, scp1, cfg, mu_of(alpha) / rho_c, helpers)
                     if d_area > 0.0:
                         sc_sh = rho_c * (u_tau * u_tau) * d_area
                         df_sh = [t_hat[j] * sc_sh for j in range(3)]
-            df = [fx_p + df_sh[0], fy_p + df_sh[1], fz_d + fz_if + fz_b + fz_ct + df_sh[2]]
-
-        rx, ry, rz = pos[0] - cg[0], pos[1] - cg[1], pos[2] - cg[2]
-        dm = [ry * df[2] - rz * df[1], rz * df[0] - rx * df[2], rx * df[1] - ry * df[0]]
+                        dm_sh = [ry * df_sh[2] - rz * df_sh[1], rz * df_sh[0] - rx * df_sh[2], rx * df_sh[1] - ry * df_sh[0]]
+            df = [df_p[j] + df_sh[j] for j in range(3)]
+            dm = [dm_p[j] + dm_sh[j] for j in range(3)]
         for j in range(3):
             f_tot[j] += df[j]
             m_tot[j] += dm[j]
@@ -2604,26 +2623,28 @@ def _skh_wall_probe_grid_py(sgrid, dims):
         c100 = cp1[0] if sx_pos else cm1[0]
         c010 = cp1[1] if sy_pos else cm1[1]
         c001 = cp1[2] if sz_pos else cm1[2]
-        ok100 = (_skh_is_p_active(cp1[0]) and c[14] > 0.0) if sx_pos else (_skh_is_p_active(cm1[0]) and cm1[0][14] > 0.0)
-        ok010 = (_skh_is_p_active(cp1[1]) and c[15] > 0.0) if sy_pos else (_skh_is_p_active(cm1[1]) and cm1[1][15] > 0.0)
-        ok001 = (_skh_is_p_active(cp1[2]) and c[16] > 0.0) if sz_pos else (_skh_is_p_active(cm1[2]) and cm1[2][16] > 0.0)
+        def _same_ph(nb):
+            return (nb[0] > 0.1) if (c[0] > 0.1) else (nb[0] < 0.9)
+        ok100 = (_skh_is_p_active(cp1[0]) and _same_ph(cp1[0]) and c[14] > 0.0) if sx_pos else (_skh_is_p_active(cm1[0]) and _same_ph(cm1[0]) and cm1[0][14] > 0.0)
+        ok010 = (_skh_is_p_active(cp1[1]) and _same_ph(cp1[1]) and c[15] > 0.0) if sy_pos else (_skh_is_p_active(cm1[1]) and _same_ph(cm1[1]) and cm1[1][15] > 0.0)
+        ok001 = (_skh_is_p_active(cp1[2]) and _same_ph(cp1[2]) and c[16] > 0.0) if sz_pos else (_skh_is_p_active(cm1[2]) and _same_ph(cm1[2]) and cm1[2][16] > 0.0)
 
         op100_110 = (c100[15] > 0.0) if sy_pos else (c110[15] > 0.0)
         op010_110 = (c010[14] > 0.0) if sx_pos else (c110[14] > 0.0)
-        ok110 = need_xy and _skh_is_p_active(c110) and ((ok100 and op100_110) or (ok010 and op010_110))
+        ok110 = need_xy and _skh_is_p_active(c110) and _same_ph(c110) and ((ok100 and op100_110) or (ok010 and op010_110))
 
         op100_101 = (c100[16] > 0.0) if sz_pos else (c101[16] > 0.0)
         op001_101 = (c001[14] > 0.0) if sx_pos else (c101[14] > 0.0)
-        ok101 = need_xz and _skh_is_p_active(c101) and ((ok100 and op100_101) or (ok001 and op001_101))
+        ok101 = need_xz and _skh_is_p_active(c101) and _same_ph(c101) and ((ok100 and op100_101) or (ok001 and op001_101))
 
         op010_011 = (c010[16] > 0.0) if sz_pos else (c011[16] > 0.0)
         op001_011 = (c001[15] > 0.0) if sy_pos else (c011[15] > 0.0)
-        ok011 = need_yz and _skh_is_p_active(c011) and ((ok010 and op010_011) or (ok001 and op001_011))
+        ok011 = need_yz and _skh_is_p_active(c011) and _same_ph(c011) and ((ok010 and op010_011) or (ok001 and op001_011))
 
         op110_111 = (c110[16] > 0.0) if sz_pos else (c111[16] > 0.0)
         op101_111 = (c101[15] > 0.0) if sy_pos else (c111[15] > 0.0)
         op011_111 = (c011[14] > 0.0) if sx_pos else (c111[14] > 0.0)
-        ok111 = need_xyz and _skh_is_p_active(c111) and ((ok110 and op110_111) or (ok101 and op101_111) or (ok011 and op011_111))
+        ok111 = need_xyz and _skh_is_p_active(c111) and _same_ph(c111) and ((ok110 and op110_111) or (ok101 and op101_111) or (ok011 and op011_111))
 
         ax_w = min(abs(off[0]), 1.0)
         ay_w = min(abs(off[1]), 1.0)
@@ -2640,9 +2661,11 @@ def _skh_wall_probe_grid_py(sgrid, dims):
             ax_w * ay_w * az_w if ok111 else 0.0,
         ]
         us = [c[8:11], c100[8:11], c010[8:11], c001[8:11], c110[8:11], c101[8:11], c011[8:11], c111[8:11]]
-        inv_w = 1.0 / max(sum(ws), 1.0e-12)
+        w_nb = sum(ws[1:])
+        ws[0] = ws[0] if (ws[0] + w_nb) > 1.0e-6 else 1.0
+        inv_w = 1.0 / (ws[0] + w_nb)
         u_ref = [sum(w * u[j] for w, u in zip(ws, us)) * inv_w for j in range(3)]
-        has_nb = (ok100 and off[0] != 0.0) or (ok010 and off[1] != 0.0) or (ok001 and off[2] != 0.0) or ok110 or ok101 or ok011 or ok111
+        has_nb = w_nb > 1.0e-6
         out.append((n_hat, d_area, u_ref, has_nb))
     return out
 
