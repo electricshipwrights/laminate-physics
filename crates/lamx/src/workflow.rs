@@ -4,7 +4,7 @@
 //! across multi-stage design, SDF baking, hydrostatics, `@grad` optimization, and `Lam Studio`
 //! visualization pipelines with zero subprocess or disk-serialization overhead between steps.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,17 +16,16 @@ use lam_artifacts::{
 };
 use lam_cad::{CadImporter, TessellationOptions};
 use lam_cfd::{
-    DambreakConfig, DambreakPreset, HydrofoilPolarConfig, InterfoamSolver, InterfoamTurbulence,
-    InterfoamVofScheme, LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver, SdfFoil3DSpec,
-    TaylorGreenConfig,
+    HydrofoilPolarConfig, InterfoamSolver, InterfoamTurbulence, InterfoamVofScheme, LesBodyKind,
+    LesSdfWakeConfig, LesSgsModel, LesSolver, SdfFoil3DSpec,
 };
 use lam_hullwave::{
     CoupledSeakeepingConfig, FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver,
-    FoilWingSpec, ForwardPolarConfig, ForwardSteadyConfig, HullPoseSpec, HullWaveOptConfig,
-    HullwaveCoupledSolver, HullwaveForwardSolver, HullwaveGradSolver, HullwaveTdSolver,
-    PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
-    SelfPropulsionSolver, SteadyWaveConfig, SteadyWaveField, TankGridSpec, TdObjectiveWeights,
-    TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode,
+    FoilWingSpec, ForwardSteadyConfig, HullPoseSpec, HullWaveOptConfig, HullwaveCoupledSolver,
+    HullwaveForwardSolver, HullwaveGradSolver, HullwaveTdSolver, PropEvalConfig, PropOptConfig,
+    PropQuadraticCurve, PropSpec, PropVlmSolver, SelfPropulsionSolver, SteadyWaveConfig,
+    SteadyWaveField, TankGridSpec, TdObjectiveWeights, TdRigidSpec, TdSeakeepingConfig, TdWaveSpec,
+    TransomMode,
 };
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, RigidPose, VbsHullSolver,
@@ -121,12 +120,34 @@ lamx schema workflow
 
 ## Available Step Operations
 
-- **CAD & SDF:** `cad.import`, `hull.solve`, `sdf.bake`, `sdf.inspect`
-- **Hydrostatics:** `hydro.preset`, `hydro.eval`, `hydro.eq`, `hydro.gz`, `hydro.opt`
-- **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `hullwave.opt`, `hullwave.seakeeping`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
-- **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.tank`, `seakeeping.multifidelity`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
-- **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`, `render.sequence`
-- **Lam Studio Views:** `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
+- **Geometry & CAD:** `cad.import`, `hull.solve`, `sdf.bake`, `sdf.inspect`
+- **Hydrostatics & Stability:** `hydro.preset`, `hydro.eval`, `hydro.eq`, `hydro.gz`, `hydro.opt`
+- **Hull Resistance & Waves:** `hullwave.steady`, `hullwave.opt`, `interfoam.tank`
+- **Seakeeping & Roll:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `hullwave.seakeeping`, `seakeeping.tank`, `seakeeping.multifidelity`
+- **Appendages, Propulsion & Submerged Wakes:** `foil.eval`, `foil.opt`, `foil.viscous`, `prop.eval`, `prop.opt`, `prop.mesh`, `self_prop.solve`, `les.wake`
+- **Workflow Control (`sweep`) & Visualization:** `sweep`, `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`, `render.sequence`, `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
+
+## Generic Parameter Sweeps (`op = "sweep"`)
+
+Run any scalar-producing op over one or more parameter axes (`[v1, v2, ...]` or `{ start, stop, n }`)
+and collect all numeric outputs into a canonical `TableArtifact` bound to `$id`:
+
+```toml
+[[step]]
+op = "sweep"
+id = "foil_sweep"
+csv = "foil_sweep.csv"
+
+[step.over]
+twist_deg = { start = 0.0, stop = 6.0, n = 4 }
+
+[step.run]
+op = "foil.eval"
+span = 1.4
+chord = 0.18
+depth = 0.35
+u_inf = 8.0
+```
 "#;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -144,6 +165,50 @@ impl From<WorkflowBackend> for BackendArg {
             WorkflowBackend::Auto => BackendArg::Auto,
             WorkflowBackend::Metal => BackendArg::Metal,
             WorkflowBackend::Cpu => BackendArg::Cpu,
+        }
+    }
+}
+
+/// Parameter axis specification for `op = "sweep"` steps.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SweepAxis {
+    /// Linearly spaced inclusive range from `start` to `stop` with `n` points.
+    Range {
+        start: f64,
+        stop: f64,
+        n: usize,
+    },
+    /// Explicit list of parameter values (numbers, strings, or booleans).
+    Values(Vec<Value>),
+}
+
+impl SweepAxis {
+    pub fn expand(&self, axis_name: &str) -> Result<Vec<Value>, String> {
+        match self {
+            Self::Range { start, stop, n } => {
+                if *n == 0 {
+                    return Err(format!("sweep axis `{axis_name}` range requires `n >= 1`"));
+                }
+                if !start.is_finite() || !stop.is_finite() {
+                    return Err(format!(
+                        "sweep axis `{axis_name}` range bounds must be finite"
+                    ));
+                }
+                if *n == 1 {
+                    return Ok(vec![json!(*start)]);
+                }
+                let denom = (*n - 1) as f64;
+                Ok((0..*n)
+                    .map(|i| json!(*start + (*stop - *start) * (i as f64) / denom))
+                    .collect())
+            }
+            Self::Values(vals) => {
+                if vals.is_empty() {
+                    return Err(format!("sweep axis `{axis_name}` value list cannot be empty"));
+                }
+                Ok(vals.clone())
+            }
         }
     }
 }
@@ -213,16 +278,10 @@ serde_defaults! {
     fn default_foil_ns() -> usize = 12;
     fn default_foil_nc() -> usize = 4;
     fn default_foil_target_lift() -> f64 = 350.0;
-    fn default_alpha_min() -> f64 = -2.0;
-    fn default_alpha_max() -> f64 = 8.0;
-    fn default_n_alphas() -> usize = 11;
     fn default_prop_diam() -> f64 = 0.25;
     fn default_prop_blades() -> usize = 5;
     fn default_prop_rps() -> f64 = 15.0;
     fn default_prop_j() -> f64 = 0.90;
-    fn default_prop_j_min() -> f64 = 0.40;
-    fn default_prop_j_max() -> f64 = 1.20;
-    fn default_prop_n_pts() -> usize = 9;
     fn default_prop_kt_target() -> f64 = 0.28;
     fn default_prop_nu() -> usize = 21;
     fn default_prop_nv() -> usize = 15;
@@ -239,9 +298,6 @@ serde_defaults! {
     fn default_n_freqs() -> usize = 25;
     fn default_sk_depth() -> f64 = 100.0;
     fn default_hs_m() -> f64 = 2.5;
-    fn default_les_tgv_n() -> usize = 32;
-    fn default_les_tgv_u0() -> f64 = 0.08;
-    fn default_les_tgv_re() -> f64 = 1600.0;
     fn default_les_steps() -> usize = 20;
     fn default_cfd_foil_preset() -> String = "amc-naca0009".to_string();
     fn default_if_craft_preset() -> String = "h105-tstrut".to_string();
@@ -251,7 +307,6 @@ serde_defaults! {
     fn default_les_u_lat() -> f64 = 0.075;
     fn default_les_wake_re() -> f64 = 50_000.0;
     fn default_amc_re_wf() -> f64 = 1.0e6;
-    fn default_amc_alphas_wf() -> Vec<f64> = vec![0.0, 2.0, 4.0, 6.0];
     fn default_amc_cpc_wf() -> f64 = 24.0;
     fn default_amc_transits_wf() -> f64 = 5.0;
     fn default_tp_s() -> f64 = 8.0;
@@ -511,43 +566,6 @@ pub enum WorkflowStep {
         with_grad: bool,
     },
 
-    /// Sweep steady nonlinear hull wave resistance (forward Metal/CPU 5-level GMG + optional M6 WLS, ITTC-57 friction & 2-DOF squat/trim) across `speeds`; binds `TableArtifact`.
-    #[serde(rename = "hullwave.polar")]
-    HullwavePolar {
-        #[serde(default)]
-        id: Option<String>,
-        brick: String,
-        #[serde(default)]
-        mesh: Option<String>,
-        speeds: Vec<f64>,
-        #[serde(default)]
-        free_2dof: bool,
-        #[serde(default)]
-        mass_kg: Option<f64>,
-        #[serde(default = "default_hw_cpl")]
-        cells_per_len: usize,
-        #[serde(default = "default_hw_nz")]
-        nz: usize,
-        #[serde(default)]
-        h_depth: Option<f64>,
-        #[serde(default)]
-        wetted_area_m2: Option<f64>,
-        #[serde(default = "default_hw_form_factor", alias = "form_factor")]
-        form_factor_1pk: f64,
-        #[serde(default)]
-        waterline_length_m: Option<f64>,
-        #[serde(default)]
-        demihull_offset: f64,
-        #[serde(default)]
-        transom_mode: TransomMode,
-        #[serde(default)]
-        yaw180: bool,
-        #[serde(default)]
-        out: Option<PathBuf>,
-        #[serde(default)]
-        csv: Option<PathBuf>,
-    },
-
     /// Optimize 3 smooth longitudinal hull SDF morph modes via `@grad` L-BFGS-B; binds optimized `SdfBrickArtifact` under `id`.
     #[serde(rename = "hullwave.opt")]
     HullwaveOpt {
@@ -644,29 +662,54 @@ pub enum WorkflowStep {
         out: Option<PathBuf>,
     },
 
-    /// Sweep multi-surface hydrofoil angle of attack polar; binds `TableArtifact` under `id`.
-    #[serde(rename = "foil.polar")]
-    FoilPolar {
+    /// Evaluate 3D water-tunnel viscous hydrofoil CFD (`CL`, `CD_p`, `CD_v`, `CD+disk`, `CM`) at a single `alpha_deg` (`lam_interfoam`); compose with `sweep` for polars.
+    #[serde(rename = "foil.viscous")]
+    FoilViscous {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default = "default_cfd_foil_preset")]
+        preset: String,
+        #[serde(default = "default_amc_re_wf")]
+        reynolds: f64,
+        #[serde(default = "default_cfd_alpha")]
+        alpha_deg: f64,
+        #[serde(default = "default_amc_cpc_wf")]
+        cells_per_chord: f64,
+        #[serde(default = "default_amc_transits_wf")]
+        transits: f64,
+        #[serde(default)]
+        steps_override: Option<usize>,
+        #[serde(default = "default_true")]
+        stretched: bool,
+        #[serde(default)]
+        turbulence: InterfoamTurbulence,
+        #[serde(default)]
+        three_z_offsets: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
+    /// Evaluate open-water propeller VLM at a single advance ratio `j_adv`; binds `PropSpec` under `id`.
+    #[serde(rename = "prop.eval")]
+    PropEval {
         #[serde(default)]
         id: Option<String>,
         #[serde(default)]
         preset: Option<String>,
         #[serde(default)]
-        wing: Option<String>,
-        #[serde(default = "default_foil_u")]
-        u_inf: f64,
-        #[serde(default = "default_alpha_min")]
-        alpha_min: f64,
-        #[serde(default = "default_alpha_max")]
-        alpha_max: f64,
-        #[serde(default = "default_n_alphas")]
-        n_alphas: usize,
-        #[serde(default)]
-        x_ref: f64,
+        prop: Option<String>,
+        #[serde(default = "default_prop_diam")]
+        diam_m: f64,
+        #[serde(default = "default_prop_blades")]
+        z_blades: usize,
+        #[serde(default = "default_prop_rps")]
+        n_rps: f64,
+        #[serde(default = "default_prop_j")]
+        j_adv: f64,
         #[serde(default)]
         out: Option<PathBuf>,
-        #[serde(default)]
-        csv: Option<PathBuf>,
     },
 
     /// Optimize propeller blade `pitch_d` (and optional `camber_c`) via `@grad` L-BFGS-B at `kt_target`; binds `PropSpec`.
@@ -696,33 +739,6 @@ pub enum WorkflowStep {
         check_fd: bool,
         #[serde(default)]
         out: Option<PathBuf>,
-    },
-
-    /// Sweep open-water propeller curve across `J` and fit quadratic `SpPropCurve`; binds `TableArtifact`, `PropSpec` & `PropQuadraticCurve`.
-    #[serde(rename = "prop.polar")]
-    PropPolar {
-        #[serde(default)]
-        id: Option<String>,
-        #[serde(default)]
-        preset: Option<String>,
-        #[serde(default)]
-        prop: Option<String>,
-        #[serde(default = "default_prop_diam")]
-        diam_m: f64,
-        #[serde(default = "default_prop_blades")]
-        z_blades: usize,
-        #[serde(default = "default_prop_rps")]
-        n_rps: f64,
-        #[serde(default = "default_prop_j_min")]
-        j_min: f64,
-        #[serde(default = "default_prop_j_max")]
-        j_max: f64,
-        #[serde(default = "default_prop_n_pts")]
-        n_points: usize,
-        #[serde(default)]
-        out: Option<PathBuf>,
-        #[serde(default)]
-        csv: Option<PathBuf>,
     },
 
     /// Generate closed outward-CCW 3D propeller blade `MeshArtifact` (`prop_cad`); binds `MeshArtifact` under `id`.
@@ -1118,33 +1134,6 @@ pub enum WorkflowStep {
         capture_field: bool,
     },
 
-    /// Run 3D periodic Taylor-Green vortex decay (`lam_les`); binds `TableArtifact` & `VolumeFieldArtifact` under `id`.
-    #[serde(rename = "les.tgv")]
-    LesTgv {
-        #[serde(default)]
-        id: Option<String>,
-        #[serde(default = "default_les_tgv_n")]
-        nx: usize,
-        #[serde(default = "default_les_tgv_u0")]
-        u0: f64,
-        #[serde(default = "default_les_tgv_re")]
-        reynolds: f64,
-        #[serde(default)]
-        sgs: LesSgsModel,
-        #[serde(default = "default_les_steps")]
-        steps: usize,
-        #[serde(default)]
-        out: Option<PathBuf>,
-        #[serde(default)]
-        csv: Option<PathBuf>,
-        #[serde(default)]
-        vtr: Option<PathBuf>,
-        #[serde(default)]
-        field_out: Option<PathBuf>,
-        #[serde(default)]
-        capture_field: bool,
-    },
-
     /// Run 3D curved-wall SDF submerged wake (`lam_les`); binds `TableArtifact` & `VolumeFieldArtifact` under `id`.
     #[serde(rename = "les.wake")]
     LesWake {
@@ -1178,57 +1167,6 @@ pub enum WorkflowStep {
         field_out: Option<PathBuf>,
         #[serde(default)]
         capture_field: bool,
-    },
-
-    /// Run axis-aligned block-mask two-phase VOF dam-break / falling-block (`lam_interfoam`); binds `TableArtifact` & `VolumeFieldArtifact`.
-    #[serde(rename = "interfoam.dambreak")]
-    InterfoamDambreak {
-        #[serde(default)]
-        id: Option<String>,
-        #[serde(default)]
-        preset: DambreakPreset,
-        #[serde(default = "default_cfd_dx")]
-        dx: f64,
-        #[serde(default)]
-        dt: Option<f64>,
-        #[serde(default = "default_les_steps")]
-        steps: usize,
-        #[serde(default)]
-        out: Option<PathBuf>,
-        #[serde(default)]
-        csv: Option<PathBuf>,
-        #[serde(default)]
-        vtr: Option<PathBuf>,
-        #[serde(default)]
-        field_out: Option<PathBuf>,
-        #[serde(default)]
-        wave_out: Option<PathBuf>,
-        #[serde(default)]
-        iso_stl: Option<PathBuf>,
-        #[serde(default)]
-        capture_field: bool,
-        #[serde(default = "default_frame_every")]
-        frame_every: usize,
-        #[serde(default = "default_video_fps")]
-        fps: u32,
-        #[serde(default = "default_video_width")]
-        video_width: u32,
-        #[serde(default = "default_slice_field")]
-        slice_field: String,
-        #[serde(default)]
-        slice_axis: SliceAxis,
-        #[serde(default)]
-        slice_coord: Option<f64>,
-        #[serde(default)]
-        apng: Option<PathBuf>,
-        #[serde(default)]
-        mp4: Option<PathBuf>,
-        #[serde(default)]
-        storyboard: Option<PathBuf>,
-        #[serde(default)]
-        frames_dir: Option<PathBuf>,
-        #[serde(default)]
-        snapshots_dir: Option<PathBuf>,
     },
 
     /// Run sharp-GCIBM SDF two-phase viscous towing tank (`lam_interfoam`); binds `TableArtifact` & `VolumeFieldArtifact`.
@@ -1304,35 +1242,6 @@ pub enum WorkflowStep {
         frames_dir: Option<PathBuf>,
         #[serde(default)]
         snapshots_dir: Option<PathBuf>,
-    },
-
-    /// Sweep 3D water-tunnel viscous hydrofoil polar (`CL`, `CD_p`, `CD_v`, `CD+disk`, `CM` vs Zarruk et al. 2014); binds `TableArtifact`.
-    #[serde(rename = "interfoam.foil_polar")]
-    InterfoamFoilPolar {
-        #[serde(default)]
-        id: Option<String>,
-        #[serde(default = "default_cfd_foil_preset")]
-        preset: String,
-        #[serde(default = "default_amc_re_wf")]
-        reynolds: f64,
-        #[serde(default = "default_amc_alphas_wf")]
-        alphas_deg: Vec<f64>,
-        #[serde(default = "default_amc_cpc_wf")]
-        cells_per_chord: f64,
-        #[serde(default = "default_amc_transits_wf")]
-        transits: f64,
-        #[serde(default)]
-        steps_override: Option<usize>,
-        #[serde(default = "default_true")]
-        stretched: bool,
-        #[serde(default)]
-        turbulence: InterfoamTurbulence,
-        #[serde(default)]
-        three_z_offsets: bool,
-        #[serde(default)]
-        out: Option<PathBuf>,
-        #[serde(default)]
-        csv: Option<PathBuf>,
     },
 
     /// Headless 3D raymarched PNG of a format-v2 `SDFBrick` + optional `WaveFieldArtifact` (`lam-render`).
@@ -1571,6 +1480,25 @@ pub enum WorkflowStep {
         #[serde(default = "default_true")]
         if_connected: bool,
     },
+    /// Run any scalar-producing workflow op over a 1D or N-D parameter grid and collect numeric outputs into a `TableArtifact` under `id`.
+    #[serde(rename = "sweep")]
+    Sweep {
+        #[serde(default)]
+        id: Option<String>,
+        /// Optional table title (defaults to `<inner_op> sweep`).
+        #[serde(default)]
+        title: Option<String>,
+        /// Parameter axes to sweep (`[v1, v2, ...]` or `{ start, stop, n }`); multiple axes form a Cartesian product in key order.
+        over: BTreeMap<String, SweepAxis>,
+        /// Template step table containing `op = "..."` and fixed arguments / `$step_id` references.
+        run: BTreeMap<String, Value>,
+        /// Optional output `.table.json` path.
+        #[serde(default)]
+        out: Option<PathBuf>,
+        /// Optional output `.csv` path.
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
 }
 
 impl WorkflowStep {
@@ -1586,14 +1514,13 @@ impl WorkflowStep {
             Self::HydroGz { .. } => "hydro.gz",
             Self::HydroOpt { .. } => "hydro.opt",
             Self::HullwaveSteady { .. } => "hullwave.steady",
-            Self::HullwavePolar { .. } => "hullwave.polar",
             Self::HullwaveOpt { .. } => "hullwave.opt",
             Self::HullwaveSeakeeping { .. } => "hullwave.seakeeping",
             Self::FoilEval { .. } => "foil.eval",
             Self::FoilOpt { .. } => "foil.opt",
-            Self::FoilPolar { .. } => "foil.polar",
+            Self::FoilViscous { .. } => "foil.viscous",
+            Self::PropEval { .. } => "prop.eval",
             Self::PropOpt { .. } => "prop.opt",
-            Self::PropPolar { .. } => "prop.polar",
             Self::PropMesh { .. } => "prop.mesh",
             Self::SelfPropSolve { .. } => "self_prop.solve",
             Self::SeakeepingRao { .. } => "seakeeping.rao",
@@ -1602,11 +1529,8 @@ impl WorkflowStep {
             Self::SeakeepingRollOpt { .. } => "seakeeping.roll_opt",
             Self::SeakeepingTank { .. } => "seakeeping.tank",
             Self::SeakeepingMultifidelity { .. } => "seakeeping.multifidelity",
-            Self::LesTgv { .. } => "les.tgv",
             Self::LesWake { .. } => "les.wake",
-            Self::InterfoamDambreak { .. } => "interfoam.dambreak",
             Self::InterfoamTank { .. } => "interfoam.tank",
-            Self::InterfoamFoilPolar { .. } => "interfoam.foil_polar",
             Self::RenderSdf { .. } => "render.sdf",
             Self::RenderSlice { .. } => "render.slice",
             Self::RenderWave { .. } => "render.wave",
@@ -1616,6 +1540,7 @@ impl WorkflowStep {
             Self::ViewSdf { .. } => "view.sdf",
             Self::ViewPlot { .. } => "view.plot",
             Self::ViewSnapshot { .. } => "view.snapshot",
+            Self::Sweep { .. } => "sweep",
         }
     }
 
@@ -1631,14 +1556,13 @@ impl WorkflowStep {
             | Self::HydroGz { id, .. }
             | Self::HydroOpt { id, .. }
             | Self::HullwaveSteady { id, .. }
-            | Self::HullwavePolar { id, .. }
             | Self::HullwaveOpt { id, .. }
             | Self::HullwaveSeakeeping { id, .. }
             | Self::FoilEval { id, .. }
             | Self::FoilOpt { id, .. }
-            | Self::FoilPolar { id, .. }
+            | Self::FoilViscous { id, .. }
+            | Self::PropEval { id, .. }
             | Self::PropOpt { id, .. }
-            | Self::PropPolar { id, .. }
             | Self::PropMesh { id, .. }
             | Self::SelfPropSolve { id, .. }
             | Self::SeakeepingRao { id, .. }
@@ -1647,11 +1571,8 @@ impl WorkflowStep {
             | Self::SeakeepingRollOpt { id, .. }
             | Self::SeakeepingTank { id, .. }
             | Self::SeakeepingMultifidelity { id, .. }
-            | Self::LesTgv { id, .. }
             | Self::LesWake { id, .. }
-            | Self::InterfoamDambreak { id, .. }
             | Self::InterfoamTank { id, .. }
-            | Self::InterfoamFoilPolar { id, .. }
             | Self::RenderSdf { id, .. }
             | Self::RenderSlice { id, .. }
             | Self::RenderWave { id, .. }
@@ -1660,7 +1581,8 @@ impl WorkflowStep {
             | Self::ViewMesh { id, .. }
             | Self::ViewSdf { id, .. }
             | Self::ViewPlot { id, .. }
-            | Self::ViewSnapshot { id, .. } => id.as_deref(),
+            | Self::ViewSnapshot { id, .. }
+            | Self::Sweep { id, .. } => id.as_deref(),
         }
     }
 }
@@ -1888,11 +1810,6 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             steady_wave_field: true,
             ..Default::default()
         },
-        WorkflowStep::HullwavePolar { .. } => ProducedKinds {
-            brick: true,
-            table: true,
-            ..Default::default()
-        },
         WorkflowStep::HullwaveSeakeeping { with_grad, .. } => ProducedKinds {
             brick: true,
             table: !*with_grad,
@@ -1919,26 +1836,14 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             volume_field: true,
             ..Default::default()
         },
-        WorkflowStep::InterfoamDambreak { .. } => ProducedKinds {
-            table: true,
-            volume_field: true,
-            wave_field: true,
-            ..Default::default()
-        },
-        WorkflowStep::LesTgv { .. } => ProducedKinds {
-            table: true,
-            volume_field: true,
-            ..Default::default()
-        },
         WorkflowStep::RenderIsosurface { .. } => ProducedKinds {
             mesh: true,
             ..Default::default()
         },
         WorkflowStep::HydroGz { .. }
-        | WorkflowStep::FoilPolar { .. }
+        | WorkflowStep::FoilViscous { .. }
         | WorkflowStep::SelfPropSolve { .. }
-        | WorkflowStep::SeakeepingRao { .. }
-        | WorkflowStep::InterfoamFoilPolar { .. } => ProducedKinds {
+        | WorkflowStep::SeakeepingRao { .. } => ProducedKinds {
             table: true,
             ..Default::default()
         },
@@ -1950,14 +1855,12 @@ fn step_produced_kinds(step: &WorkflowStep) -> ProducedKinds {
             foil: true,
             ..Default::default()
         },
-        WorkflowStep::PropOpt { .. } => ProducedKinds {
+        WorkflowStep::PropEval { .. } | WorkflowStep::PropOpt { .. } => ProducedKinds {
             prop: true,
             ..Default::default()
         },
-        WorkflowStep::PropPolar { .. } => ProducedKinds {
+        WorkflowStep::Sweep { .. } => ProducedKinds {
             table: true,
-            prop: true,
-            prop_curve: true,
             ..Default::default()
         },
         WorkflowStep::SdfInspect { .. }
@@ -1982,42 +1885,142 @@ fn validate_step_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
-    let mut defined: HashMap<&str, (&'static str, ProducedKinds)> = HashMap::new();
-    for (idx, step) in spec.steps.iter().enumerate() {
-        let check_ref = |arg: &str, kind: &str| -> Result<(), String> {
-            if let Some(ref_id) = arg.strip_prefix('$') {
-                let Some(&(prod_op, kinds)) = defined.get(ref_id) else {
-                    return Err(format!(
-                        "step #{idx} (`{}`): unknown in-memory reference `${ref_id}` for `{kind}` (must match an earlier step `id`)",
-                        step.op_name()
-                    ));
-                };
-                let ok = match kind {
-                    "mesh" => kinds.mesh,
-                    "brick" => kinds.brick,
-                    "stations" => kinds.stations,
-                    "vbs" => kinds.vbs,
-                    "table" | "polar" => kinds.table,
-                    "wing" => kinds.foil,
-                    "prop" => kinds.prop,
-                    "prop_curve" => kinds.prop_curve || kinds.table,
-                    "field" => kinds.volume_field,
-                    "wave" => kinds.wave_field,
-                    "steady_wave" => kinds.steady_wave_field,
-                    _ => true,
-                };
-                if !ok {
-                    return Err(format!(
-                        "step #{idx} (`{}`): reference `${ref_id}` (from `{prod_op}`) does not produce a `{kind}` artifact",
-                        step.op_name()
-                    ));
+const MAX_SWEEP_POINTS: usize = 10_000;
+
+fn expand_sweep_points(
+    over: &BTreeMap<String, SweepAxis>,
+) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
+    if over.is_empty() {
+        return Err("`sweep` requires at least one parameter axis in `over`".to_string());
+    }
+    let mut axis_names = Vec::with_capacity(over.len());
+    let mut axis_values = Vec::with_capacity(over.len());
+    let mut total: usize = 1;
+    for (name, axis) in over {
+        if name == "op" || name == "id" {
+            return Err(format!("`sweep` cannot vary reserved step key `{name}`"));
+        }
+        let vals = axis.expand(name)?;
+        total = total
+            .checked_mul(vals.len())
+            .ok_or_else(|| "sweep Cartesian product overflows usize".to_string())?;
+        if total > MAX_SWEEP_POINTS {
+            return Err(format!(
+                "sweep expands to {total} points, exceeding maximum {MAX_SWEEP_POINTS}"
+            ));
+        }
+        axis_names.push(name.clone());
+        axis_values.push(vals);
+    }
+    let mut points: Vec<Vec<Value>> = vec![Vec::with_capacity(axis_names.len())];
+    for vals in &axis_values {
+        let mut next = Vec::with_capacity(points.len() * vals.len());
+        for prefix in &points {
+            for v in vals {
+                let mut row = prefix.clone();
+                row.push(v.clone());
+                next.push(row);
+            }
+        }
+        points = next;
+    }
+    Ok((axis_names, points))
+}
+
+fn instantiate_sweep_step(
+    run: &BTreeMap<String, Value>,
+    axis_names: &[String],
+    point: &[Value],
+) -> Result<WorkflowStep, String> {
+    let inner_op = run
+        .get("op")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "`sweep.run` must specify string field `op`".to_string())?;
+    if inner_op == "sweep" {
+        return Err("nested `op = \"sweep\"` inside `sweep.run` is not supported".to_string());
+    }
+    let mut map = serde_json::Map::with_capacity(run.len() + axis_names.len());
+    for (k, v) in run {
+        map.insert(k.clone(), v.clone());
+    }
+    map.remove("id");
+    for (k, v) in axis_names.iter().zip(point.iter()) {
+        map.insert(k.clone(), v.clone());
+    }
+    serde_json::from_value::<WorkflowStep>(Value::Object(map))
+        .map_err(|e| format!("invalid `sweep.run` step for `{inner_op}`: {e}"))
+}
+
+fn collect_numeric_scalars(val: &Value, out: &mut Vec<(String, f64)>) {
+    let Some(obj) = val.as_object() else {
+        return;
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for (k, v) in obj {
+        if let Some(x) = v.as_f64() {
+            if x.is_finite() {
+                seen.insert(k.clone());
+                out.push((k.clone(), x));
+            }
+        }
+    }
+    for (k, v) in obj {
+        if let Some(sub) = v.as_object() {
+            for (sk, sv) in sub {
+                if let Some(x) = sv.as_f64() {
+                    if x.is_finite() {
+                        let col = if seen.contains(sk) {
+                            format!("{k}.{sk}")
+                        } else {
+                            sk.clone()
+                        };
+                        seen.insert(col.clone());
+                        out.push((col, x));
+                    }
                 }
             }
-            Ok(())
-        };
+        }
+    }
+}
 
-        match step {
+fn validate_single_step_refs(
+    idx: usize,
+    step: &WorkflowStep,
+    defined: &HashMap<&str, (&'static str, ProducedKinds)>,
+) -> Result<(), String> {
+    let check_ref = |arg: &str, kind: &str| -> Result<(), String> {
+        if let Some(ref_id) = arg.strip_prefix('$') {
+            let Some(&(prod_op, kinds)) = defined.get(ref_id) else {
+                return Err(format!(
+                    "step #{idx} (`{}`): unknown in-memory reference `${ref_id}` for `{kind}` (must match an earlier step `id`)",
+                    step.op_name()
+                ));
+            };
+            let ok = match kind {
+                "mesh" => kinds.mesh,
+                "brick" => kinds.brick,
+                "stations" => kinds.stations,
+                "vbs" => kinds.vbs,
+                "table" | "polar" => kinds.table,
+                "wing" => kinds.foil,
+                "prop" => kinds.prop,
+                "prop_curve" => kinds.prop_curve || kinds.table,
+                "field" => kinds.volume_field,
+                "wave" => kinds.wave_field,
+                "steady_wave" => kinds.steady_wave_field,
+                _ => true,
+            };
+            if !ok {
+                return Err(format!(
+                    "step #{idx} (`{}`): reference `${ref_id}` (from `{prod_op}`) does not produce a `{kind}` artifact",
+                    step.op_name()
+                ));
+            }
+        }
+        Ok(())
+    };
+
+    match step {
             WorkflowStep::SdfBake { mesh, .. }
             | WorkflowStep::ViewMesh { mesh, .. }
             | WorkflowStep::HydroEval { mesh, .. }
@@ -2111,8 +2114,7 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                     check_ref(m, "mesh")?;
                 }
             }
-            WorkflowStep::HullwavePolar { brick, mesh, .. }
-            | WorkflowStep::SeakeepingMultifidelity { brick, mesh, .. } => {
+            WorkflowStep::SeakeepingMultifidelity { brick, mesh, .. } => {
                 check_ref(brick, "brick")?;
                 if let Some(m) = mesh {
                     check_ref(m, "mesh")?;
@@ -2168,15 +2170,13 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
                     check_ref(st, "stations")?;
                 }
             }
-            WorkflowStep::FoilEval { wing, .. }
-            | WorkflowStep::FoilOpt { wing, .. }
-            | WorkflowStep::FoilPolar { wing, .. } => {
+            WorkflowStep::FoilEval { wing, .. } | WorkflowStep::FoilOpt { wing, .. } => {
                 if let Some(w) = wing {
                     check_ref(w, "wing")?;
                 }
             }
-            WorkflowStep::PropOpt { prop, .. }
-            | WorkflowStep::PropPolar { prop, .. }
+            WorkflowStep::PropEval { prop, .. }
+            | WorkflowStep::PropOpt { prop, .. }
             | WorkflowStep::PropMesh { prop, .. } => {
                 if let Some(p) = prop {
                     check_ref(p, "prop")?;
@@ -2196,14 +2196,25 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             WorkflowStep::ViewPlot { table, .. } => {
                 check_ref(table, "table")?;
             }
+            WorkflowStep::Sweep { over, run, .. } => {
+                let (axis_names, points) = expand_sweep_points(over)
+                    .map_err(|e| format!("step #{idx} (`sweep`): {e}"))?;
+                let first = instantiate_sweep_step(run, &axis_names, &points[0])
+                    .map_err(|e| format!("step #{idx} (`sweep`): {e}"))?;
+                validate_single_step_refs(idx, &first, defined)?;
+            }
             WorkflowStep::CadImport { .. }
             | WorkflowStep::HydroPreset { .. }
-            | WorkflowStep::LesTgv { .. }
-            | WorkflowStep::InterfoamDambreak { .. }
-            | WorkflowStep::InterfoamFoilPolar { .. }
+            | WorkflowStep::FoilViscous { .. }
             | WorkflowStep::ViewSnapshot { .. } => {}
         }
+    Ok(())
+}
 
+fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
+    let mut defined: HashMap<&str, (&'static str, ProducedKinds)> = HashMap::new();
+    for (idx, step) in spec.steps.iter().enumerate() {
+        validate_single_step_refs(idx, step, &defined)?;
         if let Some(id) = step.step_id() {
             if !validate_step_id(id) {
                 return Err(format!(
@@ -2518,23 +2529,14 @@ pub fn run_workflow(
         }
     }
 
-    let n_steps = spec.steps.len();
-    for (idx, step) in spec.steps.iter().enumerate() {
-        let t_step = Instant::now();
-        let op = step.op_name();
-        let step_id = step.step_id().map(str::to_string);
-        if let Some(ref ls) = live {
-            ls.set_status(
-                "running",
-                format!("{op} ({}/{n_steps})", idx + 1),
-                idx + 1,
-                Some(n_steps),
-            );
-        }
-        let mut slot = ArtifactSlot::default();
-
-        let result_json = match (|| -> Result<Value, String> {
-            Ok(match step {
+    let exec_non_sweep = |idx: usize,
+                          step: &WorkflowStep,
+                          step_id: &Option<String>,
+                          session: &mut SolverSession,
+                          slots: &HashMap<String, ArtifactSlot>,
+                          slot: &mut ArtifactSlot|
+     -> Result<Value, String> {
+        Ok(match step {
             WorkflowStep::CadImport {
                 path,
                 out,
@@ -2562,7 +2564,7 @@ pub fn run_workflow(
                 let (mesh, summary) = CadImporter::import_mesh_artifact(&src_path, &opts)
                     .map_err(|e| e.to_string())?;
                 let audit = mesh.audit();
-                let stl_out = save_stl(&mesh, out, &mut slot)?;
+                let stl_out = save_stl(&mesh, out, slot)?;
                 slot.mesh = Some(mesh);
                 json!({
                     "input": src_path,
@@ -2591,7 +2593,7 @@ pub fn run_workflow(
                     }
                 };
                 let audit = mesh.audit();
-                let saved = save_stl(&mesh, out, &mut slot)?;
+                let saved = save_stl(&mesh, out, slot)?;
                 let n_tris = mesh.tris.len();
                 let name = mesh.name.clone();
                 slot.mesh = Some(mesh);
@@ -2657,7 +2659,7 @@ pub fn run_workflow(
                 let solved = solver.solve(&vbs_spec)?;
                 let mesh = solver.tessellate(&solved, *u_samples, *v_samples)?;
                 let audit = mesh.audit();
-                let stl_out = save_stl(&mesh, stl, &mut slot)?;
+                let stl_out = save_stl(&mesh, stl, slot)?;
                 slot.mesh = Some(mesh);
 
                 let st_spec = solver.extract_stations(&solved, *n_stations)?;
@@ -2846,7 +2848,7 @@ pub fn run_workflow(
                         },
                     },
                 )?;
-                let out_path = save_stl(&opt_mesh, out, &mut slot)?;
+                let out_path = save_stl(&opt_mesh, out, slot)?;
                 slot.mesh = Some(opt_mesh);
                 json!({
                     "report": report,
@@ -2965,73 +2967,6 @@ pub fn run_workflow(
                     }
                     v
                 }
-            }
-
-            WorkflowStep::HullwavePolar {
-                brick,
-                mesh,
-                speeds,
-                free_2dof,
-                mass_kg,
-                cells_per_len,
-                nz,
-                h_depth,
-                wetted_area_m2,
-                form_factor_1pk,
-                waterline_length_m,
-                demihull_offset,
-                transom_mode,
-                yaw180,
-                out,
-                csv,
-                ..
-            } => {
-                let art = get_brick(brick, &slots)?;
-                let mesh_art = match mesh {
-                    Some(m) => Some(get_mesh(m, &slots)?),
-                    None => None,
-                };
-                let tank = TankGridSpec::auto_for_brick_with_offset(
-                    &art,
-                    *cells_per_len,
-                    *nz,
-                    *h_depth,
-                    *demihull_offset,
-                );
-                let solver = session.hullwave_forward()?;
-                let (summary, table) = solver.sweep_speed_polar(
-                    &tank,
-                    &art,
-                    mesh_art.as_ref(),
-                    &ForwardPolarConfig {
-                        speeds: speeds.clone(),
-                        base: ForwardSteadyConfig {
-                            steady: SteadyWaveConfig {
-                                free_2dof: *free_2dof,
-                                mass_kg: *mass_kg,
-                                wetted_area_m2: *wetted_area_m2,
-                                waterline_length_m: *waterline_length_m,
-                                pose: HullPoseSpec {
-                                    demihull_offset: *demihull_offset,
-                                    yaw180: *yaw180,
-                                    ..HullPoseSpec::default()
-                                },
-                                ..SteadyWaveConfig::default()
-                            },
-                            transom_mode: *transom_mode,
-                            form_factor_1pk: *form_factor_1pk,
-                            ..ForwardSteadyConfig::default()
-                        },
-                    },
-                )?;
-                let (json_out, csv_out) = save_table(&table, out, csv)?;
-                slot.brick = Some(art);
-                slot.table = Some(table);
-                json!({
-                    "summary": summary,
-                    "table_json": json_out,
-                    "csv": csv_out,
-                })
             }
 
             WorkflowStep::HullwaveOpt {
@@ -3222,56 +3157,85 @@ pub fn run_workflow(
                 })
             }
 
-            WorkflowStep::FoilPolar {
+            WorkflowStep::FoilViscous {
                 preset,
-                wing,
-                u_inf,
-                alpha_min,
-                alpha_max,
-                n_alphas,
-                x_ref,
+                reynolds,
+                alpha_deg,
+                cells_per_chord,
+                transits,
+                steps_override,
+                stretched,
+                turbulence,
+                three_z_offsets,
                 out,
                 csv,
                 ..
             } => {
-                if wing.is_some() && preset.is_some() {
-                    return Err("specify either `wing` or `preset`, not both".to_string());
-                }
-                let sys = if let Some(w_src) = wing {
-                    let w = get_foil(w_src, &slots)?;
-                    FoilSystemSpec::from_wing(&w, 0.12)?
-                } else {
-                    match preset.as_deref().unwrap_or("t-foil") {
-                        "rectangular" => {
-                            let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
-                            FoilSystemSpec::from_wing(&w, 0.12)?
-                        }
-                        "t-foil" | "t_foil" => {
-                            FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
-                        }
-                        other => {
-                            return Err(format!(
-                                "unknown foil preset `{other}` (expected `t-foil` or `rectangular`)"
-                            ));
+                let solver = session.interfoam()?;
+                let (summary, tbl) = solver.run_hydrofoil_polar(&HydrofoilPolarConfig {
+                    preset: preset.clone(),
+                    custom_foil: None,
+                    reynolds: *reynolds,
+                    alphas_deg: vec![*alpha_deg],
+                    stretched: *stretched,
+                    turbulence: *turbulence,
+                    cells_per_chord: *cells_per_chord,
+                    transits: *transits,
+                    steps_override: *steps_override,
+                    three_z_offsets: *three_z_offsets,
+                })?;
+                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
+                let mut pt_map = serde_json::Map::new();
+                if let Some(row) = tbl.rows.first() {
+                    for (col, val) in tbl.columns.iter().zip(row.iter()) {
+                        if val.is_finite() {
+                            pt_map.insert(col.clone(), json!(val));
                         }
                     }
+                }
+                pt_map.insert("summary".to_string(), json!(summary));
+                pt_map.insert("table_json".to_string(), json!(json_out));
+                pt_map.insert("csv".to_string(), json!(csv_out));
+                slot.table = Some(tbl);
+                Value::Object(pt_map)
+            }
+
+            WorkflowStep::PropEval {
+                preset,
+                prop,
+                diam_m,
+                z_blades,
+                n_rps,
+                j_adv,
+                out,
+                ..
+            } => {
+                if prop.is_some() && preset.is_some() {
+                    return Err("specify either `prop` or `preset`, not both".to_string());
+                }
+                let p_spec = if let Some(p_src) = prop {
+                    get_prop(p_src, slots)?
+                } else {
+                    crate::resolve_prop_spec(preset.as_deref(), None, *diam_m, *z_blades)?
                 };
-                let flow = FoilFlowConfig {
-                    u_inf: *u_inf,
-                    x_ref: *x_ref,
-                    ..FoilFlowConfig::default()
-                };
-                let solver = session.foil()?;
-                let table =
-                    solver.sweep_multifoil_polar(&sys, &flow, *alpha_min, *alpha_max, *n_alphas)?;
-                let (json_out, csv_out) = save_table(&table, out, csv)?;
-                let summary = table.summary.clone();
-                slot.table = Some(table);
-                json!({
-                    "summary": summary,
-                    "table_json": json_out,
-                    "csv": csv_out,
-                })
+                let saved = save_opt_path(out, &|dst| p_spec.save_json(dst))?;
+                let solver = session.prop()?;
+                let m = solver.eval_open_water(
+                    &p_spec,
+                    &PropEvalConfig {
+                        n_rps: *n_rps,
+                        j_adv: *j_adv,
+                        ..PropEvalConfig::default()
+                    },
+                )?;
+                slot.prop = Some(p_spec);
+                let mut v = serde_json::to_value(&m).map_err(|e| e.to_string())?;
+                if let Some(obj) = v.as_object_mut()
+                    && let Some(p) = saved
+                {
+                    obj.insert("prop_spec".to_string(), json!(p));
+                }
+                v
             }
 
             WorkflowStep::PropOpt {
@@ -3325,52 +3289,6 @@ pub fn run_workflow(
                 })
             }
 
-            WorkflowStep::PropPolar {
-                preset,
-                prop,
-                diam_m,
-                z_blades,
-                n_rps,
-                j_min,
-                j_max,
-                n_points,
-                out,
-                csv,
-                ..
-            } => {
-                if prop.is_some() && preset.is_some() {
-                    return Err("specify either `prop` or `preset`, not both".to_string());
-                }
-                let p_spec = if let Some(p_src) = prop {
-                    get_prop(p_src, &slots)?
-                } else {
-                    crate::resolve_prop_spec(preset.as_deref(), None, *diam_m, *z_blades)?
-                };
-                let solver = session.prop()?;
-                let (summary, table) = solver.sweep_open_water_curve(
-                    &p_spec,
-                    &PropPolarConfig {
-                        j_min: *j_min,
-                        j_max: *j_max,
-                        n_points: *n_points,
-                        eta_shaft: 0.98,
-                        eval: PropEvalConfig {
-                            n_rps: *n_rps,
-                            ..PropEvalConfig::default()
-                        },
-                    },
-                )?;
-                let (json_out, csv_out) = save_table(&table, out, csv)?;
-                slot.prop = Some(p_spec);
-                slot.prop_curve = Some(PropQuadraticCurve::from(summary.curve_fit));
-                slot.table = Some(table);
-                json!({
-                    "summary": summary,
-                    "table_json": json_out,
-                    "csv": csv_out,
-                })
-            }
-
             WorkflowStep::PropMesh {
                 preset,
                 prop,
@@ -3394,7 +3312,7 @@ pub fn run_workflow(
                 let solver = session.prop()?;
                 let mesh = solver.build_blade_mesh(&p_spec, *nu, *nv, *te_min_mm, *all_blades)?;
                 let audit = mesh.audit();
-                let stl_out = save_stl(&mesh, out, &mut slot)?;
+                let stl_out = save_stl(&mesh, out, slot)?;
                 slot.prop = Some(p_spec);
                 slot.mesh = Some(mesh);
                 json!({
@@ -4215,47 +4133,6 @@ pub fn run_workflow(
                 summary_val
             }
 
-            WorkflowStep::LesTgv {
-                id,
-                nx,
-                u0,
-                reynolds,
-                sgs,
-                steps,
-                out,
-                csv,
-                vtr,
-                field_out,
-                capture_field,
-            } => {
-                let want_field = *capture_field
-                    || vtr.is_some()
-                    || field_out.is_some()
-                    || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
-                let cfg = TaylorGreenConfig {
-                    nx: *nx,
-                    u0: *u0,
-                    reynolds: *reynolds,
-                    sgs: *sgs,
-                    sigma_hrr: 0.98,
-                    steps: *steps,
-                    diag_every: (*steps / 4).max(1),
-                };
-                let solver = session.les()?;
-                let (summary, tbl, exports) = if want_field {
-                    let (s, t, vf) = solver.run_taylor_green_vortex_with_field(&cfg)?;
-                    let ex = export_vf_resolved(true, &vf, None, 0.0, vtr, field_out, &None, &None)?;
-                    slot.volume_field = Some(vf);
-                    (s, t, ex)
-                } else {
-                    let (s, t) = solver.run_taylor_green_vortex(&cfg)?;
-                    (s, t, None)
-                };
-                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
-                slot.table = Some(tbl);
-                json!({ "summary": summary, "table_json": json_out, "csv": csv_out, "exports": exports })
-            }
-
             WorkflowStep::LesWake {
                 id,
                 brick,
@@ -4326,110 +4203,6 @@ pub fn run_workflow(
                 let (json_out, csv_out) = save_table(&tbl, out, csv)?;
                 slot.table = Some(tbl);
                 json!({ "summary": summary, "table_json": json_out, "csv": csv_out, "exports": exports })
-            }
-
-            WorkflowStep::InterfoamDambreak {
-                id,
-                preset,
-                dx,
-                dt,
-                steps,
-                out,
-                csv,
-                vtr,
-                field_out,
-                wave_out,
-                iso_stl,
-                capture_field,
-                frame_every,
-                fps,
-                video_width,
-                slice_field,
-                slice_axis,
-                slice_coord,
-                apng,
-                mp4,
-                storyboard,
-                frames_dir,
-                snapshots_dir,
-            } => {
-                let vid_cfg = make_vid_cfg(*fps, apng, mp4, storyboard, frames_dir);
-                let want_video = vid_cfg.any_enabled();
-                let want_frames = want_video || snapshots_dir.is_some();
-                let want_field = *capture_field
-                    || vtr.is_some()
-                    || field_out.is_some()
-                    || wave_out.is_some()
-                    || iso_stl.is_some()
-                    || id.as_deref().is_some_and(|sid| needed_field_ids.contains(sid));
-                let cfg = DambreakConfig {
-                    preset: *preset,
-                    dx: *dx,
-                    dt: *dt,
-                    steps: *steps,
-                    diag_every: (*steps / 4).max(1),
-                };
-                let solver = session.interfoam()?;
-                let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
-                    let slice_opts = SliceRenderOptions {
-                        field: slice_field.clone(),
-                        axis: *slice_axis,
-                        coord: *slice_coord,
-                        width: *video_width,
-                        ..SliceRenderOptions::default()
-                    };
-                    let mut sink = FrameCaptureSink::new(
-                        FrameLayout::Slice2d,
-                        None,
-                        None,
-                        SdfRenderOptions::default(),
-                        slice_opts,
-                        Some(vid_cfg),
-                        snapshots_dir.as_ref().map(|p| resolve_out(p)),
-                        None,
-                    )?;
-                    let (s, t, vf) = solver.run_dambreak_with_frames(&cfg, *frame_every, |snap| {
-                        sink.push_field_frame(
-                            snap.step,
-                            snap.t_s,
-                            snap.z_ref,
-                            [0.0; 3],
-                            0.0,
-                            &snap.field,
-                            snap.wave.as_ref(),
-                        )
-                    })?;
-                    let (vid_sum, snap_sum) = sink.finish()?;
-                    let wf_opt = vf.extract_wave_field(0.0, false).ok();
-                    let ex = export_vf_resolved(
-                        want_field, &vf, wf_opt.as_ref(), 0.0, vtr, field_out, wave_out, iso_stl,
-                    )?;
-                    slot.wave_field = wf_opt;
-                    slot.volume_field = Some(vf);
-                    (s, t, ex, vid_sum, snap_sum)
-                } else if want_field {
-                    let (s, t, vf) = solver.run_dambreak_with_field(&cfg)?;
-                    let wf_opt = vf.extract_wave_field(0.0, false).ok();
-                    let ex = export_vf_resolved(
-                        true, &vf, wf_opt.as_ref(), 0.0, vtr, field_out, wave_out, iso_stl,
-                    )?;
-                    slot.wave_field = wf_opt;
-                    slot.volume_field = Some(vf);
-                    (s, t, ex, None, None)
-                } else {
-                    let (s, t) = solver.run_dambreak(&cfg)?;
-                    (s, t, None, None, None)
-                };
-                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
-                slot.table = Some(tbl);
-                json!({
-                    "summary": summary,
-                    "table_json": json_out,
-                    "csv": csv_out,
-                    "exports": exports,
-                    "video": video_summary,
-                    "snapshots": snap_summary,
-                })
             }
 
             WorkflowStep::InterfoamTank {
@@ -4625,38 +4398,6 @@ pub fn run_workflow(
                 })
             }
 
-            WorkflowStep::InterfoamFoilPolar {
-                preset,
-                reynolds,
-                alphas_deg,
-                cells_per_chord,
-                transits,
-                steps_override,
-                stretched,
-                turbulence,
-                three_z_offsets,
-                out,
-                csv,
-                ..
-            } => {
-                let solver = session.interfoam()?;
-                let (summary, tbl) = solver.run_hydrofoil_polar(&HydrofoilPolarConfig {
-                    preset: preset.clone(),
-                    custom_foil: None,
-                    reynolds: *reynolds,
-                    alphas_deg: alphas_deg.clone(),
-                    stretched: *stretched,
-                    turbulence: *turbulence,
-                    cells_per_chord: *cells_per_chord,
-                    transits: *transits,
-                    steps_override: *steps_override,
-                    three_z_offsets: *three_z_offsets,
-                })?;
-                let (json_out, csv_out) = save_table(&tbl, out, csv)?;
-                slot.table = Some(tbl);
-                json!({ "summary": summary, "table_json": json_out, "csv": csv_out })
-            }
-
             WorkflowStep::RenderSdf {
                 brick,
                 wave,
@@ -4768,7 +4509,7 @@ pub fn run_workflow(
             } => {
                 let vf = get_field(field, &slots)?;
                 let mesh = vf.extract_isosurface_mesh(scalar, *iso, name.clone())?;
-                let stl_out = save_stl(&mesh, stl, &mut slot)?;
+                let stl_out = save_stl(&mesh, stl, slot)?;
                 let audit = mesh.audit();
                 let n_tris = mesh.tris.len();
                 slot.mesh = Some(mesh);
@@ -5056,8 +4797,125 @@ pub fn run_workflow(
                     json!({ "out_path": dst, "bytes": bytes.len(), "stage_meta": res })
                 }
             }
+            WorkflowStep::Sweep { .. } => {
+                return Err("nested `sweep` is not supported".to_string());
+            }
         })
-        })()
+    };
+
+    let n_steps = spec.steps.len();
+    for (idx, step) in spec.steps.iter().enumerate() {
+        let t_step = Instant::now();
+        let op = step.op_name();
+        let step_id = step.step_id().map(str::to_string);
+        if let Some(ref ls) = live {
+            ls.set_status(
+                "running",
+                format!("{op} ({}/{n_steps})", idx + 1),
+                idx + 1,
+                Some(n_steps),
+            );
+        }
+        let mut slot = ArtifactSlot::default();
+
+        let result_json = match (match step {
+            WorkflowStep::Sweep {
+                title,
+                over,
+                run,
+                out,
+                csv,
+                ..
+            } => (|| -> Result<Value, String> {
+                let (axis_names, points) = expand_sweep_points(over)?;
+                let inner_op = run
+                    .get("op")
+                    .and_then(Value::as_str)
+                    .unwrap_or("step")
+                    .to_string();
+
+                let mut columns: Vec<String> = Vec::new();
+                let mut col_idx: HashMap<String, usize> = HashMap::new();
+                let mut raw_rows: Vec<HashMap<String, f64>> = Vec::with_capacity(points.len());
+                let mut point_records: Vec<Value> = Vec::with_capacity(points.len());
+
+                // Add numeric axis columns first in deterministic `over` key order.
+                for (ai, name) in axis_names.iter().enumerate() {
+                    if points.iter().all(|pt| pt[ai].as_f64().is_some()) {
+                        col_idx.insert(name.clone(), columns.len());
+                        columns.push(name.clone());
+                    }
+                }
+
+                for (pi, pt) in points.iter().enumerate() {
+                    let inner_step = instantiate_sweep_step(run, &axis_names, pt)?;
+                    let mut pt_slot = ArtifactSlot::default();
+                    let pt_res = exec_non_sweep(idx, &inner_step, &None, &mut session, &slots, &mut pt_slot)
+                        .map_err(|e| format!("sweep point #{pi} (`{inner_op}`): {e}"))?;
+
+                    let mut row_map: HashMap<String, f64> = HashMap::new();
+                    let mut pt_params = serde_json::Map::new();
+                    for (name, val) in axis_names.iter().zip(pt.iter()) {
+                        pt_params.insert(name.clone(), val.clone());
+                        if let Some(x) = val.as_f64() {
+                            row_map.insert(name.clone(), x);
+                        }
+                    }
+
+                    let mut scalars = Vec::new();
+                    collect_numeric_scalars(&pt_res, &mut scalars);
+                    for (k, x) in scalars {
+                        if !col_idx.contains_key(&k) {
+                            col_idx.insert(k.clone(), columns.len());
+                            columns.push(k.clone());
+                        }
+                        row_map.entry(k).or_insert(x);
+                    }
+
+                    raw_rows.push(row_map);
+                    point_records.push(json!({
+                        "index": pi,
+                        "params": pt_params,
+                        "result": pt_res,
+                    }));
+                }
+
+                let rows: Vec<Vec<f64>> = raw_rows
+                    .iter()
+                    .map(|rm| {
+                        columns
+                            .iter()
+                            .map(|c| rm.get(c).copied().unwrap_or(f64::NAN))
+                            .collect()
+                    })
+                    .collect();
+
+                let mut summary = BTreeMap::new();
+                summary.insert("n_points".to_string(), points.len() as f64);
+                summary.insert("n_axes".to_string(), axis_names.len() as f64);
+                let table = TableArtifact {
+                    title: title
+                        .clone()
+                        .unwrap_or_else(|| format!("{inner_op} sweep ({})", axis_names.join(" x "))),
+                    units: vec![String::new(); columns.len()],
+                    columns: columns.clone(),
+                    rows,
+                    summary,
+                };
+                let (json_out, csv_out) = save_table(&table, out, csv)?;
+                slot.table = Some(table);
+                Ok(json!({
+                    "inner_op": inner_op,
+                    "axes": axis_names,
+                    "n_points": points.len(),
+                    "columns": columns,
+                    "table_json": json_out,
+                    "csv": csv_out,
+                    "points": point_records,
+                }))
+            })(),
+            _ => exec_non_sweep(idx, step, &step_id, &mut session, &slots, &mut slot),
+        })
         .map_err(|e| format!("step #{idx} (`{op}`): {e}")) {
             Ok(v) => v,
             Err(e) => {

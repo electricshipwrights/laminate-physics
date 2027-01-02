@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CLI &amp; Workflows (lamx) — Laminate Physics Wiki</title>
-<meta name="description" content="Complete guide to the standalone lamx CLI: installation, all 40 workflow.toml operations, shared lam-artifacts schemas, 36 native validation suites, Rust crate layout, and the local Qwen + Pi agent harness.">
+<meta name="description" content="Complete guide to the standalone lamx CLI: installation, all 37 workflow.toml operations organized by engineering domain (including generic parameter sweeps), shared lam-artifacts schemas, 37 native validation suites, Rust crate layout, and the local Qwen + Pi agent harness.">
 <link rel="stylesheet" href="wiki.css">
 </head>
 <body>
@@ -37,12 +37,13 @@
 <div class="sidebar-heading">Contents</div>
 <ul class="toc-list">
 <li class="toc-l2"><a href="#install-discovery">Install &amp; discovery</a></li>
-<li class="toc-l2"><a href="#all-40-workflow-toml-operations">All 40 workflow.toml operations</a></li>
-<li class="toc-l3"><a href="#cad-sdf-geometry-4">CAD &amp; SDF Geometry (4)</a></li>
-<li class="toc-l3"><a href="#hydrostatics-5">Hydrostatics (5)</a></li>
-<li class="toc-l3"><a href="#potential-flow-foils-propellers-strip-theory-15">Potential Flow, Foils, Propellers &amp; Strip Theory (15)</a></li>
-<li class="toc-l3"><a href="#single-phase-les-two-phase-vof-cfd-7">Single-Phase LES &amp; Two-Phase VOF CFD (7)</a></li>
-<li class="toc-l3"><a href="#render-view-9">Render &amp; View (9)</a></li>
+<li class="toc-l2"><a href="#all-37-workflow-toml-operations-by-engineering-domain">All 37 workflow.toml operations (by engineering domain)</a></li>
+<li class="toc-l3"><a href="#1-geometry-cad-4">1. Geometry &amp; CAD (4)</a></li>
+<li class="toc-l3"><a href="#2-hydrostatics-stability-5">2. Hydrostatics &amp; Stability (5)</a></li>
+<li class="toc-l3"><a href="#3-hull-resistance-waves-3">3. Hull Resistance &amp; Waves (3)</a></li>
+<li class="toc-l3"><a href="#4-seakeeping-roll-7">4. Seakeeping &amp; Roll (7)</a></li>
+<li class="toc-l3"><a href="#5-appendages-propulsion-submerged-wakes-8">5. Appendages, Propulsion &amp; Submerged Wakes (8)</a></li>
+<li class="toc-l3"><a href="#6-workflow-control-sweep-visualization-10">6. Workflow Control (sweep) &amp; Visualization (10)</a></li>
 <li class="toc-l2"><a href="#shared-artifact-formats-lam-artifacts">Shared artifact formats (lam-artifacts)</a></li>
 <li class="toc-l2"><a href="#native-validation-runners-lamx-validate">Native validation runners (lamx validate)</a></li>
 <li class="toc-l2"><a href="#rust-crate-layout">Rust crate layout</a></li>
@@ -73,14 +74,14 @@
 <div class="infobox-sub">Unified Standalone CLI</div>
 <table><tbody>
 <tr><th scope="row">Platforms</th><td>macOS arm64 (Metal + C99), Linux x86_64 (C99)</td></tr>
-<tr><th scope="row">Workflow ops</th><td>40 typed ops across 14 Rust crates</td></tr>
-<tr><th scope="row">Validation</th><td>36 native Rust suites (<code>15</code> fast + <code>21</code> full)</td></tr>
+<tr><th scope="row">Workflow ops</th><td>37 typed ops (incl. generic <code>sweep</code>) across 15 Rust crates</td></tr>
+<tr><th scope="row">Validation</th><td>37 native Rust suites (<code>15</code> fast + <code>22</code> full)</td></tr>
 <tr><th scope="row">Discovery</th><td><code>lamx doctor</code>, <code>lamx guide</code>, <code>lamx schema</code>, <code>lamx skill</code></td></tr>
 <tr><th scope="row">Related</th><td><a class="wikilink" href="workflow-toml.html" data-wiki-slug="workflow-toml">workflow.toml</a>, <a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a>, <a class="wikilink" href="bazel-build.html" data-wiki-slug="bazel-build">Building with Bazel</a></td></tr>
 </tbody></table>
 </aside>
 
-      <p><strong><code>lamx</code></strong> is the standalone command-line interface for Laminate Physics—bundling CAD import, hydrostatics, potential flow, lifting surfaces, strip theory, LES, two-phase VOF CFD, headless/remote visualization, and native V&amp;V suites into a single relocatable binary. Every command supports <code>--json</code> stdout, deterministic exit codes, built-in guides (<code>lamx guide</code>), and JSON Schemas (<code>lamx schema</code>).</p>
+      <p><strong><code>lamx</code></strong> is the standalone command-line interface for Laminate Physics—bundling CAD import, hydrostatics, hull wave resistance, seakeeping, lifting foils, propellers, submerged wakes, two-phase VOF CFD, headless/remote visualization, and native V&amp;V suites into a single relocatable binary. Every command supports <code>--json</code> stdout, deterministic exit codes, built-in guides (<code>lamx guide</code>), and JSON Schemas (<code>lamx schema</code>).</p>
 <h2 id="install-discovery">Install &amp; discovery <a class="anchor-link" href="#install-discovery" aria-label="Link to section">#</a></h2>
 <pre><code class="language-bash"># Prebuilt release install (macOS arm64 with Metal + C99, or Linux x86_64 with C99)
 curl -fsSL https://github.com/electricshipwrights/laminate-physics/releases/download/lamx-latest/install.sh | bash
@@ -93,10 +94,10 @@ lamx doctor
 lamx list
 lamx guide workflow
 lamx schema workflow --list-ops
-lamx schema workflow --op hullwave.steady</code></pre>
-<p>For declarative pipelines, <code>$step_id</code> in-memory artifact passing, <code>--dry-run</code>, and <code>--backend auto</code>, see <a class="wikilink" href="workflow-toml.html" data-wiki-slug="workflow-toml">workflow.toml</a>. For <code>lamx render</code>, <code>lamx serve</code>, and <code>lamx view</code>, see <a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a>.</p>
-<h2 id="all-40-workflow-toml-operations">All 40 <code>workflow.toml</code> operations <a class="anchor-link" href="#all-40-workflow-toml-operations" aria-label="Link to section">#</a></h2>
-<h3 id="cad-sdf-geometry-4">CAD &amp; SDF Geometry (4) <a class="anchor-link" href="#cad-sdf-geometry-4" aria-label="Link to section">#</a></h3>
+lamx schema workflow --op sweep</code></pre>
+<p>For declarative pipelines, <code>$step_id</code> in-memory artifact passing, generic <code>op = &quot;sweep&quot;</code> parameter grids, <code>--dry-run</code>, and <code>--backend auto</code>, see <a class="wikilink" href="workflow-toml.html" data-wiki-slug="workflow-toml">workflow.toml</a>. For <code>lamx render</code>, <code>lamx serve</code>, and <code>lamx view</code>, see <a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a>.</p>
+<h2 id="all-37-workflow-toml-operations-by-engineering-domain">All 37 <code>workflow.toml</code> operations (by engineering domain) <a class="anchor-link" href="#all-37-workflow-toml-operations-by-engineering-domain" aria-label="Link to section">#</a></h2>
+<h3 id="1-geometry-cad-4">1. Geometry &amp; CAD (4) <a class="anchor-link" href="#1-geometry-cad-4" aria-label="Link to section">#</a></h3>
 <div class="table-scroll"><table class="wikitable">
 <thead><tr><th><code>workflow.toml</code> op</th><th>CLI Command</th><th>Mode / Corpus</th><th>What it computes</th></tr></thead>
 <tbody>
@@ -105,7 +106,7 @@ lamx schema workflow --op hullwave.steady</code></pre>
 <tr><td><code>sdf.bake</code></td><td><code>lamx sdf bake</code></td><td>Metal/C99 (<code>sdf_mesh_bake.lay</code>)</td><td>Bakes closed <code>.stl</code> meshes into format-v2 two-level <code>8×8×8</code> + coarse <a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a> (<code>--sym-y</code>)</td></tr>
 <tr><td><code>sdf.inspect</code></td><td><code>lamx sdf inspect</code></td><td>Host (<code>lam-sdf</code>)</td><td>Audits <a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a> metadata, block occupancy, footprint, and φ(<em>x</em>,<em>y</em>,<em>z</em>) probes</td></tr>
 </tbody></table></div>
-<h3 id="hydrostatics-5">Hydrostatics (5) <a class="anchor-link" href="#hydrostatics-5" aria-label="Link to section">#</a></h3>
+<h3 id="2-hydrostatics-stability-5">2. Hydrostatics &amp; Stability (5) <a class="anchor-link" href="#2-hydrostatics-stability-5" aria-label="Link to section">#</a></h3>
 <div class="table-scroll"><table class="wikitable">
 <thead><tr><th><code>workflow.toml</code> op</th><th>CLI Command</th><th>Mode / Corpus</th><th>What it computes</th></tr></thead>
 <tbody>
@@ -115,40 +116,52 @@ lamx schema workflow --op hullwave.steady</code></pre>
 <tr><td><code>hydro.gz</code></td><td><code>lamx hydro gz</code></td><td>Metal/C99 (<code>hydrostatics.lay</code>)</td><td>Sweeps free-trim <code>GZ(φ)</code> across heel angles (<code>GM_T</code>, peak GZ, AVS)</td></tr>
 <tr><td><code>hydro.opt</code></td><td><code>lamx hydro opt</code></td><td>Metal/C99 <code>@grad</code> (<code>hydrostatics.lay</code>)</td><td>Optimizes longitudinal beam bands via <code>@grad</code> L-BFGS-B to maximize <code>BM_L</code> at constant volume</td></tr>
 </tbody></table></div>
-<h3 id="potential-flow-foils-propellers-strip-theory-15">Potential Flow, Foils, Propellers &amp; Strip Theory (15) <a class="anchor-link" href="#potential-flow-foils-propellers-strip-theory-15" aria-label="Link to section">#</a></h3>
+<h3 id="3-hull-resistance-waves-3">3. Hull Resistance &amp; Waves (3) <a class="anchor-link" href="#3-hull-resistance-waves-3" aria-label="Link to section">#</a></h3>
 <div class="table-scroll"><table class="wikitable">
 <thead><tr><th><code>workflow.toml</code> op</th><th>CLI Command</th><th>Mode / Corpus</th><th>What it computes</th></tr></thead>
 <tbody>
-<tr><td><code>hullwave.steady</code></td><td><code>lamx hullwave steady</code></td><td>Metal/C99 <code>@grad</code> (<code>hullwave*.lay</code>)</td><td>3D nonlinear σ-grid wave drag, optional M6 WLS &amp; dry-transom BC, 2-DOF squat/trim, <code>--grad</code> (<a class="wikilink" href="hullwave.html" data-wiki-slug="hullwave">HullWave</a>)</td></tr>
-<tr><td><code>hullwave.polar</code></td><td><code>lamx hullwave polar</code></td><td>Metal/C99 (<code>hullwave*.lay</code>)</td><td>Calm-water speed sweep into <code>TableArtifact</code> ready for <code>self_prop.solve</code></td></tr>
+<tr><td><code>hullwave.steady</code></td><td><code>lamx hullwave steady</code></td><td>Metal/C99 <code>@grad</code> (<code>hullwave*.lay</code>)</td><td>3D nonlinear σ-grid wave drag, optional M6 WLS &amp; dry-transom BC, 2-DOF squat/trim, <code>--grad</code> (<a class="wikilink" href="hullwave.html" data-wiki-slug="hullwave">HullWave</a>; wrap in <code>sweep</code> for speed polars)</td></tr>
 <tr><td><code>hullwave.opt</code></td><td><code>lamx hullwave opt</code></td><td>Metal/C99 <code>@grad</code> (<code>hullwave_grad*.lay</code>)</td><td>Volume-conserving <a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a> hull morph optimization via <a class="wikilink" href="reverse-mode-grad.html" data-wiki-slug="reverse-mode-grad">Reverse-mode @grad</a> L-BFGS-B</td></tr>
-<tr><td><code>hullwave.seakeeping</code></td><td><code>lamx hullwave seakeeping</code></td><td>Metal/C99 <code>@grad</code> (<code>hullwave_grad_td.lay</code>)</td><td>Coupled 6-DOF RK4 + GMG potential seakeeping with implicit added mass &amp; Revolve <code>--grad</code></td></tr>
-<tr><td><code>foil.eval</code></td><td><code>lamx foil eval</code></td><td>Metal/C99 <code>@grad</code> (<code>hullwave_vlm_grad.lay</code>)</td><td>3D horseshoe VLM lift, induced + profile drag, pitching moment, Wadlin free-surface images</td></tr>
-<tr><td><code>foil.opt</code></td><td><code>lamx foil opt</code></td><td>Metal/C99 <code>@grad</code> (<code>hullwave_vlm_grad.lay</code>)</td><td>Optimizes spanwise foil twist via VLM <code>@grad</code> at target lift &amp; submergence</td></tr>
-<tr><td><code>foil.polar</code></td><td><code>lamx foil polar</code></td><td>Metal/C99 (<code>hullwave_vlm_grad.lay</code>)</td><td>Multi-surface T-foil or wing angle-of-attack polars</td></tr>
-<tr><td><code>prop.opt</code></td><td><code>lamx prop opt</code></td><td>Metal/C99 <code>@grad</code> (<code>prop_vlm_grad.lay</code>)</td><td>Radial propeller pitch/camber optimization for max η<sub>O</sub> at target <em>K</em><sub>T</sub> (<a class="wikilink" href="propulsion.html" data-wiki-slug="propulsion">Propellers &amp; Self-Propulsion</a>)</td></tr>
-<tr><td><code>prop.polar</code></td><td><code>lamx prop polar</code></td><td>Metal/C99 (<code>prop_vlm_grad.lay</code>)</td><td>Open-water <em>K</em><sub>T</sub>(<em>J</em>), 10<em>K</em><sub>Q</sub>(<em>J</em>), η<sub>O</sub>(<em>J</em>) sweep + quadratic fit</td></tr>
-<tr><td><code>prop.mesh</code></td><td><code>lamx prop mesh</code></td><td>Metal/C99 (<code>prop_cad.lay</code>)</td><td>Lofts NACA <code>a=0.8</code> blades along pitch/rake/skew helices into watertight <code>.stl</code></td></tr>
-<tr><td><code>self_prop.solve</code></td><td><code>lamx self-prop solve</code></td><td>CPU <code>f64</code> <code>@grad</code> (<code>self_propulsion.lay</code>)</td><td>ITTC-78 hull–propeller equilibrium: shaft RPM, thrust/torque, delivered power</td></tr>
+<tr><td><code>interfoam.tank</code></td><td><code>lamx interfoam tank</code></td><td>Metal/C99 (<code>interfoam.lay</code>)</td><td>Sharp-<a class="wikilink" href="gcibm.html" data-wiki-slug="gcibm">GCIBM</a> rectilinear stretched towing tank with <code>k–ω SST</code> or Vreman LES &amp; MYC-PLIC (<a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a>)</td></tr>
+</tbody></table></div>
+<h3 id="4-seakeeping-roll-7">4. Seakeeping &amp; Roll (7) <a class="anchor-link" href="#4-seakeeping-roll-7" aria-label="Link to section">#</a></h3>
+<div class="table-scroll"><table class="wikitable">
+<thead><tr><th><code>workflow.toml</code> op</th><th>CLI Command</th><th>Mode / Corpus</th><th>What it computes</th></tr></thead>
+<tbody>
 <tr><td><code>seakeeping.rao</code></td><td><code>lamx seakeeping rao</code></td><td>Metal/C99 <code>@grad</code> (<code>seakeeping_strip.lay</code>)</td><td>6-DOF STF strip-theory RAOs, Ikeda roll damping, added resistance (<a class="wikilink" href="strip-theory.html" data-wiki-slug="strip-theory">Strip Theory &amp; Roll Co-Design</a>)</td></tr>
 <tr><td><code>seakeeping.irregular</code></td><td><code>lamx seakeeping irregular</code></td><td>Metal/C99 <code>@grad</code> (<code>seakeeping_strip.lay</code>)</td><td>Directional JONSWAP spectrum RMS motions, bow acceleration, MSI, Ochi slamming</td></tr>
 <tr><td><code>seakeeping.strip_opt</code></td><td><code>lamx seakeeping strip-opt</code></td><td>Metal/C99 <code>@grad</code> (<code>seakeeping_strip.lay</code>)</td><td>Optimizes longitudinal station beams in irregular seas at fixed volume</td></tr>
 <tr><td><code>seakeeping.roll_opt</code></td><td><code>lamx seakeeping roll-opt</code></td><td>Metal/C99 <code>@grad</code> (<code>hull_roll_opt.lay</code>)</td><td>Co-designs B-spline hull + bilge-keel roll damping while preserving <code>GM_T</code></td></tr>
-</tbody></table></div>
-<h3 id="single-phase-les-two-phase-vof-cfd-7">Single-Phase LES &amp; Two-Phase VOF CFD (7) <a class="anchor-link" href="#single-phase-les-two-phase-vof-cfd-7" aria-label="Link to section">#</a></h3>
-<div class="table-scroll"><table class="wikitable">
-<thead><tr><th><code>workflow.toml</code> op</th><th>CLI Command</th><th>Mode / Corpus</th><th>What it computes</th></tr></thead>
-<tbody>
-<tr><td><code>les.tgv</code></td><td><code>lamx les tgv</code></td><td>Metal/C99 (<code>les.lay</code>)</td><td>3D Taylor–Green vortex decay with HRR <code>D3Q19</code> LBM + Vreman/WALE SGS (<a class="wikilink" href="les.html" data-wiki-slug="les">Single-Phase LES</a>)</td></tr>
-<tr><td><code>les.wake</code></td><td><code>lamx les wake</code></td><td>Metal/C99 (<code>les.lay</code>)</td><td>Single-phase 3D turbulent wakes behind <a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a> hulls or analytic foils</td></tr>
-<tr><td><code>interfoam.dambreak</code></td><td><code>lamx interfoam dambreak</code></td><td>Metal/C99 (<code>interfoam.lay</code>)</td><td>Two-phase MYC-PLIC + Vreman LES dam break (<a class="wikilink" href="marin-dambreak.html" data-wiki-slug="marin-dambreak">MARIN Dam Break &amp; LeVeque Swirl</a>)</td></tr>
-<tr><td><code>interfoam.tank</code></td><td><code>lamx interfoam tank</code></td><td>Metal/C99 (<code>interfoam.lay</code>)</td><td>Sharp-<a class="wikilink" href="gcibm.html" data-wiki-slug="gcibm">GCIBM</a> rectilinear stretched towing tank with <code>k–ω SST</code> &amp; MYC-PLIC (<a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a>)</td></tr>
-<tr><td><code>interfoam.foil_polar</code></td><td><code>lamx interfoam foil-polar</code></td><td>Metal/C99 (<code>interfoam.lay</code>)</td><td>Stretched-grid 3D viscous hydrofoil polars (<code>amc-naca0009</code>, <code>helmbold-ar4|6</code>)</td></tr>
+<tr><td><code>hullwave.seakeeping</code></td><td><code>lamx hullwave seakeeping</code></td><td>Metal/C99 <code>@grad</code> (<code>hullwave_grad_td.lay</code>)</td><td>Coupled 6-DOF RK4 + GMG potential seakeeping with implicit added mass &amp; Revolve <code>--grad</code></td></tr>
 <tr><td><code>seakeeping.tank</code></td><td><code>lamx seakeeping tank</code></td><td>Metal/C99 (<code>seakeeping.lay</code>)</td><td>Stage-2 stretched hybrid <code>k–ω SST</code> + MYC-PLIC 6-DOF wave basin (<a class="wikilink" href="seakeeping.html" data-wiki-slug="seakeeping">6-DOF Seakeeping</a>)</td></tr>
 <tr><td><code>seakeeping.multifidelity</code></td><td><code>lamx seakeeping multifidelity</code></td><td>Metal/C99 (<code>hullwave</code> + <code>seakeeping</code>)</td><td>Projects steady <a class="wikilink" href="hullwave.html" data-wiki-slug="hullwave">HullWave</a> fields directly into Stage-2 stretched VOF (~2.45× faster spin-up)</td></tr>
 </tbody></table></div>
-<h3 id="render-view-9">Render &amp; View (9) <a class="anchor-link" href="#render-view-9" aria-label="Link to section">#</a></h3>
-<p><code>render.sdf</code>, <code>render.slice</code>, <code>render.wave</code>, <code>render.isosurface</code>, <code>render.sequence</code>, <code>view.mesh</code>, <code>view.sdf</code>, <code>view.plot</code>, and <code>view.snapshot</code> — see <a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a> for full usage and examples.</p>
+<h3 id="5-appendages-propulsion-submerged-wakes-8">5. Appendages, Propulsion &amp; Submerged Wakes (8) <a class="anchor-link" href="#5-appendages-propulsion-submerged-wakes-8" aria-label="Link to section">#</a></h3>
+<p>Hydrofoils, propellers, hull–propeller powering, and single-phase submerged wakes are grouped together so you can step cleanly from VLM to viscous CFD on the same appendage. Wrap <code>foil.eval</code>, <code>foil.viscous</code>, or <code>prop.eval</code> in <code>op = &quot;sweep&quot;</code> for angle-of-attack, depth, or open-water <em>J</em> curves.</p>
+<div class="table-scroll"><table class="wikitable">
+<thead><tr><th><code>workflow.toml</code> op</th><th>CLI Command</th><th>Mode / Corpus</th><th>What it computes</th></tr></thead>
+<tbody>
+<tr><td><code>foil.eval</code></td><td><code>lamx foil eval</code></td><td>Metal/C99 <code>@grad</code> (<code>hullwave_vlm_grad.lay</code>)</td><td>3D horseshoe VLM lift, induced + profile drag, pitching moment, Wadlin free-surface images</td></tr>
+<tr><td><code>foil.opt</code></td><td><code>lamx foil opt</code></td><td>Metal/C99 <code>@grad</code> (<code>hullwave_vlm_grad.lay</code>)</td><td>Optimizes spanwise foil twist via VLM <code>@grad</code> at target lift &amp; submergence</td></tr>
+<tr><td><code>foil.viscous</code></td><td><code>lamx foil viscous</code></td><td>Metal/C99 (<code>interfoam.lay</code>)</td><td>Stretched-grid 3D viscous water-tunnel hydrofoil evaluation (<code>k–ω SST</code> / LES, <code>amc-naca0009</code>, <code>helmbold-ar4|6</code>)</td></tr>
+<tr><td><code>prop.eval</code></td><td><code>lamx prop eval</code></td><td>Metal/C99 (<code>prop_vlm_grad.lay</code>)</td><td>Single-point open-water propeller VLM (<em>K</em><sub>T</sub>, 10<em>K</em><sub>Q</sub>, η<sub>O</sub>, thrust, torque) — composable with <code>sweep</code> for <code>self_prop.solve</code></td></tr>
+<tr><td><code>prop.opt</code></td><td><code>lamx prop opt</code></td><td>Metal/C99 <code>@grad</code> (<code>prop_vlm_grad.lay</code>)</td><td>Radial propeller pitch/camber optimization for max η<sub>O</sub> at target <em>K</em><sub>T</sub> (<a class="wikilink" href="propulsion.html" data-wiki-slug="propulsion">Propellers &amp; Self-Propulsion</a>)</td></tr>
+<tr><td><code>prop.mesh</code></td><td><code>lamx prop mesh</code></td><td>Metal/C99 (<code>prop_cad.lay</code>)</td><td>Lofts NACA <code>a=0.8</code> blades along pitch/rake/skew helices into watertight <code>.stl</code></td></tr>
+<tr><td><code>self_prop.solve</code></td><td><code>lamx self-prop solve</code></td><td>CPU <code>f64</code> <code>@grad</code> (<code>self_propulsion.lay</code>)</td><td>ITTC-78 hull–propeller equilibrium: shaft RPM, thrust/torque, delivered power</td></tr>
+<tr><td><code>les.wake</code></td><td><code>lamx les wake</code></td><td>Metal/C99 (<code>les.lay</code>)</td><td>Single-phase 3D D3Q19 LBM turbulent wakes behind submerged <a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a> bodies or analytic foils (<a class="wikilink" href="les.html" data-wiki-slug="les">Single-Phase LES</a>)</td></tr>
+</tbody></table></div>
+<h3 id="6-workflow-control-sweep-visualization-10">6. Workflow Control (<code>sweep</code>) &amp; Visualization (10) <a class="anchor-link" href="#6-workflow-control-sweep-visualization-10" aria-label="Link to section">#</a></h3>
+<div class="table-scroll"><table class="wikitable">
+<thead><tr><th><code>workflow.toml</code> op</th><th>CLI Command</th><th>Mode / Corpus</th><th>What it computes</th></tr></thead>
+<tbody>
+<tr><td><code>sweep</code></td><td><code>lamx run</code></td><td>Host orchestrator (<code>workflow.rs</code>)</td><td>Runs any scalar-producing op over a 1D or N-D parameter grid (<code>[v1, v2]</code> or <code>{ start, stop, n }</code>) and collects all numeric outputs into a <code>TableArtifact</code> (<a class="wikilink" href="workflow-toml.html" data-wiki-slug="workflow-toml">workflow.toml</a>)</td></tr>
+<tr><td><code>render.sdf</code></td><td><code>lamx render sdf</code></td><td>Metal/C99 (<code>sdf_raymarch.lay</code>)</td><td>Headless 3D SDF + wave raymarch PNG with HDR SSAA (<a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a>)</td></tr>
+<tr><td><code>render.slice</code></td><td><code>lamx render slice</code></td><td>Pure Rust (<code>lam-render</code>)</td><td>2D orthogonal CFD slice PNG (<code>alpha</code>, velocity, vorticity, pressure, eddy viscosity, SDF)</td></tr>
+<tr><td><code>render.wave</code></td><td><code>lamx render wave</code></td><td>Pure Rust (<code>lam-render</code>)</td><td>Top-down wave elevation η(<em>x</em>,<em>y</em>) heatmap PNG</td></tr>
+<tr><td><code>render.isosurface</code></td><td><code>lamx render isosurface</code></td><td>Pure Rust (<code>lam-artifacts</code>)</td><td>Extracts oriented 3D Surface Nets <code>.stl</code> isosurfaces (e.g., α = 0.5 free surface)</td></tr>
+<tr><td><code>render.sequence</code></td><td><code>lamx render sequence</code></td><td>Metal/C99 (<code>lam-render</code>)</td><td>Re-renders saved <code>snapshots_dir</code> into APNG, MP4, or storyboard PNG</td></tr>
+<tr><td><code>view.mesh</code> / <code>view.sdf</code> / <code>view.plot</code> / <code>view.snapshot</code></td><td><code>lamx view</code></td><td>macOS IPC (<code>stage_client</code>)</td><td>Streams meshes, SDF raymarch windows, plots, and snapshots to Lam Studio</td></tr>
+</tbody></table></div>
 <h2 id="shared-artifact-formats-lam-artifacts">Shared artifact formats (<code>lam-artifacts</code>) <a class="anchor-link" href="#shared-artifact-formats-lam-artifacts" aria-label="Link to section">#</a></h2>
 <p>All artifacts use SI units (<code>m</code>, <code>kg</code>, <code>s</code>, <code>N</code>, explicit <code>rad</code>/<code>deg</code>) and body-frame convention <code>+x</code> forward/bow, <code>+y</code> port, <code>+z</code> up, φ &lt; 0 inside solid. Inspect any file with <code>lamx artifact inspect &lt;path&gt;</code> or print its schema with <code>lamx schema &lt;name&gt;</code>:</p>
 <div class="table-scroll"><table class="wikitable">
@@ -157,17 +170,17 @@ lamx schema workflow --op hullwave.steady</code></pre>
 <tr><td><code>MeshArtifact</code></td><td>Binary <code>.stl</code></td><td><code>cad.import</code>, <code>hull.solve</code>, <code>prop.mesh</code>, <code>render.isosurface</code> → <code>sdf.bake</code>, <code>hydro.*</code>, <code>view.mesh</code></td></tr>
 <tr><td><code>SdfBrickArtifact</code> (v2)</td><td><code>&lt;stem&gt;.{json,blocks.bin,pool.bin,coarse.bin}</code></td><td><code>sdf.bake</code>, <code>hull.solve</code> → <code>hullwave.*</code>, <code>seakeeping.{tank,multifidelity}</code>, <code>les.wake</code>, <code>interfoam.tank</code>, <code>render.sdf</code>, <code>view.sdf</code></td></tr>
 <tr><td><code>VbsHullSpec</code> / <code>StationsSpec</code></td><td><code>.vbs.json</code>, <code>.stations.json</code></td><td><code>hull.solve</code>, <code>roll_opt</code>, <code>strip_opt</code> → <code>seakeeping.{rao,irregular,strip_opt,roll_opt}</code></td></tr>
-<tr><td><code>FoilWingSpec</code> / <code>PropSpec</code></td><td><code>.foil.json</code>, <code>.prop.json</code></td><td><code>foil.opt</code>, <code>prop.opt</code> → <code>foil.{eval,polar}</code>, <code>prop.{polar,mesh}</code></td></tr>
-<tr><td><code>TableArtifact</code></td><td><code>.table.json</code> (+ <code>.csv</code>)</td><td>All polars &amp; time histories → <code>self_prop.solve</code>, <code>view.plot</code>, <code>lamx serve</code></td></tr>
+<tr><td><code>FoilWingSpec</code> / <code>PropSpec</code></td><td><code>.foil.json</code>, <code>.prop.json</code></td><td><code>foil.opt</code>, <code>prop.{eval,opt}</code> → <code>foil.eval</code>, <code>prop.{eval,mesh}</code></td></tr>
+<tr><td><code>TableArtifact</code></td><td><code>.table.json</code> (+ <code>.csv</code>)</td><td><code>sweep</code>, <code>hydro.gz</code>, <code>seakeeping.rao</code>, time histories → <code>self_prop.solve</code>, <code>view.plot</code>, <code>lamx serve</code></td></tr>
 <tr><td><code>VolumeFieldArtifact</code></td><td><code>&lt;stem&gt;.field.{json,bin}</code> (+ <code>.vtr</code>)</td><td><code>seakeeping.*</code>, <code>les.*</code>, <code>interfoam.*</code> → <code>render.{slice,isosurface,sequence}</code>, ParaView</td></tr>
 <tr><td><code>WaveFieldArtifact</code></td><td><code>&lt;stem&gt;.wave.{json,bin}</code></td><td><code>hullwave.steady</code>, <code>seakeeping.*</code>, <code>interfoam.*</code> → <code>render.{sdf,wave,sequence}</code>, <code>view.{sdf,play}</code></td></tr>
 <tr><td><code>SequenceManifest</code></td><td><code>&lt;dir&gt;/sequence.json</code> + frames</td><td><code>seakeeping.tank</code>, <code>interfoam.*</code> (<code>--snapshots-dir</code>) → <code>render.sequence</code>, <code>lamx serve</code>, <code>view.play</code></td></tr>
 </tbody></table></div>
 <h2 id="native-validation-runners-lamx-validate">Native validation runners (<code>lamx validate</code>) <a class="anchor-link" href="#native-validation-runners-lamx-validate" aria-label="Link to section">#</a></h2>
-<p><code>crates/lam-validate</code> runs <strong>36 verification and empirical validation suites</strong> (<code>15</code> fast + <code>21</code> full) natively in Rust on compiled C99 and Metal bindings:</p>
+<p><code>crates/lam-validate</code> runs <strong>37 verification and empirical validation suites</strong> (<code>15</code> fast + <code>22</code> full) natively in Rust on compiled C99 and Metal bindings:</p>
 <ul>
 <li><strong>15 fast suites:</strong> <code>m1</code>, <code>hydro_m1</code>, <code>mms_consistency</code>, <code>solution_verification</code>, <code>hull_cad</code>, <code>prop_cad</code>, <code>hullwave_grad</code>, <code>hullwave_grad_td</code>, <code>hullwave_vlm</code>, <code>hullwave_vlm_grad</code>, <code>vlm_unsteady</code>, <code>stokes2</code>, <code>strip</code>, <code>self_propulsion</code>, <code>uq_ensemble</code>.</li>
-<li><strong>21 full suites:</strong> <code>vof_swirl</code>, <code>les_tgv</code>, <code>les_tandem</code>, <code>lbm_sdf</code>, <code>roll_hulme</code>, <code>hullwave_cad_seakeeping</code>, <code>lit_potential</code>, <code>sdf_grid</code>, <code>local_fields</code>, <code>u1_foil</code>, <code>lit_pass2</code>, <code>stretched_grid</code>, <code>lit_viscous</code>, <code>hullwave_coupled</code>, <code>hummingbird</code>, <code>hullwave_seakeeping</code>, <code>hullwave_foiling_efd</code>, <code>hullwave_m1</code>, <code>hullwave_rk4</code>, <code>hullwave_steady</code>, <code>hullwave_surface</code>.</li>
+<li><strong>22 full suites:</strong> <code>vof_swirl</code>, <code>dambreak</code>, <code>les_tgv</code>, <code>les_tandem</code>, <code>lbm_sdf</code>, <code>roll_hulme</code>, <code>hullwave_cad_seakeeping</code>, <code>lit_potential</code>, <code>sdf_grid</code>, <code>local_fields</code>, <code>u1_foil</code>, <code>lit_pass2</code>, <code>stretched_grid</code>, <code>lit_viscous</code>, <code>hullwave_coupled</code>, <code>hummingbird</code>, <code>hullwave_seakeeping</code>, <code>hullwave_foiling_efd</code>, <code>hullwave_m1</code>, <code>hullwave_rk4</code>, <code>hullwave_steady</code>, <code>hullwave_surface</code>.</li>
 </ul>
 <h2 id="rust-crate-layout">Rust crate layout <a class="anchor-link" href="#rust-crate-layout" aria-label="Link to section">#</a></h2>
 <p>All crates build hermetically via <a class="wikilink" href="bazel-build.html" data-wiki-slug="bazel-build">Building with Bazel</a> (<code>rules_rust</code>, edition 2024):</p>
@@ -194,7 +207,7 @@ pi</code></pre>
       
     </div>
 
-    <div class="backlinks-box"><strong>What links here:</strong> <ul class="backlinks-list"><li><a class="wikilink" href="bazel-build.html" data-wiki-slug="bazel-build">Building with Bazel</a></li><li><a class="wikilink" href="hydro-architecture.html" data-wiki-slug="hydro-architecture">Unified Hydrodynamic Architecture</a></li><li><a class="wikilink" href="hydrostatics.html" data-wiki-slug="hydrostatics">Hydrostatics &amp; Hull CAD</a></li><li><a class="wikilink" href="index.html" data-wiki-slug="index">Laminate Physics</a></li><li><a class="wikilink" href="solvers.html" data-wiki-slug="solvers">Capability Matrix</a></li><li><a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a></li><li><a class="wikilink" href="workflow-toml.html" data-wiki-slug="workflow-toml">workflow.toml</a></li></ul></div>
+    <div class="backlinks-box"><strong>What links here:</strong> <ul class="backlinks-list"><li><a class="wikilink" href="bazel-build.html" data-wiki-slug="bazel-build">Building with Bazel</a></li><li><a class="wikilink" href="hydro-architecture.html" data-wiki-slug="hydro-architecture">Unified Hydrodynamic Architecture</a></li><li><a class="wikilink" href="hydrostatics.html" data-wiki-slug="hydrostatics">Hydrostatics &amp; Hull CAD</a></li><li><a class="wikilink" href="index.html" data-wiki-slug="index">Laminate Physics</a></li><li><a class="wikilink" href="marin-dambreak.html" data-wiki-slug="marin-dambreak">MARIN Dam Break &amp; LeVeque Swirl</a></li><li><a class="wikilink" href="solvers.html" data-wiki-slug="solvers">Capability Matrix</a></li><li><a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a></li><li><a class="wikilink" href="workflow-toml.html" data-wiki-slug="workflow-toml">workflow.toml</a></li></ul></div>
 
     <nav class="navbox" aria-label="Wiki directory">
 <div class="navbox-title"><a href="index.html">Laminate Physics Wiki</a></div>

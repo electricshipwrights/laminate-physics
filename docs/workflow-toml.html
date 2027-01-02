@@ -38,6 +38,7 @@
 <ul class="toc-list">
 <li class="toc-l2"><a href="#multi-output-typed-artifacts">Multi-output typed artifacts</a></li>
 <li class="toc-l2"><a href="#example-geometry-hullwave-vof-warm-start-render">Example: geometry → HullWave → VOF warm-start → render</a></li>
+<li class="toc-l2"><a href="#generic-parameter-sweeps-op-sweep">Generic parameter sweeps (op = &quot;sweep&quot;)</a></li>
 <li class="toc-l2"><a href="#smart-backend-selection-backend-auto">Smart backend selection (--backend auto)</a></li>
 <li class="toc-l2"><a href="#useful-flags">Useful flags</a></li>
 </ul>
@@ -108,6 +109,23 @@ duration = 8.0
 op = &quot;render.sdf&quot;
 brick = &quot;$hull&quot;
 out = &quot;preview.png&quot;</code></pre>
+<h2 id="generic-parameter-sweeps-op-sweep">Generic parameter sweeps (<code>op = &quot;sweep&quot;</code>) <a class="anchor-link" href="#generic-parameter-sweeps-op-sweep" aria-label="Link to section">#</a></h2>
+<p>Rather than requiring a separate <code>*.polar</code> op for every parameter, <code>op = &quot;sweep&quot;</code> runs <strong>any</strong> scalar-producing op over one or more parameter axes (<code>[v1, v2, ...]</code> or <code>{ start, stop, n }</code>), reuses warm GPU/CPU solvers and <code>$step_id</code> artifacts in memory, and collects every numeric output into a canonical <code>TableArtifact</code> bound to <code>$id</code> (ready for <code>self_prop.solve</code>, <code>view.plot</code>, or CSV export):</p>
+<pre><code class="language-toml">[[step]]
+op = &quot;sweep&quot;
+id = &quot;foil_depth_twist&quot;
+csv = &quot;foil_grid.csv&quot;
+
+[step.over]
+depth_m = [0.25, 0.45]
+twist_deg = { start = 0.0, stop = 6.0, n = 4 }
+
+[step.run]
+op = &quot;foil.eval&quot;
+span = 1.4
+chord = 0.18
+u_inf = 8.0</code></pre>
+<p>You can sweep <code>hullwave.steady</code> over <code>speed</code> or <code>demihull_offset</code>, <code>foil.viscous</code> over <code>alpha_deg</code>, <code>prop.eval</code> over <code>j_adv</code>, <code>hydro.eval</code> over <code>heel_deg</code> and <code>cg_z</code>, or <code>interfoam.tank</code> / <code>seakeeping.tank</code> over speed or wave period. Multiple axes execute as a Cartesian product in key order and are validated at <code>--dry-run</code> time.</p>
 <h2 id="smart-backend-selection-backend-auto">Smart backend selection (<code>--backend auto</code>) <a class="anchor-link" href="#smart-backend-selection-backend-auto" aria-label="Link to section">#</a></h2>
 <p>When running a workflow without explicit backend overrides, <code>lamx</code> picks the fastest accurate backend per op:</p>
 <ul>
@@ -121,12 +139,12 @@ out = &quot;preview.png&quot;</code></pre>
 <li><code>--serve</code>: Starts an in-process HTML + Server-Sent Events live viewer (<code>--serve-tailscale</code> binds over Tailscale; <code>--serve-hold</code> keeps the page alive after completion) — see <a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a>.</li>
 <li><code>lamx run -</code>: Reads an ephemeral <code>workflow.toml</code> directly from <code>stdin</code>.</li>
 </ul>
-<p>See <a class="wikilink" href="lamx.html" data-wiki-slug="lamx">CLI &amp; Workflows (lamx)</a> for all 40 ops, installation options, and validation runners.</p>
+<p>See <a class="wikilink" href="lamx.html" data-wiki-slug="lamx">CLI &amp; Workflows (lamx)</a> for all 37 ops, installation options, and validation runners.</p>
 
       
     </div>
 
-    <div class="backlinks-box"><strong>What links here:</strong> <ul class="backlinks-list"><li><a class="wikilink" href="hullwave.html" data-wiki-slug="hullwave">HullWave</a></li><li><a class="wikilink" href="index.html" data-wiki-slug="index">Laminate Physics</a></li><li><a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a></li><li><a class="wikilink" href="lamx.html" data-wiki-slug="lamx">CLI &amp; Workflows (lamx)</a></li><li><a class="wikilink" href="reverse-mode-grad.html" data-wiki-slug="reverse-mode-grad">Reverse-mode @grad</a></li><li><a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a></li><li><a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a></li><li><a class="wikilink" href="wigley-hull.html" data-wiki-slug="wigley-hull">Wigley Hull</a></li></ul></div>
+    <div class="backlinks-box"><strong>What links here:</strong> <ul class="backlinks-list"><li><a class="wikilink" href="hullwave.html" data-wiki-slug="hullwave">HullWave</a></li><li><a class="wikilink" href="index.html" data-wiki-slug="index">Laminate Physics</a></li><li><a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a></li><li><a class="wikilink" href="lamx.html" data-wiki-slug="lamx">CLI &amp; Workflows (lamx)</a></li><li><a class="wikilink" href="propulsion.html" data-wiki-slug="propulsion">Propellers &amp; Self-Propulsion</a></li><li><a class="wikilink" href="reverse-mode-grad.html" data-wiki-slug="reverse-mode-grad">Reverse-mode @grad</a></li><li><a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a></li><li><a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a></li><li><a class="wikilink" href="wigley-hull.html" data-wiki-slug="wigley-hull">Wigley Hull</a></li></ul></div>
 
     <nav class="navbox" aria-label="Wiki directory">
 <div class="navbox-title"><a href="index.html">Laminate Physics Wiki</a></div>

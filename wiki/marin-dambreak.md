@@ -19,10 +19,10 @@ label = "Split status"
 value = "Code Verif. (`vof_swirl`) & Calibration/Dev (MARIN)"
 [[infobox.rows]]
 label = "Solvers tested"
-value = "`lam_vof`, [[InterFoam VOF]] (`lamx interfoam dambreak`)"
+value = "`lam_vof`, [[InterFoam VOF]] (`lamx validate run dambreak`)"
 [[infobox.rows]]
 label = "Runners"
-value = "`lamx validate run vof_swirl`, `lamx interfoam dambreak`"
+value = "`lamx validate run vof_swirl`, `lamx validate run dambreak`"
 +++
 
 **LeVeque (1996) 3D Swirl** and **MARIN SPHERIC Test 2** are the two foundational interface-capturing and violent free-surface benchmarks for Laminate Physics's two-phase VOF stack (`stdlib/vof.lam` and [[InterFoam VOF]]).
@@ -43,9 +43,9 @@ Before coupling VOF to Navier–Stokes momentum and pressure, `lam_vof` verifies
 
 MARIN SPHERIC Test 2 releases a 0.55 m column of water inside a 3.22 m tank into a rigid box obstacle instrumented with free-surface height probes (`H2`, `H4`) and slamming impact pressure transducers (`P1`).
 
-- **`lamx interfoam dambreak`** solves the full 3D breaking wave impact using Geometric MYC-PLIC, Vreman LES, and 5-level MG / 8-level MG-PCG pressure projection.
+- **`lamx validate run dambreak`** runs the 3D breaking wave impact validation suite using Geometric MYC-PLIC, Vreman LES, and 5-level MG / 8-level MG-PCG pressure projection.
 - **Agreement:** Free-surface wave probes `H4` and `H2` track MARIN experiments within **`5.5–15 mm`**, and the primary slamming impact peak `P1` lands within **`−7.8%` to `−13.6%`**.
-- **Run locally:** `lamx interfoam dambreak` supports in-loop APNG/MP4 capture, `--snapshots-dir`, and `--serve` live browser streaming (see [[Visualization (render, serve, view)]]).
+- **Run locally:** Run `lamx validate run dambreak --bench-gpu` for the native Rust validation check (see [[CLI & Workflows (lamx)]] for `lamx validate`).
 
 <figure class="wiki-thumb">
   <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360">

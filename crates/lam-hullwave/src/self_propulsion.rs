@@ -78,21 +78,66 @@ impl PropQuadraticCurve {
 
     /// Extracts a [`PropQuadraticCurve`] from the `summary` map written by [`crate::PropVlmSolver::sweep_open_water_curve`].
     pub fn from_prop_table(tbl: &TableArtifact) -> Result<Self, String> {
-        let get = |k: &str| -> Result<f64, String> {
-            tbl.summary
-                .get(k)
-                .copied()
-                .ok_or_else(|| format!("propeller table `{}` missing summary key `{k}`", tbl.title))
+        if tbl.summary.contains_key("kt0") && tbl.summary.contains_key("kq0") {
+            let get = |k: &str| -> Result<f64, String> {
+                tbl.summary
+                    .get(k)
+                    .copied()
+                    .ok_or_else(|| format!("propeller table `{}` missing summary key `{k}`", tbl.title))
+            };
+            return Ok(Self {
+                d_prop: get("d_prop")?,
+                rho: get("rho")?,
+                kt0: get("kt0")?,
+                kt1: get("kt1")?,
+                kt2: get("kt2")?,
+                kq0: get("kq0")?,
+                kq1: get("kq1")?,
+                kq2: get("kq2")?,
+                eta_shaft: tbl.summary.get("eta_shaft").copied().unwrap_or(0.98),
+            });
+        }
+        // Fallback for generic `sweep` tables produced by sweeping `prop.eval` over `j_adv`:
+        // fit quadratic K_T(J) and K_Q(J) directly from table columns.
+        let (_, j_vals) = tbl
+            .column_values("j_adv")
+            .or_else(|| tbl.column_values("j"))
+            .or_else(|| tbl.column_values("0"))
+            .ok_or_else(|| format!("propeller table `{}` has no `j_adv` or `j` column", tbl.title))?;
+        let (_, kt_vals) = tbl
+            .column_values("kt")
+            .or_else(|| tbl.column_values("k_t"))
+            .ok_or_else(|| format!("propeller table `{}` has no `kt` column", tbl.title))?;
+        let (kq_name, kq_raw) = tbl
+            .column_values("kq")
+            .or_else(|| tbl.column_values("k_q"))
+            .or_else(|| tbl.column_values("kq10"))
+            .or_else(|| tbl.column_values("ten_kq"))
+            .ok_or_else(|| format!("propeller table `{}` has no `kq` or `kq10` column", tbl.title))?;
+        let kq_vals: Vec<f64> = if kq_name == "kq10" || kq_name == "ten_kq" {
+            kq_raw.into_iter().map(|v| v * 0.1).collect()
+        } else {
+            kq_raw
         };
+        let (kt0, kt1, kt2) = fit_quadratic_ls(&j_vals, &kt_vals)?;
+        let (kq0, kq1, kq2) = fit_quadratic_ls(&j_vals, &kq_vals)?;
+        let d_prop = tbl
+            .summary
+            .get("d_prop")
+            .copied()
+            .or_else(|| tbl.column_values("diam_m").and_then(|(_, v)| v.first().copied()))
+            .or_else(|| tbl.column_values("d_prop").and_then(|(_, v)| v.first().copied()))
+            .unwrap_or(0.25);
+        let rho = tbl.summary.get("rho").copied().unwrap_or(1025.0);
         Ok(Self {
-            d_prop: get("d_prop")?,
-            rho: get("rho")?,
-            kt0: get("kt0")?,
-            kt1: get("kt1")?,
-            kt2: get("kt2")?,
-            kq0: get("kq0")?,
-            kq1: get("kq1")?,
-            kq2: get("kq2")?,
+            d_prop,
+            rho,
+            kt0,
+            kt1,
+            kt2,
+            kq0,
+            kq1,
+            kq2,
             eta_shaft: tbl.summary.get("eta_shaft").copied().unwrap_or(0.98),
         })
     }
@@ -110,6 +155,60 @@ impl PropQuadraticCurve {
             etaShaft: self.eta_shaft,
         }
     }
+}
+
+fn fit_quadratic_ls(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64), String> {
+    if xs.len() < 3 || xs.len() != ys.len() {
+        return Err(format!(
+            "need at least 3 (J, K) points to fit quadratic propeller curve (got {})",
+            xs.len()
+        ));
+    }
+    let mut a = [[0.0_f64; 3]; 3];
+    let mut b = [0.0_f64; 3];
+    for (&x, &y) in xs.iter().zip(ys.iter()) {
+        let p = [1.0, x, x * x];
+        for r in 0..3 {
+            b[r] += p[r] * y;
+            for c in 0..3 {
+                a[r][c] += p[r] * p[c];
+            }
+        }
+    }
+    // 3x3 Gaussian elimination with partial pivoting
+    let mut aug = [[0.0_f64; 4]; 3];
+    for r in 0..3 {
+        for c in 0..3 {
+            aug[r][c] = a[r][c];
+        }
+        aug[r][3] = b[r];
+    }
+    for col in 0..3 {
+        let mut piv = col;
+        for r in (col + 1)..3 {
+            if aug[r][col].abs() > aug[piv][col].abs() {
+                piv = r;
+            }
+        }
+        aug.swap(col, piv);
+        let d = aug[col][col];
+        if d.abs() < 1.0e-15 {
+            return Err("singular normal equations fitting quadratic propeller curve".to_string());
+        }
+        for c in col..4 {
+            aug[col][c] /= d;
+        }
+        for r in 0..3 {
+            if r == col {
+                continue;
+            }
+            let f = aug[r][col];
+            for c in col..4 {
+                aug[r][c] -= f * aug[col][c];
+            }
+        }
+    }
+    Ok((aug[0][3], aug[1][3], aug[2][3]))
 }
 
 impl From<PropCurveFit> for PropQuadraticCurve {
@@ -182,15 +281,22 @@ impl SelfPropulsionSolver {
     ) -> Result<Vec<SelfPropSpeedInput>, String> {
         let (_, u_vals) = polar
             .column_values("u_mps")
+            .or_else(|| polar.column_values("speed_mps"))
+            .or_else(|| polar.column_values("speed"))
+            .or_else(|| polar.column_values("u_inf"))
             .or_else(|| polar.column_values("0"))
-            .ok_or_else(|| format!("polar table `{}` has no `u_mps` column", polar.title))?;
+            .ok_or_else(|| format!("polar table `{}` has no `u_mps` or `speed` column", polar.title))?;
         let (_, r_vals) = polar
             .column_values("r_total_n")
+            .or_else(|| polar.column_values("total_drag_n"))
             .or_else(|| polar.column_values("r_wave_n"))
+            .or_else(|| polar.column_values("wave_drag_n"))
             .or_else(|| polar.column_values("r_bare_n"))
+            .or_else(|| polar.column_values("mean_fx_n"))
+            .or_else(|| polar.column_values("final_fx_n"))
             .ok_or_else(|| {
                 format!(
-                    "polar table `{}` has no `r_total_n` or `r_wave_n` column",
+                    "polar table `{}` has no `r_total_n`, `total_drag_n`, `r_wave_n`, `wave_drag_n`, or `mean_fx_n` column",
                     polar.title
                 )
             })?;

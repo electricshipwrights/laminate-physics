@@ -1,5 +1,5 @@
 //! Snapshot sequence recorder, offline frame discovery, and shared frame compositor for
-//! unsteady CFD (`seakeeping tank`, `interfoam dambreak`, `interfoam tank`), `lamx render sequence`,
+//! unsteady CFD (`seakeeping tank`, `interfoam tank`), `lamx render sequence`,
 //! and `lamx view play`.
 
 use std::cmp::Ordering;
@@ -744,7 +744,7 @@ pub fn render_snapshot_sequence(
 }
 
 /// Shared unsteady frame capture sink unifying video encoding, snapshot recording, and live-serve
-/// telemetry streaming across `seakeeping tank`, `interfoam dambreak`, and `interfoam tank`
+/// telemetry streaming across `seakeeping tank` and `interfoam tank`
 /// (both CLI and workflow modes).
 pub struct FrameCaptureSink<'a> {
     layout: FrameLayout,

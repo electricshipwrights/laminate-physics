@@ -65,7 +65,7 @@
 <div class="infobox-title">Propellers &amp; Self-Propulsion</div>
 <div class="infobox-sub">Tier 1 · Potential Propeller &amp; Powering</div>
 <table><tbody>
-<tr><th scope="row">CLI commands</th><td><code>lamx prop opt|polar|mesh</code>, <code>lamx self-prop solve</code></td></tr>
+<tr><th scope="row">CLI commands</th><td><code>lamx prop eval|opt|mesh</code>, <code>lamx self-prop solve</code></td></tr>
 <tr><th scope="row">Backends</th><td>C99 <code>f64</code>, Apple Metal GPU</td></tr>
 <tr><th scope="row">Geometry</th><td>Cyclic helical VLM quads, NACA <code>a=0.8</code> NURBS/STL</td></tr>
 <tr><th scope="row">Differentiable</th><td>Yes — <a class="wikilink" href="reverse-mode-grad.html" data-wiki-slug="reverse-mode-grad">Reverse-mode @grad</a> (<code>prop_vlm_grad.lay</code>, <code>self_propulsion.lay</code>)</td></tr>
@@ -80,7 +80,7 @@
 <h2 id="cyclic-symmetric-propeller-vlm-lamx-prop">Cyclic-symmetric propeller VLM (<code>lamx prop</code>) <a class="anchor-link" href="#cyclic-symmetric-propeller-vlm-lamx-prop" aria-label="Link to section">#</a></h2>
 <p><code>lam_hullwave/prop_vlm_grad.lay</code> folds all <em>Z</em> blades and their attached zero-lag helical trailing vortex wakes into a single <em>N</em><sub>B</sub> × <em>N</em><sub>B</sub> linear system (<code>Solver.luSolve</code>), paired with Hoerner / ITTC-57 profile drag, fixed structural thickness <em>t</em>(<em>r</em>), an Abbott–von Doenhoff off-ideal drag bucket, and a smooth sectional cavitation/stall cap |<em>c</em><sub>l</sub>(<em>r</em>)| ≤ <em>c</em><sub>l,max</sub>:</p>
 <ul>
-<li><strong><code>lamx prop polar</code>:</strong> Sweeps open-water thrust <em>K</em><sub>T</sub>(<em>J</em>), torque 10<em>K</em><sub>Q</sub>(<em>J</em>), and efficiency η<sub>O</sub>(<em>J</em>) across advance ratio <em>J</em> and fits quadratic coefficients for <code>lamx self-prop</code>.</li>
+<li><strong><code>lamx prop eval</code> (and <code>op = &quot;sweep&quot;</code> over <code>prop.eval</code>):</strong> Evaluates open-water thrust <em>K</em><sub>T</sub>(<em>J</em>), torque 10<em>K</em><sub>Q</sub>(<em>J</em>), and efficiency η<sub>O</sub>(<em>J</em>) at any advance ratio <em>J</em>; sweeping across <em>J</em> in <a class="wikilink" href="workflow-toml.html" data-wiki-slug="workflow-toml">workflow.toml</a> automatically feeds <code>lamx self-prop</code> via least-squares quadratic fitting.</li>
 <li><strong><code>lamx prop opt</code>:</strong> Uses projected L-BFGS-B + Augmented Lagrangian with exact <a class="wikilink" href="reverse-mode-grad.html" data-wiki-slug="reverse-mode-grad">Reverse-mode @grad</a> sensitivities (52 ms VJP; exhaustive 170-coord central FD error ≤ <code>3.0e-7</code>) to maximize η<sub>O</sub> at locked target <em>K</em><sub>T</sub>.</li>
 <li><strong><code>lamx prop mesh</code> (<code>lam_cad/prop_cad.lay</code>):</strong> Lofts NACA <code>a=0.8</code> camber and thickness sections along pitch, rake, and skew helices into watertight <em>Z</em>-blade <code>.stl</code> meshes, SVA <code>.pff</code> tables, and χ = 2 ISO 10303-21 AP214 NURBS STEP solids (<code>7.1e-14 mm</code> seam error), baking 6-solid <a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a>s in <code>993 ms</code> on Metal GPU.</li>
 </ul>

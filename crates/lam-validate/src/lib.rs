@@ -5,6 +5,7 @@
 //! schemas and `[PASS]` / `[FAIL]` status lines expected by `crates/lam-scorecard`.
 
 pub mod cad_seakeeping;
+pub mod dambreak;
 pub mod hull_cad;
 pub mod hullwave_coupled;
 pub mod hullwave_foiling_efd;
@@ -84,6 +85,7 @@ lamx validate run hullwave_vlm_grad
 lamx validate run hull_cad --bench-gpu
 lamx validate run prop_cad --bench-gpu
 lamx validate run m1 --bench-gpu
+lamx validate run dambreak --bench-gpu
 lamx validate run vof_swirl --bench-gpu --json-out lam_vof/convergence_results.json
 lamx validate run les_tgv --bench-gpu --json-out lam_les/tgv_validation_results.json
 lamx validate run les_tandem --bench-gpu --json-out lam_les/tandem_wake_results.json
@@ -289,6 +291,14 @@ pub const SUITES: &[SuiteInfo] = &[
         solver: "hw_ad",
         tier: "fast",
         supports_gpu_bench: false,
+        default_result_path: None,
+    },
+    SuiteInfo {
+        id: "dambreak",
+        title: "MARIN SPHERIC Test 2 3D two-phase MYC-PLIC dam break impact benchmark",
+        solver: "interfoam",
+        tier: "full",
+        supports_gpu_bench: true,
         default_result_path: None,
     },
     SuiteInfo {
@@ -636,6 +646,7 @@ pub fn run_suite(id: &str, opts: &ValidateOptions) -> Result<SuiteOutcome, Strin
         "stokes2" => stokes2::run(opts)?,
         "hullwave_grad_td" => hullwave_grad_td::run(opts)?,
         "vof_swirl" => vof_swirl::run(opts)?,
+        "dambreak" => dambreak::run(opts)?,
         "les_tgv" => les_tgv::run(opts)?,
         "les_tandem" => les_tandem::run(opts)?,
         "lbm_sdf" => lbm_sdf::run(opts)?,

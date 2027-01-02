@@ -10,7 +10,7 @@ nav_order = 3
 subtitle = "Tier 1 · Potential Propeller & Powering"
 [[infobox.rows]]
 label = "CLI commands"
-value = "`lamx prop opt|polar|mesh`, `lamx self-prop solve`"
+value = "`lamx prop eval|opt|mesh`, `lamx self-prop solve`"
 [[infobox.rows]]
 label = "Backends"
 value = "C99 `f64`, Apple Metal GPU"
@@ -40,7 +40,7 @@ value = "`lam_hullwave/prop_vlm_grad.lay`, `self_propulsion.lay`, `lam_cad/prop_
 
 `lam_hullwave/prop_vlm_grad.lay` folds all *Z* blades and their attached zero-lag helical trailing vortex wakes into a single *N*<sub>B</sub> × *N*<sub>B</sub> linear system (`Solver.luSolve`), paired with Hoerner / ITTC-57 profile drag, fixed structural thickness *t*(*r*), an Abbott–von Doenhoff off-ideal drag bucket, and a smooth sectional cavitation/stall cap |*c*<sub>l</sub>(*r*)| ≤ *c*<sub>l,max</sub>:
 
-- **`lamx prop polar`:** Sweeps open-water thrust *K*<sub>T</sub>(*J*), torque 10*K*<sub>Q</sub>(*J*), and efficiency η<sub>O</sub>(*J*) across advance ratio *J* and fits quadratic coefficients for `lamx self-prop`.
+- **`lamx prop eval` (and `op = "sweep"` over `prop.eval`):** Evaluates open-water thrust *K*<sub>T</sub>(*J*), torque 10*K*<sub>Q</sub>(*J*), and efficiency η<sub>O</sub>(*J*) at any advance ratio *J*; sweeping across *J* in [[workflow.toml]] automatically feeds `lamx self-prop` via least-squares quadratic fitting.
 - **`lamx prop opt`:** Uses projected L-BFGS-B + Augmented Lagrangian with exact [[Reverse-mode @grad]] sensitivities (52 ms VJP; exhaustive 170-coord central FD error ≤ `3.0e-7`) to maximize η<sub>O</sub> at locked target *K*<sub>T</sub>.
 - **`lamx prop mesh` (`lam_cad/prop_cad.lay`):** Lofts NACA `a=0.8` camber and thickness sections along pitch, rake, and skew helices into watertight *Z*-blade `.stl` meshes, SVA `.pff` tables, and χ = 2 ISO 10303-21 AP214 NURBS STEP solids (`7.1e-14 mm` seam error), baking 6-solid [[SDFBrick]]s in `993 ms` on Metal GPU.
 

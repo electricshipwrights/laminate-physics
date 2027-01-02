@@ -242,7 +242,7 @@
     "facts": [
       {
         "label": "CLI commands",
-        "value": "lamx interfoam tank, dambreak, foil-polar"
+        "value": "lamx interfoam tank, lamx foil viscous (lamx validate run dambreak)"
       },
       {
         "label": "Backends",
@@ -284,7 +284,7 @@
     "slug": "lamx",
     "title": "CLI & Workflows (lamx)",
     "category": "CLI & Workflows",
-    "summary": "Complete guide to the standalone lamx CLI: installation, all 40 workflow.toml operations, shared lam-artifacts schemas, 36 native validation suites, Rust crate layout, and the local Qwen + Pi agent harness.",
+    "summary": "Complete guide to the standalone lamx CLI: installation, all 37 workflow.toml operations organized by engineering domain (including generic parameter sweeps), shared lam-artifacts schemas, 37 native validation suites, Rust crate layout, and the local Qwen + Pi agent harness.",
     "aliases": [
       "lamx",
       "CLI",
@@ -299,11 +299,11 @@
       },
       {
         "label": "Workflow ops",
-        "value": "40 typed ops across 14 Rust crates"
+        "value": "37 typed ops (incl. generic sweep) across 15 Rust crates"
       },
       {
         "label": "Validation",
-        "value": "36 native Rust suites (15 fast + 21 full)"
+        "value": "37 native Rust suites (15 fast + 22 full)"
       }
     ]
   },
@@ -321,7 +321,7 @@
     "facts": [
       {
         "label": "CLI commands",
-        "value": "lamx les tgv, lamx les wake"
+        "value": "lamx les wake (validation: lamx validate run les_tgv)"
       },
       {
         "label": "Backends",
@@ -399,7 +399,7 @@
     "facts": [
       {
         "label": "CLI commands",
-        "value": "lamx prop opt|polar|mesh, lamx self-prop solve"
+        "value": "lamx prop eval|opt|mesh, lamx self-prop solve"
       },
       {
         "label": "Backends",
