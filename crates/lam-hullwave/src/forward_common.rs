@@ -621,6 +621,7 @@ impl ForwardGridGpu {
         beta: &Buffer<f32>,
         bphi_s: &Buffer<f32>,
         rk4_pose: rk4::SdfPose_lay_F32,
+        guard_overhang: bool,
     ) -> Result<Buffer<rk4::HwWaterplaneNode_lay_F32>, String> {
         rk4_k
             .hw_fs_waterplane_fill_f32(
@@ -638,6 +639,7 @@ impl ForwardGridGpu {
                 self.rk4_bdims,
                 self.rk4_bgeom,
                 rk4_pose,
+                if guard_overhang { 1 } else { 0 },
             )
             .map_err(|e| e.to_string())
     }
@@ -933,17 +935,6 @@ pub(crate) struct ForwardSurfaceGpu {
 }
 
 impl ForwardSurfaceGpu {
-    pub(crate) fn new(
-        rt: &Runtime,
-        mesh: Option<&MeshArtifact>,
-        brick_meta: &SdfBrickMeta,
-        yaw180: bool,
-        demihull_offset: f64,
-        z_shift: f64,
-    ) -> Result<Self, String> {
-        Self::new_with_thresh(rt, mesh, brick_meta, yaw180, demihull_offset, z_shift, 0.50)
-    }
-
     pub(crate) fn new_with_thresh(
         rt: &Runtime,
         mesh: Option<&MeshArtifact>,

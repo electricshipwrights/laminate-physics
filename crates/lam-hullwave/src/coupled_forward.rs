@@ -31,6 +31,9 @@ use crate::hullwave_gen as hw;
 use crate::hullwave_rk4_gen as rk4;
 use crate::hullwave_surface_gen as surf;
 use crate::hullwave_vlm_gen as vlm;
+use crate::roll_damping::{
+    VerticalForceLedger, extract_station_sections_from_tris, hull_vertical_damping_stations,
+};
 use crate::seakeeping_td::{TdRigidSpec, TdSeakeepingResult, TdWaveSpec};
 use crate::steady_forward::{TransomMode, transom_dry_frac_doctors};
 
@@ -403,10 +406,27 @@ pub struct CoupledSeakeepingConfig {
     /// Minimum aft-normal component `|n_x|` (within `0.08 * L` of stern) to classify a face as transom (default `0.50`; `0.85` for cruiser-stern hulls like KCS).
     #[serde(default = "default_transom_nx_thresh")]
     pub transom_nx_thresh: f64,
+    /// Enable opt-in sectional vertical/pitch cross-flow eddy damping (Faltinsen 1990 / Ikeda
+    /// bilge-radius geometry, `B_W` excluded via `VerticalForceLedger`; default `false`).
+    #[serde(default)]
+    pub vertical_eddy_damping: bool,
+    /// Forward-speed linear cross-flow coefficient `c_speed` when `vertical_eddy_damping` is
+    /// enabled (default `0.7`, matching `CALIBRATION_MANIFEST.json`).
+    #[serde(default = "default_vertical_eddy_c_speed")]
+    pub vertical_eddy_c_speed: f64,
+    /// Prevent sub-grid free-surface air-pocket unzipping beneath flat downward-facing hull
+    /// overhangs (e.g., cruiser sterns) during explicit RK4 waterplane classification. Leave
+    /// `false` (default) for shallow flat transoms that genuinely pitch clear of the water surface.
+    #[serde(default)]
+    pub overhang_cavity_guard: bool,
 }
 
 fn default_transom_nx_thresh() -> f64 {
     0.50
+}
+
+fn default_vertical_eddy_c_speed() -> f64 {
+    0.7
 }
 
 fn default_rho() -> f64 {
@@ -453,6 +473,9 @@ impl Default for CoupledSeakeepingConfig {
             smoothstep_sponge: false,
             speed_ramp_t: 0.0,
             transom_nx_thresh: default_transom_nx_thresh(),
+            vertical_eddy_damping: false,
+            vertical_eddy_c_speed: default_vertical_eddy_c_speed(),
+            overhang_cavity_guard: false,
         }
     }
 }
@@ -731,6 +754,12 @@ impl HullwaveCoupledSolver {
             return Err(format!(
                 "transom_nx_thresh must be in (0, 1], got {}",
                 cfg.transom_nx_thresh
+            ));
+        }
+        if !cfg.vertical_eddy_c_speed.is_finite() || cfg.vertical_eddy_c_speed < 0.0 {
+            return Err(format!(
+                "vertical_eddy_c_speed must be non-negative and finite, got {}",
+                cfg.vertical_eddy_c_speed
             ));
         }
         if let Some([dry_f, sep_f]) = cfg.transom_bc_override
@@ -1061,6 +1090,12 @@ struct WaveComp {
     beta_rad: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct VerticalEddyStation {
+    r_x_body: f64,
+    b_quad: f64,
+}
+
 struct CoupledWorkspace<'a> {
     solver: &'a HullwaveCoupledSolver,
     nx: usize,
@@ -1091,6 +1126,9 @@ struct CoupledWorkspace<'a> {
     m_tare: [f64; 3],
     roll_damp_lin: f64,
     roll_damp_quad: f64,
+    vertical_eddy_c_speed: f64,
+    vertical_eddy_stations: Vec<VerticalEddyStation>,
+    overhang_cavity_guard: bool,
     transom_mode: TransomMode,
     transom_bc_override: Option<[f64; 2]>,
     fade_dur: f64,
@@ -1146,8 +1184,6 @@ struct CoupledWorkspace<'a> {
     phi_warm: Vec<f32>,
     psi0_warm: Vec<f32>,
     psi_warm: [Vec<f32>; 6],
-    cached_a_hull: [f64; 36],
-    has_cached_a_hull: bool,
 
     // Diagnostics
     last_a: [f64; 36],
@@ -1216,6 +1252,65 @@ impl<'a> CoupledWorkspace<'a> {
             rigid.cg0[2] - rigid.pivot[2],
             cfg.transom_nx_thresh,
         )?;
+
+        let vertical_eddy_stations = if cfg.vertical_eddy_damping && cfg.has_hull {
+            if let Some(m_art) = mesh {
+                let tris_f64: Vec<[f64; 9]> = m_art
+                    .tris
+                    .iter()
+                    .map(|t| {
+                        [
+                            t[0] as f64,
+                            t[1] as f64,
+                            t[2] as f64,
+                            t[3] as f64,
+                            t[4] as f64,
+                            t[5] as f64,
+                            t[6] as f64,
+                            t[7] as f64,
+                            t[8] as f64,
+                        ]
+                    })
+                    .collect();
+                let z_wl_body = rigid.pivot[2] - rigid.cg0[2];
+                let sections = extract_station_sections_from_tris(&tris_f64, 40, z_wl_body);
+                let (rows, _) = hull_vertical_damping_stations(
+                    cfg.rho,
+                    &sections,
+                    rigid.pivot[0],
+                    1.0,
+                    cfg.vertical_eddy_c_speed,
+                    &VerticalForceLedger::default(),
+                )?;
+                let demi_mult = if rigid.demihull_offset.abs() > 1.0e-9 {
+                    let y_max = m_art
+                        .tris
+                        .iter()
+                        .flat_map(|t| [t[1].abs(), t[4].abs(), t[7].abs()])
+                        .fold(0.0f32, f32::max) as f64;
+                    if y_max <= 1.01 * rigid.demihull_offset.abs() {
+                        2.0
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                sections
+                    .iter()
+                    .zip(rows.iter())
+                    .filter(|(_, r)| r[2] > 0.0)
+                    .map(|(_, r)| VerticalEddyStation {
+                        r_x_body: r[0],
+                        b_quad: r[2] * demi_mult,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
 
         // Incident wave components (filter non-zero amplitudes)
         let waves: Vec<WaveComp> = waves_in
@@ -1383,6 +1478,9 @@ impl<'a> CoupledWorkspace<'a> {
             m_tare: rigid.m_tare,
             roll_damp_lin: cfg.roll_damp_lin,
             roll_damp_quad: cfg.roll_damp_quad,
+            vertical_eddy_c_speed: cfg.vertical_eddy_c_speed,
+            vertical_eddy_stations,
+            overhang_cavity_guard: cfg.overhang_cavity_guard,
             transom_mode: cfg.transom_mode,
             transom_bc_override: cfg.transom_bc_override,
             fade_dur: cfg.t_fade,
@@ -1430,8 +1528,6 @@ impl<'a> CoupledWorkspace<'a> {
             phi_warm: vec![0.0f32; n],
             psi0_warm: vec![0.0f32; n],
             psi_warm: std::array::from_fn(|_| vec![0.0f32; n]),
-            cached_a_hull: [0.0; 36],
-            has_cached_a_hull: false,
             last_a: [0.0; 36],
             last_f0_hydro: [0.0; 6],
             last_f_hydro: [0.0; 6],
@@ -1717,6 +1813,48 @@ impl<'a> CoupledWorkspace<'a> {
         }
     }
 
+    /// Adds `cw * (u_orb(q.pos) . q.norm)` to active WLS Neumann boundary conditions during
+    /// wave-transparency fade-in (`t < t_fade`), matching `hwCutCellWaveRhsCore` (`vTot = v0 + cw * u_orb`).
+    fn add_airy_vel_wls_queries(
+        &self,
+        t: f64,
+        s_frame: f64,
+        cw: f64,
+        queries: &mut [surf::HwWlsQuery_lay_F32],
+    ) {
+        if cw <= 1.0e-9 || self.waves.is_empty() {
+            return;
+        }
+        for w in &self.waves {
+            if w.amp <= 0.0 || w.omega <= 1.0e-12 {
+                continue;
+            }
+            let e2kh = (-2.0 * w.k * self.h_depth).exp();
+            let c_inv = (self.grav * w.amp * w.k / w.omega) / (1.0 + e2kh);
+            let kx = w.k * w.cos_b;
+            let ky = w.k * w.sin_b;
+            let ph_base = kx * s_frame - w.omega * t + w.phase;
+            for q in queries.iter_mut() {
+                if q.active <= 0.5 {
+                    continue;
+                }
+                let px = q.pos.x as f64;
+                let py = q.pos.y as f64;
+                let pz = (q.pos.z as f64).max(-self.h_depth).min(0.0);
+                let th = kx * px + ky * py + ph_base;
+                let ekz = (w.k * pz).exp();
+                let e2kzh = (-2.0 * w.k * (pz + self.h_depth)).exp();
+                let cekz = c_inv * ekz;
+                let uh = cekz * (1.0 + e2kzh) * th.cos();
+                let uz = cekz * (1.0 - e2kzh) * th.sin();
+                let un = uh * w.cos_b * (q.norm.x as f64)
+                    + uh * w.sin_b * (q.norm.y as f64)
+                    + uz * (q.norm.z as f64);
+                q.gn += (cw * un) as f32;
+            }
+        }
+    }
+
     fn run_pcg<F>(
         &mut self,
         bop: &Buffer<hw::HwCutCellOp_lay_F32>,
@@ -1910,9 +2048,13 @@ impl<'a> CoupledWorkspace<'a> {
         for _ in 0..2 {
             let be = rt.buffer_from_slice(&self.eta).map_err(|e| e.to_string())?;
             let bp = rt.buffer_from_slice(&self.phi_s).map_err(|e| e.to_string())?;
-            let bwp = self
-                .g
-                .waterplane_fill_f32(&self.solver.rk4_k, &be, &bp, rk4_pose)?;
+            let bwp = self.g.waterplane_fill_f32(
+                &self.solver.rk4_k,
+                &be,
+                &bp,
+                rk4_pose,
+                self.overhang_cavity_guard,
+            )?;
             let wp_vec = bwp.to_vec();
             for i in 0..self.nf {
                 self.eta[i] = wp_vec[i].eta;
@@ -1945,7 +2087,8 @@ impl<'a> CoupledWorkspace<'a> {
         let bcut_cpl = rt.buffer_from_slice(&cut_cpl_vec).map_err(|e| e.to_string())?;
         let bcut_surf = rt.buffer_from_slice(&cut_surf_vec).map_err(|e| e.to_string())?;
 
-        // 3. Clip surface triangles once per stage if M6 surface WLS enabled
+        // 3. Clip surface triangles once per stage if M6 surface WLS enabled and evaluate live
+        //    Doctors (2003) stern-transom ventilation state (with smooth depth ramp in Auto mode).
         let bwet_opt = if self.has_hull && self.use_surface_wls && self.surf.nt > 0 {
             Some(
                 self.surf
@@ -1954,6 +2097,51 @@ impl<'a> CoupledWorkspace<'a> {
         } else {
             None
         };
+
+        let (dry_f, sep_f) = if let Some(bwet) = &bwet_opt {
+            if let Some([df, sf]) = self.transom_bc_override {
+                (df, sf)
+            } else {
+                match self.transom_mode {
+                    TransomMode::Dry => (1.0, 1.0),
+                    TransomMode::Wet => (0.0, 0.0),
+                    TransomMode::Auto => {
+                        if self.surf.has_transom {
+                            let hyd = self
+                                .solver
+                                .surf_k
+                                .hw_surf_hydrostatics_f32(
+                                    bwet,
+                                    surf_v3(s.x_g),
+                                    self.rho as f32,
+                                    self.grav as f32,
+                                )
+                                .map_err(|e| e.to_string())?;
+                            let depth = hyd.transomDepth as f64;
+                            if depth > 1.0e-6 {
+                                (
+                                    transom_dry_frac_doctors(
+                                        (u_spd + s.v_g[0]).max(0.0),
+                                        depth,
+                                        self.grav,
+                                    ),
+                                    1.0,
+                                )
+                            } else {
+                                (0.0, 0.0)
+                            }
+                        } else {
+                            (0.0, 0.0)
+                        }
+                    }
+                }
+            }
+        } else {
+            (0.0, 0.0)
+        };
+        if bwet_opt.is_some() {
+            self.last_dry_frac = dry_f;
+        }
 
         let dims_cpl = cpl_dims_tup(self.nx, self.ny, self.nz);
         let dims_rk4 = rk4_dims_tup(self.nx, self.ny, self.nz);
@@ -2235,111 +2423,104 @@ impl<'a> CoupledWorkspace<'a> {
         let bphi_s_r = rt.buffer_from_slice(&phi_s_r).map_err(|e| e.to_string())?;
 
         // 5. Modal potentials `psi_j` + implicit added-mass matrix A[:, j] (hull + optional VLM foil).
-        //    The geometric hull added-mass matrix A_hull(xG, q, eta) varies smoothly over a single RK4
-        //    timestep (`dt`), so we solve it fresh on Stage 1 (`save_filled_y0`) and reuse it across
-        //    Stages 2-4 — eliminating 75% of all 3D modal GMG-PCG + WLS solves with <0.1% trajectory drift.
+        //    Evaluated fresh on every RK4 stage to preserve 4th-order mass-matrix consistency,
+        //    head-wave port/starboard roll symmetry, and exact Stage-4 `f_hydro = f0 - A * a`.
         let mut a_mat = [0.0f64; 36];
         let forced_dof_idx = active_forced_dof.map(|fm| fm.dof);
         if self.has_hull {
-            if save_filled_y0 || !self.has_cached_a_hull {
-                let mut a_hull = [0.0f64; 36];
-                for j in 0..6 {
-                    if !self.dof_free[j] && forced_dof_idx != Some(j) {
-                        continue;
-                    }
-                    let brhs_m = self
-                        .solver
+            for j in 0..6 {
+                if !self.dof_free[j] && forced_dof_idx != Some(j) {
+                    continue;
+                }
+                let brhs_m = self
+                    .solver
+                    .cpl_k
+                    .hw1_cutcell_modal_rhs_f32(&bcut_cpl, cpl_v3(s.x_g), j as i32)
+                    .map_err(|e| e.to_string())?;
+                let warm_j = self.psi_warm[j].clone();
+                let mut psi_j = self.run_pcg(&bop, &mgs, &brhs_m, &warm_j, |ws| {
+                    ws.solver
                         .cpl_k
                         .hw1_cutcell_modal_rhs_f32(&bcut_cpl, cpl_v3(s.x_g), j as i32)
-                        .map_err(|e| e.to_string())?;
-                    let warm_j = self.psi_warm[j].clone();
-                    let mut psi_j = self.run_pcg(&bop, &mgs, &brhs_m, &warm_j, |ws| {
-                        ws.solver
-                            .cpl_k
-                            .hw1_cutcell_modal_rhs_f32(&bcut_cpl, cpl_v3(s.x_g), j as i32)
-                            .map_err(|e| e.to_string())
-                    })?;
-                    let nz_m1 = self.nz - 1;
-                    for ix in 0..self.nx {
-                        for iy in 0..self.ny {
-                            let ij = ix * self.ny + iy;
-                            psi_j[ij * self.nz + nz_m1] = 0.0;
-                        }
-                    }
-                    self.psi_warm[j] = psi_j;
-                    let bpsi_j = rt
-                        .buffer_from_slice(&self.psi_warm[j])
-                        .map_err(|e| e.to_string())?;
-
-                    let col_j: [f64; 6] = if let Some(bwet) = &bwet_opt {
-                        let bsq_m = self
-                            .solver
-                            .surf_k
-                            .hw_surf_modal_wls_queries_f32(bwet, surf_v3(s.x_g), j as i32)
-                            .map_err(|e| e.to_string())?;
-                        let wls_m_vec = self.eval_wls_split(
-                            &bsq_m.to_vec(),
-                            &bpsi_j,
-                            &bcut_surf,
-                            &beta,
-                            &self.g.bzero_nf,
-                            self.surf.bshape_r.as_ref().unwrap(),
-                            self.surf.bshape_a.as_ref().unwrap(),
-                            &s,
-                            None,
-                            None,
-                            None,
-                        )?;
-                        let bwls_m = rt
-                            .buffer_from_slice(&wls_m_vec)
-                            .map_err(|e| e.to_string())?;
-                        let wr = self
-                            .solver
-                            .surf_k
-                            .hw_surf_modal_wrench_wls_f32(
-                                bwet,
-                                &bwls_m,
-                                self.rho as f32,
-                                surf_v3(s.x_g),
-                            )
-                            .map_err(|e| e.to_string())?;
-                        [
-                            wr.force.x as f64,
-                            wr.force.y as f64,
-                            wr.force.z as f64,
-                            wr.moment.x as f64,
-                            wr.moment.y as f64,
-                            wr.moment.z as f64,
-                        ]
-                    } else {
-                        let wr = self
-                            .solver
-                            .cpl_k
-                            .hw1_cutcell_modal_wrench_f32(
-                                &bpsi_j,
-                                &bcut_cpl,
-                                self.rho as f32,
-                                cpl_v3(s.x_g),
-                                dims_cpl,
-                            )
-                            .map_err(|e| e.to_string())?;
-                        [
-                            wr.force.x as f64,
-                            wr.force.y as f64,
-                            wr.force.z as f64,
-                            wr.moment.x as f64,
-                            wr.moment.y as f64,
-                            wr.moment.z as f64,
-                        ]
-                    };
-                    for i in 0..6 {
-                        a_hull[i * 6 + j] = col_j[i];
+                        .map_err(|e| e.to_string())
+                })?;
+                let nz_m1 = self.nz - 1;
+                for ix in 0..self.nx {
+                    for iy in 0..self.ny {
+                        let ij = ix * self.ny + iy;
+                        psi_j[ij * self.nz + nz_m1] = 0.0;
                     }
                 }
-                self.cached_a_hull = a_hull;
-                self.has_cached_a_hull = true;
+                self.psi_warm[j] = psi_j;
+                let bpsi_j = rt
+                    .buffer_from_slice(&self.psi_warm[j])
+                    .map_err(|e| e.to_string())?;
+
+                let col_j: [f64; 6] = if let Some(bwet) = &bwet_opt {
+                    let bsq_m = self
+                        .solver
+                        .surf_k
+                        .hw_surf_modal_wls_queries_f32(bwet, surf_v3(s.x_g), j as i32)
+                        .map_err(|e| e.to_string())?;
+                    let wls_m_vec = self.eval_wls_split(
+                        &bsq_m.to_vec(),
+                        &bpsi_j,
+                        &bcut_surf,
+                        &beta,
+                        &self.g.bzero_nf,
+                        self.surf.bshape_r.as_ref().unwrap(),
+                        self.surf.bshape_a.as_ref().unwrap(),
+                        &s,
+                        None,
+                        None,
+                        None,
+                    )?;
+                    let bwls_m = rt
+                        .buffer_from_slice(&wls_m_vec)
+                        .map_err(|e| e.to_string())?;
+                    let wr = self
+                        .solver
+                        .surf_k
+                        .hw_surf_modal_wrench_wls_f32(
+                            bwet,
+                            &bwls_m,
+                            self.rho as f32,
+                            surf_v3(s.x_g),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    [
+                        wr.force.x as f64,
+                        wr.force.y as f64,
+                        wr.force.z as f64,
+                        wr.moment.x as f64,
+                        wr.moment.y as f64,
+                        wr.moment.z as f64,
+                    ]
+                } else {
+                    let wr = self
+                        .solver
+                        .cpl_k
+                        .hw1_cutcell_modal_wrench_f32(
+                            &bpsi_j,
+                            &bcut_cpl,
+                            self.rho as f32,
+                            cpl_v3(s.x_g),
+                            dims_cpl,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    [
+                        wr.force.x as f64,
+                        wr.force.y as f64,
+                        wr.force.z as f64,
+                        wr.moment.x as f64,
+                        wr.moment.y as f64,
+                        wr.moment.z as f64,
+                    ]
+                };
+                for i in 0..6 {
+                    a_mat[i * 6 + j] = col_j[i];
+                }
             }
-            a_mat = self.cached_a_hull;
         }
         let mut vlm_z_img = 0.0_f64;
         if self.has_vlm {
@@ -2430,8 +2611,10 @@ impl<'a> CoupledWorkspace<'a> {
                 .map_err(|e| e.to_string())?;
             let bsr = rt.alloc_zeroed::<i32>(1).map_err(|e| e.to_string())?;
             let bsa = rt.alloc_zeroed::<i32>(1).map_err(|e| e.to_string())?;
+            let mut cq_vec = bcq.to_vec();
+            self.add_airy_vel_wls_queries(t, s_frame, cw, &mut cq_vec);
             let cwls_vec = self.eval_wls_split(
-                &bcq.to_vec(),
+                &cq_vec,
                 &bphi_reg,
                 &bcut_surf,
                 &beta,
@@ -2560,44 +2743,6 @@ impl<'a> CoupledWorkspace<'a> {
 
         // 8. Acceleration-independent hull forces F_0 (M6 WLS + live Doctors transom BC, or cut-cell)
         if let Some(bwet) = &bwet_opt {
-            let (dry_f, sep_f) = if let Some([df, sf]) = self.transom_bc_override {
-                (df, sf)
-            } else {
-                match self.transom_mode {
-                    TransomMode::Dry => (1.0, 1.0),
-                    TransomMode::Wet => (0.0, 0.0),
-                    TransomMode::Auto => {
-                        if self.surf.has_transom {
-                            let hyd = self
-                                .solver
-                                .surf_k
-                                .hw_surf_hydrostatics_f32(
-                                    bwet,
-                                    surf_v3(s.x_g),
-                                    self.rho as f32,
-                                    self.grav as f32,
-                                )
-                                .map_err(|e| e.to_string())?;
-                            if hyd.transomDepth > 1.0e-6 {
-                                (
-                                    transom_dry_frac_doctors(
-                                        u_spd + s.v_g[0],
-                                        hyd.transomDepth as f64,
-                                        self.grav,
-                                    ),
-                                    1.0,
-                                )
-                            } else {
-                                (0.0, 0.0)
-                            }
-                        } else {
-                            (0.0, 0.0)
-                        }
-                    }
-                }
-            };
-            self.last_dry_frac = dry_f;
-
             let bsq = self
                 .solver
                 .surf_k
@@ -2609,8 +2754,10 @@ impl<'a> CoupledWorkspace<'a> {
                     surf_v3(s.x_g),
                 )
                 .map_err(|e| e.to_string())?;
+            let mut sq_vec = bsq.to_vec();
+            self.add_airy_vel_wls_queries(t, s_frame, cw, &mut sq_vec);
             let wls_vec = self.eval_wls_split(
-                &bsq.to_vec(),
+                &sq_vec,
                 &bphi_reg,
                 &bcut_surf,
                 &beta,
@@ -2846,7 +2993,7 @@ impl<'a> CoupledWorkspace<'a> {
             }
         }
 
-        // 8c. Optional viscous bare-hull roll damping (hydrodynamic moment)
+        // 8c. Optional viscous bare-hull roll damping & sectional vertical cross-flow eddy damping
         if self.roll_damp_lin > 0.0 || self.roll_damp_quad > 0.0 {
             let r_d = quat_to_rot(s.q);
             let p_body = r_d[0] * s.omega[0] + r_d[3] * s.omega[1] + r_d[6] * s.omega[2];
@@ -2854,6 +3001,23 @@ impl<'a> CoupledWorkspace<'a> {
             f0[3] += r_d[0] * m_visc_x;
             f0[4] += r_d[3] * m_visc_x;
             f0[5] += r_d[6] * m_visc_x;
+        }
+        if !self.vertical_eddy_stations.is_empty() {
+            let r_d = quat_to_rot(s.q);
+            let u_fwd = (u_spd + s.v_g[0]).max(0.0);
+            for st in &self.vertical_eddy_stations {
+                let rx_w = r_d[0] * st.r_x_body;
+                let ry_w = r_d[3] * st.r_x_body;
+                // Strictly passive sectional vertical cross-flow eddy damping (`w_loc = w_body - r_x*q`,
+                // matching `roll_damping::heave_pitch_section_force_moment` & `CALIBRATION_MANIFEST.json`):
+                // never injects external wave-orbital work into the potential-flow surge energy balance.
+                let w_hull = s.v_g[2] + (s.omega[0] * ry_w - s.omega[1] * rx_w);
+                let b_lin = st.b_quad * self.vertical_eddy_c_speed * u_fwd;
+                let fz_s = -(b_lin * w_hull + st.b_quad * w_hull.abs() * w_hull);
+                f0[2] += fz_s;
+                f0[3] += ry_w * fz_s;
+                f0[4] -= rx_w * fz_s;
+            }
         }
 
         // 8d. Subtract tare and apply soft mooring (surge, sway, yaw) on RHS only (matching hullwave_grad_td.lay)

@@ -997,7 +997,7 @@ fn test_6_4_wigley_steady_kajitani(
 
     let (wig_mesh, brick) =
         build_wigley_mesh_and_brick("wigley_6_4", l, b, t, f_fb, 48, 8, 8, 0.005)?;
-    let (x_w, y_w, sig_w, h_w) = build_wigley_grid_face_aligned(0.04);
+    let (x_w, y_w, sig_w, h_w) = build_wigley_grid_face_aligned(0.025);
     let tank = TankGridSpec {
         x: x_w,
         y: y_w,
@@ -1046,7 +1046,7 @@ fn test_6_4_wigley_steady_kajitani(
             transom_mode: TransomMode::Wet,
             rtol: 1.0e-7,
             max_pcg_it: 120,
-            max_outer: 1,
+            max_outer: 2,
             max_inner: 35,
             tol: 2.0e-5,
             rel_tol: 3.0e-3,
@@ -1102,7 +1102,7 @@ fn test_6_4_wigley_steady_kajitani(
             transom_mode: TransomMode::Wet,
             rtol: 1.0e-7,
             max_pcg_it: 120,
-            max_outer: 1,
+            max_outer: 2,
             max_inner: 35,
             tol: 2.0e-5,
             rel_tol: 3.0e-3,

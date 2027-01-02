@@ -129,7 +129,7 @@ def main():
             # Waterplane fill + cut-cell assembly
             wp_out, _, _, _ = rk4_runner.run(
                 f"hw_fs_waterplane_fill_{dtype}",
-                [eta_raw.ravel(), phiS_raw.ravel(), x, y, np.array([Nx, Ny]), b_pool, b_slots, b_coarse, b_meta],
+                [eta_raw.ravel(), phiS_raw.ravel(), x, y, np.array([Nx, Ny]), b_pool, b_slots, b_coarse, b_meta, np.array([0], dtype=np.int32)],
                 dict(NX=Nx, NY=Ny, NF=NF, P=len(b_pool), S=len(b_slots), C=len(b_coarse)),
             )
             wp = wp_out.reshape(NF, 5)

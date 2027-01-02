@@ -963,14 +963,17 @@ def sampleTwoLevelPoints[T: Float, P, S, C, N](
 // Value-only zero-DRAM `View[T, N]` evaluating scalar `phi` on a two-level brick:
 // skips derivative basis weights, gradient flips, gradient dot-products, and world-normal rotation,
 // defers fine-grid basis weights behind `inFineBox` + `slots` hit check, and avoids nested tuple packing.
-def sampleTwoLevelPhiView[T: Float, P, S, C, N](
-  pool:   Buf[T, P],
-  slots:  Buf[I32, S],
-  coarse: Buf[T, C],
-  pts:    View[Vec3[T], N],
-  dims:   SdfTwoLevelDims,
-  geom:   SdfTwoLevelGeom[T],
-  pose:   SdfPose[T],
+// Zero-DRAM `View[T, N]` evaluating value-only SDF `phi` on a two-level brick ONLY where
+// `active == true` (returning `defaultPhi` otherwise so sparse overhang probes skip B-spline work).
+def sampleTwoLevelPhiMaskedView[T: Float, P, S, C, N](
+  pool:       Buf[T, P],
+  slots:      Buf[I32, S],
+  coarse:     Buf[T, C],
+  pts:        View[(Vec3[T], Bool), N],
+  defaultPhi: T,
+  dims:       SdfTwoLevelDims,
+  geom:       SdfTwoLevelGeom[T],
+  pose:       SdfPose[T],
 ): View[T, N] = {
   val fineDims = (dims.nx, dims.ny, dims.nz)
   val coarseDims = (dims.cnx, dims.cny, dims.cnz)
@@ -1006,8 +1009,12 @@ def sampleTwoLevelPhiView[T: Float, P, S, C, N](
   val rotT = pose.quat.toRotTranspose
   val zeroT: T = 0.0
 
-  pts.map { p =>
-    val bRaw = pose.pivot + rotT.mulVec(p - pose.cg)
+  pts.map { item =>
+    val (p, active) = item
+    if (!active) {
+      defaultPhi
+    } else {
+      val bRaw = pose.pivot + rotT.mulVec(p - pose.cg)
     val bPt = sdfFoldBodyPointPhi(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
     val uxF = (bPt.x - geom.fineOrigin.x) * invFineSp.x
     val uyF = (bPt.y - geom.fineOrigin.y) * invFineSp.y
@@ -1127,7 +1134,21 @@ def sampleTwoLevelPhiView[T: Float, P, S, C, N](
       val ext2 = ex * ex + ey * ey + ez * ez
       cwx0 * s0 + cwx1 * s1 + cwx2 * s2 + (if (ext2 > 0.0) { ext2.sqrt } else { 0.0 })
     }
+    }
   }
+}
+
+def sampleTwoLevelPhiView[T: Float, P, S, C, N](
+  pool:   Buf[T, P],
+  slots:  Buf[I32, S],
+  coarse: Buf[T, C],
+  pts:    View[Vec3[T], N],
+  dims:   SdfTwoLevelDims,
+  geom:   SdfTwoLevelGeom[T],
+  pose:   SdfPose[T],
+): View[T, N] = {
+  val zeroT: T = 0.0
+  sampleTwoLevelPhiMaskedView(pool, slots, coarse, pts.map { p => (p, true) }, zeroT, dims, geom, pose)
 }
 
 // Zero-DRAM `View[T, N]` evaluating C1 smoothstep cut-cell solid fraction `chi(phi, epsSdf)` on a two-level brick.

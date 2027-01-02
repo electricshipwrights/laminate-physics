@@ -346,7 +346,7 @@ impl<'a> Rk4CutCellSim<'a> {
                     &beta_raw, &bphi_s_raw, &self.bx, &self.by,
                     RkTup2 { _1: self.nx as i32, _2: self.ny as i32 },
                     &self.bpool, &self.bslots, &self.bcoarse,
-                    self.rk_bdims, self.rk_bgeom, rk_pose,
+                    self.rk_bdims, self.rk_bgeom, rk_pose, 0,
                 )
                 .map_err(|e| e.to_string())?
                 .to_vec();

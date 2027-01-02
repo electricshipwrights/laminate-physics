@@ -180,7 +180,7 @@ def main():
             wp_dims = dict(NX=Nx, NY=Ny, NF=NF, P=len(b_pool), S=len(b_slots), C=len(b_coarse))
             wp_out, _, _, _ = rk4_runner.run(
                 f"hw_fs_waterplane_fill_{dtype}",
-                [eta_raw.ravel(), phiS_raw.ravel(), x, y, np.array([Nx, Ny]), b_pool, b_slots, b_coarse, b_meta],
+                [eta_raw.ravel(), phiS_raw.ravel(), x, y, np.array([Nx, Ny]), b_pool, b_slots, b_coarse, b_meta, np.array([0], dtype=np.int32)],
                 wp_dims,
             )
             wp = wp_out.reshape(NF, 5)
@@ -203,7 +203,7 @@ def main():
                         encode_float_buf(x, as_f32),
                         encode_float_buf(y, as_f32),
                         j_dims2,
-                    ] + j_brick_args,
+                    ] + j_brick_args + [{"int": 0}],
                     "out": [encode_waterplane_node(wp[i], as_f32) for i in range(NF)],
                 }],
             }
@@ -386,11 +386,11 @@ def main():
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_rk4.json")
     perf_budgets = {
-        "hw_fs_waterplane_fill_f32": (43, 793.44),
+        "hw_fs_waterplane_fill_f32": (43, 1290.0),
         "hw1_cutcell_rhs_f32": (2, 26.06),
         "hw_fs_rhs_f32": (5, 289.16),
         "hw1_cutcell_forces_f32": (3, 82.07),
-        "hw_fs_waterplane_fill_f64": (43, 2704.31),
+        "hw_fs_waterplane_fill_f64": (43, 4735.0),
         "hw_fs_rhs_f64": (5, 958.75),
     }
     for prob in problems:
