@@ -569,9 +569,11 @@ def if_sdf_interp_fluid8_py(grid, dims, idx, c, cm1, cp1, off):
     c100 = xp if sx_pos else xm
     c010 = yp if sy_pos else ym
     c001 = zp if sz_pos else zm
-    ok100 = (sdf_is_p_active_py(xp) and c[12] > 0.0) if sx_pos else (sdf_is_p_active_py(xm) and xm[12] > 0.0)
-    ok010 = (sdf_is_p_active_py(yp) and c[13] > 0.0) if sy_pos else (sdf_is_p_active_py(ym) and ym[13] > 0.0)
-    ok001 = (sdf_is_p_active_py(zp) and c[14] > 0.0) if sz_pos else (sdf_is_p_active_py(zm) and zm[14] > 0.0)
+    def _same_ph(nb):
+        return (nb[0] > 0.1) if (c[0] > 0.1) else (nb[0] < 0.9)
+    ok100 = (sdf_is_p_active_py(xp) and _same_ph(xp) and c[12] > 0.0) if sx_pos else (sdf_is_p_active_py(xm) and _same_ph(xm) and xm[12] > 0.0)
+    ok010 = (sdf_is_p_active_py(yp) and _same_ph(yp) and c[13] > 0.0) if sy_pos else (sdf_is_p_active_py(ym) and _same_ph(ym) and ym[13] > 0.0)
+    ok001 = (sdf_is_p_active_py(zp) and _same_ph(zp) and c[14] > 0.0) if sz_pos else (sdf_is_p_active_py(zm) and _same_ph(zm) and zm[14] > 0.0)
 
     need_xy = off[0] != 0.0 and off[1] != 0.0
     need_xz = off[0] != 0.0 and off[2] != 0.0
@@ -585,20 +587,20 @@ def if_sdf_interp_fluid8_py(grid, dims, idx, c, cm1, cp1, off):
 
     op100_110 = (c100[13] > 0.0) if sy_pos else (c110[13] > 0.0)
     op010_110 = (c010[12] > 0.0) if sx_pos else (c110[12] > 0.0)
-    ok110 = need_xy and sdf_is_p_active_py(c110) and ((ok100 and op100_110) or (ok010 and op010_110))
+    ok110 = need_xy and sdf_is_p_active_py(c110) and _same_ph(c110) and ((ok100 and op100_110) or (ok010 and op010_110))
 
     op100_101 = (c100[14] > 0.0) if sz_pos else (c101[14] > 0.0)
     op001_101 = (c001[12] > 0.0) if sx_pos else (c101[12] > 0.0)
-    ok101 = need_xz and sdf_is_p_active_py(c101) and ((ok100 and op100_101) or (ok001 and op001_101))
+    ok101 = need_xz and sdf_is_p_active_py(c101) and _same_ph(c101) and ((ok100 and op100_101) or (ok001 and op001_101))
 
     op010_011 = (c010[14] > 0.0) if sz_pos else (c011[14] > 0.0)
     op001_011 = (c001[13] > 0.0) if sy_pos else (c011[13] > 0.0)
-    ok011 = need_yz and sdf_is_p_active_py(c011) and ((ok010 and op010_011) or (ok001 and op001_011))
+    ok011 = need_yz and sdf_is_p_active_py(c011) and _same_ph(c011) and ((ok010 and op010_011) or (ok001 and op001_011))
 
     op110_111 = (c110[14] > 0.0) if sz_pos else (c111[14] > 0.0)
     op101_111 = (c101[13] > 0.0) if sy_pos else (c111[13] > 0.0)
     op011_111 = (c011[12] > 0.0) if sx_pos else (c111[12] > 0.0)
-    ok111 = need_xyz and sdf_is_p_active_py(c111) and ((ok110 and op110_111) or (ok101 and op101_111) or (ok011 and op011_111))
+    ok111 = need_xyz and sdf_is_p_active_py(c111) and _same_ph(c111) and ((ok110 and op110_111) or (ok101 and op101_111) or (ok011 and op011_111))
 
     u_ip = gcibm_interp_fluid8_vec3_py(
         c[6:9], c100[6:9], c010[6:9], c001[6:9], c110[6:9], c101[6:9], c011[6:9], c111[6:9],

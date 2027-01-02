@@ -1157,7 +1157,9 @@ fn step_hb_foil_2dof(
         let fx_circ_full = d_raw_full * c_fl - foil_l_full * s_fl;
         let fz_circ_full = foil_l_full * c_fl + d_raw_full * s_fl;
         foil_d_full = fx_circ_full;
-        let a_fluid_foil = -(p.w_om0 * p.w_om0) * fd_sinh * wave_eta;
+        // Material vertical acceleration of the wave fluid experienced by the moving foil
+        // at encounter frequency `omega_e` (dw_wave/dt = -omega_e * omega_0 * fd_sinh * eta).
+        let a_fluid_foil = -(p.omega_e * p.w_om0) * fd_sinh * wave_eta;
         ma_foil = p.foil_am_half * p.rho_scale;
         fz_circ_half = 0.5 * fz_circ_full * p.rho_scale;
         fz_nc_vel_half = ma_foil * (a_fluid_foil + u_rel * state.wy);
@@ -1286,11 +1288,14 @@ struct HbSkContext {
     runner: SkStretchedFsiRunner,
     dims: [usize; 3],
     dx: f64,
+    x_centers: Vec<f64>,
+    dx_widths: Vec<f64>,
+    y_centers: Vec<f64>,
+    dy_widths: Vec<f64>,
+    z_centers: Vec<f64>,
+    dz_widths: Vec<f64>,
     dt: f64,
     water_depth: f64,
-    x_min: f64,
-    y_min: f64,
-    z_min: f64,
     eps_sdf: f64,
     rho_sim: f64,
     rho_scale: f64,
@@ -1311,12 +1316,83 @@ impl HbSkContext {
     fn new(rt: &Runtime, repo_root: &Path, hb: &Value) -> Result<Self, String> {
         let brick_raw = load_hb_brick(repo_root)?;
         let foil_tbl = FoilTable::from_hb_json(hb)?;
-        let dx = 0.10_f64;
+        let dx_x = 0.10_f64;
+        let dy_fine = 0.06_f64;
+        let dz_fine = 0.05_f64;
         let dt = 0.005_f64;
-        let dims = [176usize, 32, 36];
-        let water_depth = 24.0 * dx;
-        let (x_min, y_min, z_min) = (-6.55_f64, -0.05_f64, -water_depth - 0.5 * dx);
-        let eps_sdf = 0.85 * dx;
+
+        // Deep-water stretched tank (`water_depth = 4.80 m`, kh = 3.36, Fnh = 0.87 < 1 at 6 m/s)
+        // with refined waterline (`dz = 0.05 m`, H/dz = 7.2, T/dz = 4.8) and demihull beam
+        // (`dy = 0.06 m`, B_demi/dy = 6.2), avoiding shallow-water wave-drag cutoff and -19%
+        // vertical wave-orbital attenuation at the z = -1.20 m foil.
+        let nx = 176usize;
+        let x_min = -6.55_f64;
+        let x_centers: Vec<f64> = (0..nx).map(|i| x_min + (i as f64) * dx_x).collect();
+        let dx_widths = vec![dx_x; nx];
+
+        // y-axis (ny = 32): iy = 0 solid wall at y = -0.03 so symmetry face lies at exact y = 0.0,
+        // 20 uniform fine cells (0..1.20 m covering demihull y in [0.60, 1.00]), 11 stretched outer cells.
+        let mut dy_widths = Vec::with_capacity(32);
+        dy_widths.push(dy_fine); // iy = 0 wall
+        for _ in 0..20 {
+            dy_widths.push(dy_fine);
+        }
+        let mut dy_cur = dy_fine;
+        for _ in 0..11 {
+            dy_cur *= 1.18;
+            dy_widths.push(dy_cur);
+        }
+        let mut y_centers = Vec::with_capacity(dy_widths.len());
+        let mut y_face = -dy_fine;
+        for &w in &dy_widths {
+            y_centers.push(y_face + 0.5 * w);
+            y_face += w;
+        }
+        let ny = dy_widths.len();
+
+        // z-axis (nz = 42): 18 uniform fine cells spanning z in [-0.45, +0.45], 15 stretched cells
+        // downward to z = -4.80 m (+ floor wall cell iz = 0), 8 stretched cells upward (+ top lid).
+        let mut dz_down = Vec::with_capacity(15);
+        let mut dz_cur = dz_fine;
+        let mut down_sum = 0.0_f64;
+        for _ in 0..15 {
+            dz_cur *= 1.21;
+            dz_down.push(dz_cur);
+            down_sum += dz_cur;
+        }
+        let target_down = 4.35_f64; // -0.45 down to -4.80 m
+        let down_scale = target_down / down_sum;
+        for w in &mut dz_down {
+            *w *= down_scale;
+        }
+        let mut dz_up = Vec::with_capacity(8);
+        let mut dz_u = dz_fine;
+        for _ in 0..8 {
+            dz_u *= 1.22;
+            dz_up.push(dz_u);
+        }
+        let mut dz_widths = Vec::with_capacity(1 + dz_down.len() + 18 + dz_up.len());
+        dz_widths.push(*dz_down.last().unwrap()); // iz = 0 floor wall
+        for &w in dz_down.iter().rev() {
+            dz_widths.push(w);
+        }
+        for _ in 0..18 {
+            dz_widths.push(dz_fine);
+        }
+        for &w in &dz_up {
+            dz_widths.push(w);
+        }
+        let water_depth = 0.45 + target_down; // 4.80 m
+        let mut z_centers = Vec::with_capacity(dz_widths.len());
+        let mut z_face = -water_depth - dz_widths[0];
+        for &w in &dz_widths {
+            z_centers.push(z_face + 0.5 * w);
+            z_face += w;
+        }
+        let nz = dz_widths.len();
+        let dims = [nx, ny, nz];
+        let dx = dz_fine;
+        let eps_sdf = 0.65 * dz_fine;
 
         let rho_sim = 1000.0_f64;
         let rho_of = req_f64(&hb["provenance"]["fluid"], "water_rho_kg_m3")?;
@@ -1340,11 +1416,14 @@ impl HbSkContext {
             runner,
             dims,
             dx,
+            x_centers,
+            dx_widths,
+            y_centers,
+            dy_widths,
+            z_centers,
+            dz_widths,
             dt,
             water_depth,
-            x_min,
-            y_min,
-            z_min,
             eps_sdf,
             rho_sim,
             rho_scale,
@@ -1390,7 +1469,6 @@ impl HbSkContext {
 
     fn build_tank(&self, w_amp: f64, w_kx: f64, w_om0: f64, u_inf: f64) -> Vec<SkSCell> {
         let [nx, ny, nz] = self.dims;
-        let dx = self.dx;
         let h = self.water_depth;
         let k_safe = w_kx.abs().max(1.0e-4);
         let kh_safe = (k_safe * h).max(0.05);
@@ -1411,17 +1489,20 @@ impl HbSkContext {
             }
         }
 
-        let dxyz = [dx as f32; 3];
         let mut cells = Vec::with_capacity(nx * ny * nz);
         for (ix, &bx_i) in bc_x.iter().enumerate() {
-            let x = self.x_min + (ix as f64) * dx;
+            let x = self.x_centers[ix];
+            let dx_i = self.dx_widths[ix];
             let psi = w_kx * x;
             let (sp, cp) = psi.sin_cos();
             let eta = w_amp * cp + 0.5 * k_safe * w_amp * w_amp * (2.0 * cp * cp - 1.0);
             for iy in 0..ny {
-                let y = self.y_min + (iy as f64) * dx;
+                let y = self.y_centers[iy];
+                let dy_j = self.dy_widths[iy];
                 for iz in 0..nz {
-                    let z = self.z_min + (iz as f64) * dx;
+                    let z = self.z_centers[iz];
+                    let dz_k = self.dz_widths[iz];
+                    let dxyz = [dx_i as f32, dy_j as f32, dz_k as f32];
                     // Top atmosphere (-2.0) overrides sidewalls (-1.25) in lam_seakeeping
                     let bc = if iz == nz - 1 {
                         -2.0
@@ -1432,8 +1513,8 @@ impl HbSkContext {
                     };
                     let fl = if bc > -1.125 { 1.0 } else { 0.0 };
                     let sp_out = fl * (-bc).clamp(0.0, 1.0);
-                    let a_wave = (0.5 + (eta - z) / dx).clamp(0.0, 1.0);
-                    let a_calm = (0.5 - z / dx).clamp(0.0, 1.0);
+                    let a_wave = (0.5 + (eta - z) / dz_k).clamp(0.0, 1.0);
+                    let a_calm = (0.5 - z / dz_k).clamp(0.0, 1.0);
                     let alpha = ((1.0 - sp_out) * a_wave + sp_out * a_calm) * fl;
 
                     let zw = (z - eta).min(0.0);

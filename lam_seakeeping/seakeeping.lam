@@ -512,6 +512,12 @@ def skhStretchedGcibmGeom(s1, phi2) = {
   )
 }
 
+def skhSamePhase(c, nb) = {
+  val aC = c._1._1._1.re
+  val aNb = nb._1._1._1.re
+  select(aC > 0.1, aNb > 0.1, aNb < 0.9)
+}
+
 def skhInterpFluid8Cells(s1, c110, c101, c011, c111, off) = {
   val c = s1.c._1
   val xm = s1.xm._1
@@ -522,11 +528,11 @@ def skhInterpFluid8Cells(s1, c110, c101, c011, c111, off) = {
   val zp = s1.zp._1
   gcibmInterpFluid8Connected(
     c._2._2._1, c._2._2._2._2,
-    xm._2._2._1, xm._2._2._2._2, skhIsPActive(xm), xp._2._2._1, xp._2._2._2._2, skhIsPActive(xp),
-    ym._2._2._1, ym._2._2._2._2, skhIsPActive(ym), yp._2._2._1, yp._2._2._2._2, skhIsPActive(yp),
-    zm._2._2._1, zm._2._2._2._2, skhIsPActive(zm), zp._2._2._1, zp._2._2._2._2, skhIsPActive(zp),
-    c110._2._2._1, c110._2._2._2._2, skhIsPActive(c110), c101._2._2._1, c101._2._2._2._2, skhIsPActive(c101),
-    c011._2._2._1, c011._2._2._2._2, skhIsPActive(c011), c111._2._2._1, c111._2._2._2._2, skhIsPActive(c111),
+    xm._2._2._1, xm._2._2._2._2, skhIsPActive(xm) && skhSamePhase(c, xm), xp._2._2._1, xp._2._2._2._2, skhIsPActive(xp) && skhSamePhase(c, xp),
+    ym._2._2._1, ym._2._2._2._2, skhIsPActive(ym) && skhSamePhase(c, ym), yp._2._2._1, yp._2._2._2._2, skhIsPActive(yp) && skhSamePhase(c, yp),
+    zm._2._2._1, zm._2._2._2._2, skhIsPActive(zm) && skhSamePhase(c, zm), zp._2._2._1, zp._2._2._2._2, skhIsPActive(zp) && skhSamePhase(c, zp),
+    c110._2._2._1, c110._2._2._2._2, skhIsPActive(c110) && skhSamePhase(c, c110), c101._2._2._1, c101._2._2._2._2, skhIsPActive(c101) && skhSamePhase(c, c101),
+    c011._2._2._1, c011._2._2._2._2, skhIsPActive(c011) && skhSamePhase(c, c011), c111._2._2._1, c111._2._2._2._2, skhIsPActive(c111) && skhSamePhase(c, c111),
     off,
   )
 }
@@ -1037,23 +1043,27 @@ def sk6StretchedForceHybridCell(st, wallInfo, aEffC, aEffZp, cfg) = {
         0.0
       }
 
-      val dfShear = if (phi > 0.0) {
+      val xRef = cfg._2._2._1._1
+      val dfPres = Vec3(fxPres, fyPres, fzDyn + fzIface + fzBuoy + fzContact)
+      val hasPres = dfPres.x != 0.0 || dfPres.y != 0.0 || dfPres.z != 0.0
+      val dmPres = if (hasPres) (pos - xRef).cross(dfPres) else zeroV
+
+      val (dfShear, dmShear) = if (phi > 0.0) {
         val ((nHat, dArea), (uRefSp, hasNbSp)) = wallInfo
         if (dArea > 0.0) {
           val dNorm = cutWallNormalWidth(nHat, dC).max(dMin.max(1.0e-6))
           val (utNut, (_, (_, tHat))) = skhSpaldingFromProbe(phi, pos, uRefSp, hasNbSp, nHat, dArea, dNorm, muOf(alpha) / rhoC, cfg)
-          tHat * (rhoC * utNut.re.sq * dArea)
+          val dfS = tHat * (rhoC * utNut.re.sq * dArea)
+          val posSurf = pos - nHat * phi.min(dNorm)
+          (dfS, (posSurf - xRef).cross(dfS))
         } else {
-          zeroV
+          (zeroV, zeroV)
         }
       } else {
-        zeroV
+        (zeroV, zeroV)
       }
 
-      val dfVal = Vec3(fxPres, fyPres, fzDyn + fzIface + fzBuoy + fzContact) + dfShear
-      val hasForce = dfVal.x != 0.0 || dfVal.y != 0.0 || dfVal.z != 0.0
-      val dmVal = if (hasForce) (pos - cfg._2._2._1._1).cross(dfVal) else zeroV
-      (Complex(waterVol, mixKe), (dfVal, dmVal))
+      (Complex(waterVol, mixKe), (dfPres + dfShear, dmPres + dmShear))
     }
   }
 }
