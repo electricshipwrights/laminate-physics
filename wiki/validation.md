@@ -22,7 +22,7 @@ label = "Verification Mean V"
 value = "**{{scorecard.verif_mean_v}}** (n = {{scorecard.verif_n}})"
 [[infobox.rows]]
 label = "Native suites"
-value = "36 suites (`lamx validate list`)"
+value = "37 suites (`lamx validate list`)"
 [[infobox.rows]]
 label = "Full dashboard"
 value = "[Mean V Scorecard](scorecard.html)"
@@ -84,7 +84,7 @@ Instead of monolithic rung pages, evidence tables, videos, and caveats live dire
 ## 6. Running V&V suites locally
 
 ```bash
-# List all 36 native Rust V&V suites (15 fast + 21 full)
+# List all 37 native Rust V&V suites (15 fast + 22 full)
 lamx validate list
 
 # Run all fast suites with live Apple Metal GPU parity (~1.5 s)

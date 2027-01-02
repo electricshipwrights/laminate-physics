@@ -15,16 +15,16 @@ use lam_artifacts::{
 };
 use lam_cad::{CAD_GUIDE_MD, CadImportSummary, CadImporter, TessellationOptions};
 use lam_cfd::{
-    DambreakConfig, DambreakPreset, HydrofoilPolarConfig, INTERFOAM_GUIDE_MD, InterfoamSolver,
-    InterfoamTurbulence, InterfoamVofScheme, LES_GUIDE_MD, LesBodyKind, LesSdfWakeConfig,
-    LesSgsModel, LesSolver, SdfFoil3DSpec, SdfTowingTankConfig, TaylorGreenConfig,
+    HydrofoilPolarConfig, INTERFOAM_GUIDE_MD, InterfoamSolver, InterfoamTurbulence,
+    InterfoamVofScheme, LES_GUIDE_MD, LesBodyKind, LesSdfWakeConfig, LesSgsModel, LesSolver,
+    SdfFoil3DSpec, SdfTowingTankConfig,
 };
 use lam_hullwave::{
     CoupledSeakeepingConfig, CoupledStepFrame, CoupledVlmFoilSpec, FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig,
-    FoilSystemSpec, FoilVlmSolver, FoilWingSpec, ForwardPolarConfig, ForwardSteadyConfig,
+    FoilSystemSpec, FoilVlmSolver, FoilWingSpec, ForwardSteadyConfig,
     HULLWAVE_GUIDE_MD, HullPoseSpec, HullWaveOptConfig, HullwaveCoupledSolver,
     HullwaveForwardSolver, HullwaveGradSolver, HullwaveTdSolver, JonswapSeaSpec, PROP_GUIDE_MD,
-    PropEvalConfig, PropOptConfig, PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
+    PropEvalConfig, PropOptConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
     SELF_PROP_GUIDE_MD, SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec,
     TdObjectiveWeights, TdRigidSpec, TdSeakeepingConfig, TdWaveSpec, TransomMode,
     synthesize_jonswap_td_waves,
@@ -280,7 +280,7 @@ enum TopCmd {
         #[command(subcommand)]
         cmd: LesCmd,
     },
-    /// Two-phase VOF free-surface & viscous GCIBM Navier-Stokes + 3D hydrofoil polars (`lam_interfoam`).
+    /// Two-phase VOF free-surface & viscous GCIBM towing tank (`lam_interfoam`).
     Interfoam {
         #[command(subcommand)]
         cmd: InterfoamCmd,
@@ -613,56 +613,6 @@ enum HullwaveCmd {
         #[arg(long)]
         grad: bool,
     },
-    /// Sweep steady wave resistance (5-level GMG + optional M6 WLS, ITTC-57 friction & 2-DOF squat/trim) across speeds.
-    Polar {
-        /// Input format-v2 `SDFBrick` base or `.json` path.
-        brick: PathBuf,
-        /// Optional hull surface mesh (`.stl`, `.step`, `.iges`, or `.3dm`) for M6 waterline-clipped harmonic WLS & dry-transom BC.
-        #[arg(long)]
-        mesh: Option<PathBuf>,
-        /// Comma-separated forward speeds [m/s] (e.g. `1.0,1.4,1.8,2.2`).
-        #[arg(long, default_value = "1.0,1.4,1.8,2.2")]
-        speeds: String,
-        /// Solve free 2-DOF dynamic sinkage and trim equilibrium at each speed.
-        #[arg(long)]
-        free_2dof: bool,
-        /// Optional vessel mass [kg] for free 2-DOF equilibrium (defaults to calm-water hydrostatic displacement).
-        #[arg(long)]
-        mass: Option<f64>,
-        /// Horizontal grid resolution in cells per hull length (default `10`).
-        #[arg(long, default_value_t = 10)]
-        cells_per_len: usize,
-        /// Vertical grid cells in the water column (default `6`).
-        #[arg(long, default_value_t = 6)]
-        nz: usize,
-        /// Optional tank depth [m].
-        #[arg(long)]
-        depth: Option<f64>,
-        /// Optional wetted area [m^2] for ITTC-57 friction drag estimate.
-        #[arg(long)]
-        wetted_area: Option<f64>,
-        /// Optional ITTC-78 viscous form factor `1 + k` applied to friction drag (default `1.0`).
-        #[arg(long, default_value_t = 1.0)]
-        form_factor: f64,
-        /// Optional waterline length [m] for Froude & Reynolds numbers.
-        #[arg(long)]
-        length: Option<f64>,
-        /// Catamaran demihull half-spacing `s/2` [m] (`0.0` for monohull).
-        #[arg(long, default_value_t = 0.0)]
-        demihull_offset: f64,
-        /// Stern-transom ventilation BC (`auto`, `wet`, or `dry`; active when `--mesh` includes a transom).
-        #[arg(long, default_value = "auto")]
-        transom_mode: String,
-        /// Rotate brick 180 deg about `+z` so canonical `forward = -x` bricks advance along `+x`.
-        #[arg(long)]
-        yaw180: bool,
-        /// Optional output path for canonical `TableArtifact` JSON.
-        #[arg(short, long)]
-        out: Option<PathBuf>,
-        /// Optional output path for CSV table.
-        #[arg(long)]
-        csv: Option<PathBuf>,
-    },
     /// Optimize 3 smooth longitudinal hull SDF morph modes via `@grad` L-BFGS-B to minimize wave resistance.
     Opt {
         brick: PathBuf,
@@ -884,22 +834,33 @@ enum FoilCmd {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
-    /// Sweep multi-surface hydrofoil angle of attack polar (`lift`, `drag_i`, `drag_v`, `L/D`, `dMy/dalpha`, `cav_pen`).
-    Polar {
-        #[arg(long, default_value = "t-foil")]
+    /// Evaluate a 3D viscous water-tunnel hydrofoil at one angle of attack (`k-omega SST` / LES + sharp GCIBM).
+    Viscous {
+        /// Built-in foil preset (`amc-naca0009`, `helmbold-ar4`, `helmbold-ar6`).
+        #[arg(long, default_value = "amc-naca0009")]
         preset: String,
+        #[arg(long, default_value_t = 1.0e6)]
+        re: f64,
+        #[arg(long, default_value_t = 4.0, allow_hyphen_values = true)]
+        alpha_deg: f64,
+        #[arg(long, default_value_t = 24.0)]
+        cells_per_chord: f64,
+        #[arg(long, default_value_t = 5.0)]
+        transits: f64,
         #[arg(long)]
-        spec: Option<PathBuf>,
-        #[arg(long, default_value_t = 10.0)]
-        speed: f64,
-        #[arg(long, default_value_t = -2.0, allow_hyphen_values = true)]
-        alpha_min: f64,
-        #[arg(long, default_value_t = 8.0, allow_hyphen_values = true)]
-        alpha_max: f64,
-        #[arg(long, default_value_t = 11)]
-        n_alphas: usize,
-        #[arg(long, default_value_t = 0.15, allow_hyphen_values = true)]
-        x_ref: f64,
+        steps: Option<usize>,
+        /// Use wall-bounded rectilinear stretched tunnel grid (default: true; pass `--uniform` to disable).
+        #[arg(long, conflicts_with = "uniform")]
+        stretched: bool,
+        /// Disable stretched grid and use a uniform Cartesian tunnel grid.
+        #[arg(long, conflicts_with = "stretched")]
+        uniform: bool,
+        /// Turbulence model (`sst`, `les`).
+        #[arg(long, default_value = "sst")]
+        turbulence: String,
+        /// Average over 3 mirror-paired sub-cell vertical offsets `(0, -1/3, +1/3) * dz`.
+        #[arg(long)]
+        three_z_offsets: bool,
         #[arg(short, long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -925,29 +886,6 @@ enum PropCmd {
         j_adv: f64,
         #[arg(long)]
         out_spec: Option<PathBuf>,
-    },
-    /// Sweep open-water curve across `J` and fit quadratic `KT(J)`, `10KQ(J)` polynomials for `self-prop`.
-    Polar {
-        #[arg(long)]
-        preset: Option<String>,
-        #[arg(long)]
-        spec: Option<PathBuf>,
-        #[arg(long, default_value_t = 0.25)]
-        diam: f64,
-        #[arg(long, default_value_t = 5)]
-        blades: usize,
-        #[arg(long, default_value_t = 15.0)]
-        rps: f64,
-        #[arg(long, default_value_t = 0.40)]
-        j_min: f64,
-        #[arg(long, default_value_t = 1.20)]
-        j_max: f64,
-        #[arg(long, default_value_t = 9)]
-        n_points: usize,
-        #[arg(short, long)]
-        out: Option<PathBuf>,
-        #[arg(long)]
-        csv: Option<PathBuf>,
     },
     /// Optimize radial blade `pitch_d` (and optional `camber_c`) via `@grad` L-BFGS-B at target `KT`.
     Opt {
@@ -1001,7 +939,7 @@ enum SelfPropCmd {
         /// Input bare-hull resistance polar `.table.json` (`u_mps` + `r_total_n` or `r_wave_n`).
         #[arg(long)]
         polar: PathBuf,
-        /// Optional open-water propeller `.table.json` from `lamx prop polar` (defaults to Wageningen B4-70).
+        /// Optional open-water propeller `.table.json` from a `sweep` over `prop.eval` (defaults to Wageningen B4-70).
         #[arg(long)]
         prop_table: Option<PathBuf>,
         #[arg(long, default_value_t = 0.25)]
@@ -1356,30 +1294,6 @@ enum SeakeepingCmd {
 
 #[derive(Subcommand)]
 enum LesCmd {
-    /// Run 3D periodic Taylor-Green vortex decay (`les4_d3q19_les_step` + `les5_flow_diagnostics`).
-    Tgv {
-        #[arg(long, default_value_t = 32)]
-        nx: usize,
-        #[arg(long, default_value_t = 0.08)]
-        u0: f64,
-        #[arg(long, default_value_t = 1600.0)]
-        re: f64,
-        /// Subgrid-scale model (`vreman`, `wale`, `none`).
-        #[arg(long, default_value = "vreman")]
-        sgs: String,
-        #[arg(long, default_value_t = 40)]
-        steps: usize,
-        #[arg(long, default_value_t = 5)]
-        diag_every: usize,
-        #[arg(short, long)]
-        out: Option<PathBuf>,
-        #[arg(long)]
-        csv: Option<PathBuf>,
-        #[arg(long)]
-        vtr: Option<PathBuf>,
-        #[arg(long)]
-        field_out: Option<PathBuf>,
-    },
     /// Run 3D curved-wall SDF submerged wake (`les0_sdf_two_level_{geom,craft_geom}` + `les4_sdf_d3q19_les_step`).
     Wake {
         /// Optional input format-v2 `SDFBrick` path.
@@ -1415,61 +1329,6 @@ enum LesCmd {
 
 #[derive(Subcommand)]
 enum InterfoamCmd {
-    /// Run axis-aligned two-phase VOF dam-break / falling-block (`if5_sdf_stretched_plic_vof_vel_step` + `if4_sdf_stretched_prgh_mg`).
-    Dambreak {
-        /// Preset (`marin`, `falling-block`).
-        #[arg(long, default_value = "marin")]
-        preset: String,
-        #[arg(long, default_value_t = 0.05)]
-        dx: f64,
-        #[arg(long)]
-        dt: Option<f64>,
-        #[arg(long, default_value_t = 20)]
-        steps: usize,
-        #[arg(short, long)]
-        out: Option<PathBuf>,
-        #[arg(long)]
-        csv: Option<PathBuf>,
-        #[arg(long)]
-        vtr: Option<PathBuf>,
-        #[arg(long)]
-        field_out: Option<PathBuf>,
-        #[arg(long)]
-        wave_out: Option<PathBuf>,
-        #[arg(long)]
-        iso_stl: Option<PathBuf>,
-        /// Capture & render a frame every `N` CFD steps.
-        #[arg(long, default_value_t = 2)]
-        frame_every: usize,
-        /// Playback frame rate for `--apng` / `--mp4`.
-        #[arg(long, default_value_t = 15)]
-        fps: u32,
-        #[arg(long, default_value_t = 640)]
-        video_width: u32,
-        #[arg(long, default_value = "alpha")]
-        slice_field: String,
-        #[arg(long, default_value = "y")]
-        slice_axis: String,
-        #[arg(long, allow_hyphen_values = true)]
-        slice_coord: Option<f64>,
-        /// Write pure-Rust Animated PNG (zero external dependencies).
-        #[arg(long)]
-        apng: Option<PathBuf>,
-        /// Write H.264 `.mp4` video (pipes RGB24 frames to `ffmpeg` on `PATH`).
-        #[arg(long)]
-        mp4: Option<PathBuf>,
-        /// Write multi-frame keyframe contact-sheet PNG (ideal for side-by-side Rex pane preview).
-        #[arg(long)]
-        storyboard: Option<PathBuf>,
-        /// Write numbered `frame_0000.png` sequence into this directory.
-        #[arg(long)]
-        frames_dir: Option<PathBuf>,
-        /// Save per-frame `.field.json` / `.wave.json` + `sequence.json` snapshots for offline re-rendering.
-        #[arg(long)]
-        snapshots_dir: Option<PathBuf>,
-        #[command(flatten)]
-        live_serve: LiveServeArgs,
-    },
     /// Run sharp-GCIBM SDF two-phase viscous towing tank (`if0_sdf_*` + `k-omega SST` + 5-level MG + MYC-PLIC).
     Tank {
         #[arg(long)]
@@ -1551,39 +1410,6 @@ enum InterfoamCmd {
         snapshots_dir: Option<PathBuf>,
         #[command(flatten)]
         live_serve: LiveServeArgs,
-    },
-    /// Sweep 3D water-tunnel viscous hydrofoil angle-of-attack polar (`CL`, `CD_p`, `CD_v`, `CD+disk`, `CM` vs Zarruk et al. 2014).
-    #[command(name = "foil-polar")]
-    FoilPolar {
-        /// Built-in foil preset (`amc-naca0009`, `helmbold-ar4`, `helmbold-ar6`).
-        #[arg(long, default_value = "amc-naca0009")]
-        preset: String,
-        #[arg(long, default_value_t = 1.0e6)]
-        re: f64,
-        #[arg(long, default_value = "0,2,4,6", allow_hyphen_values = true)]
-        alphas: String,
-        #[arg(long, default_value_t = 24.0)]
-        cells_per_chord: f64,
-        #[arg(long, default_value_t = 5.0)]
-        transits: f64,
-        #[arg(long)]
-        steps: Option<usize>,
-        /// Use wall-bounded rectilinear stretched tunnel grid (default: true; pass `--uniform` to disable).
-        #[arg(long, conflicts_with = "uniform")]
-        stretched: bool,
-        /// Disable stretched grid and use a uniform Cartesian tunnel grid.
-        #[arg(long, conflicts_with = "stretched")]
-        uniform: bool,
-        /// Turbulence model (`sst`, `les`).
-        #[arg(long, default_value = "sst")]
-        turbulence: String,
-        /// Average over 3 mirror-paired sub-cell vertical offsets `(0, -1/3, +1/3) * dz`.
-        #[arg(long)]
-        three_z_offsets: bool,
-        #[arg(short, long)]
-        out: Option<PathBuf>,
-        #[arg(long)]
-        csv: Option<PathBuf>,
     },
 }
 
@@ -1917,18 +1743,18 @@ fn run(cli: Cli) -> Result<(), String> {
         TopCmd::List => {
             let rt = Runtime::new(cli.backend.resolve(true)).map_err(|e| e.to_string())?;
             let domains = vec![
-                json!({"domain": "run", "commands": ["<workflow.toml>", "--dry-run"], "summary": "Single-process TOML workflow runner with in-memory $step_id chaining"}),
+                json!({"domain": "run", "commands": ["<workflow.toml>", "--dry-run"], "summary": "Single-process TOML workflow runner with in-memory $step_id chaining and generic `sweep`"}),
                 json!({"domain": "cad", "commands": ["import"], "summary": "Pure-Rust STEP, IGES & Rhino 3DM B-Rep/NURBS importer, tessellator & shell healer"}),
                 json!({"domain": "hull", "commands": ["presets", "solve"], "summary": "Variational bicubic B-spline hull CAD -> watertight STL, stations & direct SDFBrick"}),
                 json!({"domain": "sdf", "commands": ["bake", "inspect"], "summary": "GPU/CPU closed triangle-mesh to format-v2 two-level SDFBrick baker & sampler"}),
                 json!({"domain": "hydro", "commands": ["preset", "eval", "eq", "gz", "opt"], "summary": "Watertight mesh SE(3) hydrostatics, 2-DOF equilibrium, GZ curves & @grad shape optimization"}),
-                json!({"domain": "hullwave", "commands": ["steady", "polar", "opt", "seakeeping"], "summary": "Forward Metal/CPU 5-level GMG + M6 WLS & dry-transom steady wave drag, polars & 6-DOF RK4 seakeeping (with M7 VLM foils), plus @grad shape opt & Revolve seakeeping adjoint"}),
-                json!({"domain": "foil", "commands": ["eval", "opt", "polar"], "summary": "Differentiable 3D hydrofoil & multi-surface T-foil vortex-lattice + @grad twist optimization"}),
-                json!({"domain": "prop", "commands": ["eval", "polar", "opt", "mesh"], "summary": "Differentiable propeller VLM, @grad blade optimization & watertight 5-face blade STL CAD"}),
-                json!({"domain": "self-prop", "commands": ["solve"], "summary": "ITTC-78 nonlinear hull self-propulsion operating curve & Hough-Ordway actuator disk"}),
+                json!({"domain": "hullwave", "commands": ["steady", "opt", "seakeeping"], "summary": "Forward Metal/CPU 5-level GMG + M6 WLS & dry-transom steady wave drag & 6-DOF RK4 seakeeping (with M7 VLM foils), plus @grad shape opt & Revolve seakeeping adjoint"}),
+                json!({"domain": "interfoam", "commands": ["tank"], "summary": "Two-phase VOF free-surface & viscous GCIBM towing tank (k-omega SST / LES / MYC-PLIC / 5-level MG)"}),
                 json!({"domain": "seakeeping", "commands": ["rao", "irregular", "strip-opt", "roll-opt", "tank", "multifidelity"], "summary": "6-DOF STF strip RAOs, JONSWAP irregular seas, @grad roll co-design, Stage-2 hybrid tank & HullWave->VOF multifidelity"}),
-                json!({"domain": "les", "commands": ["tgv", "wake"], "summary": "Single-phase 3D D3Q19 Lattice-Boltzmann LES for wakes & Taylor-Green vortex decay"}),
-                json!({"domain": "interfoam", "commands": ["dambreak", "tank", "foil-polar"], "summary": "Two-phase VOF free-surface & viscous GCIBM Navier-Stokes (k-omega SST / LES / MYC-PLIC / AMC foil polars)"}),
+                json!({"domain": "foil", "commands": ["eval", "opt", "viscous"], "summary": "Appendages: 3D hydrofoil & T-foil VLM, @grad twist optimization & 3D viscous water-tunnel SST/LES"}),
+                json!({"domain": "prop", "commands": ["eval", "opt", "mesh"], "summary": "Propulsion: differentiable propeller VLM, @grad blade optimization & watertight 5-face blade STL CAD"}),
+                json!({"domain": "self-prop", "commands": ["solve"], "summary": "Propulsion: ITTC-78 nonlinear hull self-propulsion operating curve & Hough-Ordway actuator disk"}),
+                json!({"domain": "les", "commands": ["wake"], "summary": "Appendages & submerged wakes: single-phase 3D D3Q19 Lattice-Boltzmann LES curved-wall wakes"}),
                 json!({"domain": "validate", "commands": ["list", "run", "all"], "summary": "Native Rust empirical & analytical validation runners (scorecard JSON + Metal parity)"}),
                 json!({"domain": "render", "commands": ["sdf", "slice", "wave", "isosurface", "sequence"], "summary": "Headless cross-platform GPU/CPU 3D SDF+wave raymarching, 2D CFD slices, wave heatmaps, Surface Nets STL & snapshot-sequence animations"}),
                 json!({"domain": "serve", "commands": ["<dir|artifact>", "--compare", "--tailscale", "--port", "--brick", "--serve"], "summary": "Live remote HTML + SSE visual server (standalone or in-process --serve) for 3D SDF orbit, side-by-side compare, @grad adjoint, 2D CFD slices, wave maps & linked plots over Tailscale or SSH"}),
@@ -2039,11 +1865,9 @@ fn run(cli: Cli) -> Result<(), String> {
                 "strip-vessel",
                 "irregular-sea",
                 "roll-opt",
-                "les-tgv",
                 "les-wake",
-                "dambreak",
                 "interfoam-tank",
-                "hydrofoil-polar",
+                "foil-viscous",
                 "sdf-foil3d",
                 "validate-outcome",
                 "sdf-render",
@@ -2096,11 +1920,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 "strip-vessel" => serde_json::to_value(schema_for!(StripVesselSpec)),
                 "irregular-sea" => serde_json::to_value(schema_for!(IrregularSeaConfig)),
                 "roll-opt" => serde_json::to_value(schema_for!(RollOptConfig)),
-                "les-tgv" => serde_json::to_value(schema_for!(TaylorGreenConfig)),
                 "les-wake" => serde_json::to_value(schema_for!(LesSdfWakeConfig)),
-                "dambreak" => serde_json::to_value(schema_for!(DambreakConfig)),
                 "interfoam-tank" => serde_json::to_value(schema_for!(SdfTowingTankConfig)),
-                "hydrofoil-polar" => serde_json::to_value(schema_for!(HydrofoilPolarConfig)),
+                "foil-viscous" => {
+                    let wf = serde_json::to_value(schema_for!(WorkflowSpec))
+                        .map_err(|e| e.to_string())?;
+                    return emit_workflow_op_schema(&wf, "foil.viscous");
+                }
                 "sdf-foil3d" => serde_json::to_value(schema_for!(SdfFoil3DSpec)),
                 "validate-outcome" => serde_json::to_value(schema_for!(SuiteOutcome)),
                 "sdf-render" => serde_json::to_value(schema_for!(SdfRenderOptions)),
@@ -3836,86 +3662,6 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
             }
         }
 
-        HullwaveCmd::Polar {
-            brick,
-            mesh,
-            speeds,
-            free_2dof,
-            mass,
-            cells_per_len,
-            nz,
-            depth,
-            wetted_area,
-            form_factor,
-            length,
-            demihull_offset,
-            transom_mode,
-            yaw180,
-            out,
-            csv,
-        } => {
-            let tmode: TransomMode = transom_mode.parse()?;
-            let mesh_art = match &mesh {
-                Some(mp) => Some(load_mesh_or_cad(mp)?),
-                None => None,
-            };
-            let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
-            let solver = HullwaveForwardSolver::new(&rt)?;
-            let art = SdfBrickArtifact::read_laminate(&brick)?;
-            let tank = TankGridSpec::auto_for_brick_with_offset(
-                &art,
-                cells_per_len,
-                nz,
-                depth,
-                demihull_offset,
-            );
-            let spd_vec = parse_csv_f64(&speeds)?;
-            let (summary, table) = solver.sweep_speed_polar(
-                &tank,
-                &art,
-                mesh_art.as_ref(),
-                &ForwardPolarConfig {
-                    speeds: spd_vec,
-                    base: ForwardSteadyConfig {
-                        steady: SteadyWaveConfig {
-                            free_2dof,
-                            mass_kg: mass,
-                            wetted_area_m2: wetted_area,
-                            waterline_length_m: length,
-                            pose: HullPoseSpec {
-                                demihull_offset,
-                                yaw180,
-                                ..HullPoseSpec::default()
-                            },
-                            ..SteadyWaveConfig::default()
-                        },
-                        transom_mode: tmode,
-                        form_factor_1pk: form_factor,
-                        ..ForwardSteadyConfig::default()
-                    },
-                },
-            )?;
-            save_table_files(&table, out.as_deref(), csv.as_deref())?;
-            if json_mode {
-                emit_json(&json!({
-                    "summary": summary,
-                    "table_json": out,
-                    "csv": csv,
-                    "rows": table.rows,
-                }))
-            } else {
-                println!(
-                    "Hullwave Resistance Polar ({}) — {} speeds, peak Rw={:.3} N, max Rt={:.3} N, max P_E={:.1} W",
-                    summary.backend,
-                    summary.n_speeds,
-                    summary.peak_wave_drag_n,
-                    summary.max_total_drag_n,
-                    summary.max_eff_power_w
-                );
-                Ok(())
-            }
-        }
-
         HullwaveCmd::Opt {
             brick,
             speed,
@@ -4083,9 +3829,63 @@ fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Resul
 }
 
 fn run_foil(backend: BackendArg, json_mode: bool, cmd: FoilCmd) -> Result<(), String> {
+    if let FoilCmd::Viscous {
+        preset,
+        re,
+        alpha_deg,
+        cells_per_chord,
+        transits,
+        steps,
+        stretched,
+        uniform,
+        turbulence,
+        three_z_offsets,
+        out,
+        csv,
+    } = cmd
+    {
+        let _ = stretched;
+        let use_stretched = !uniform;
+        let turb = parse_if_turb(&turbulence)?;
+        let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
+        let solver = InterfoamSolver::new(&rt)?;
+        let (summary, tbl) = solver.run_hydrofoil_polar(&HydrofoilPolarConfig {
+            preset,
+            custom_foil: None,
+            reynolds: re,
+            alphas_deg: vec![alpha_deg],
+            stretched: use_stretched,
+            turbulence: turb,
+            cells_per_chord,
+            transits,
+            steps_override: steps,
+            three_z_offsets,
+        })?;
+        save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
+        if json_mode {
+            return emit_json(&json!({
+                "point": summary.points.first(),
+                "summary": summary,
+                "table_json": out,
+                "csv": csv,
+            }));
+        }
+        println!(
+            "3D Viscous Hydrofoil `{}` ({}, Re={:.2e}, {:?}, {} steps):",
+            summary.preset, summary.backend, summary.reynolds, summary.dims, summary.steps_per_alpha
+        );
+        if let Some(p) = summary.points.first() {
+            println!(
+                "  alpha={:+5.1} deg: CL={:+.4}, CD+disk={:.4} (Cp={:.4}+Cv={:.4}), CM={:+.4}",
+                p.alpha_deg, p.cl, p.cd_plus_disk, p.cd_pressure, p.cd_viscous, p.cm
+            );
+        }
+        return Ok(());
+    }
     let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
     let solver = FoilVlmSolver::new(&rt)?;
     match cmd {
+        FoilCmd::Viscous { .. } => unreachable!(),
         FoilCmd::Eval {
             preset,
             spec,
@@ -4243,62 +4043,6 @@ fn run_foil(backend: BackendArg, json_mode: bool, cmd: FoilCmd) -> Result<(), St
                 Ok(())
             }
         }
-
-        FoilCmd::Polar {
-            preset,
-            spec,
-            speed,
-            alpha_min,
-            alpha_max,
-            n_alphas,
-            x_ref,
-            out,
-            csv,
-        } => {
-            let sys = if let Some(p) = spec {
-                let w = FoilWingSpec::load_json(&p)?;
-                FoilSystemSpec::from_wing(&w, 0.12)?
-            } else {
-                match preset.as_str() {
-                    "rectangular" => {
-                        let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
-                        FoilSystemSpec::from_wing(&w, 0.12)?
-                    }
-                    "t-foil" | "t_foil" => {
-                        FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
-                    }
-                    other => {
-                        return Err(format!(
-                            "unknown foil preset `{other}` (expected `t-foil` or `rectangular`)"
-                        ));
-                    }
-                }
-            };
-            let flow = FoilFlowConfig {
-                u_inf: speed,
-                x_ref,
-                ..FoilFlowConfig::default()
-            };
-            let table = solver.sweep_multifoil_polar(&sys, &flow, alpha_min, alpha_max, n_alphas)?;
-            save_table_files(&table, out.as_deref(), csv.as_deref())?;
-            if json_mode {
-                emit_json(&json!({
-                    "summary": table.summary,
-                    "table_json": out,
-                    "csv": csv,
-                    "rows": table.rows,
-                }))
-            } else {
-                println!(
-                    "Hydrofoil Polar `{}` — {} alphas, max L/D = {:.2} @ {:.2} deg",
-                    sys.name,
-                    table.rows.len(),
-                    table.summary.get("max_l_over_d").copied().unwrap_or(0.0),
-                    table.summary.get("best_alpha_deg").copied().unwrap_or(0.0)
-                );
-                Ok(())
-            }
-        }
     }
 }
 
@@ -4319,63 +4063,23 @@ fn run_prop(backend: BackendArg, json_mode: bool, cmd: PropCmd) -> Result<(), St
             if let Some(p) = &out_spec {
                 prop_spec.save_json(p)?;
             }
-            let m = solver.eval_open_water(
-                &prop_spec,
-                &PropEvalConfig {
-                    n_rps: rps,
-                    j_adv,
-                    ..PropEvalConfig::default()
-                },
-            )?;
+            let eval_cfg = PropEvalConfig {
+                n_rps: rps,
+                j_adv,
+                ..PropEvalConfig::default()
+            };
+            let m = solver.eval_open_water(&prop_spec, &eval_cfg)?;
             if json_mode {
-                emit_json(&m)
+                let mut v = serde_json::to_value(&m).map_err(|e| e.to_string())?;
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("diam_m".to_string(), json!(prop_spec.diam_m));
+                    obj.insert("rho".to_string(), json!(eval_cfg.rho));
+                }
+                emit_json(&v)
             } else {
                 println!(
                     "Propeller `{}` ({}) @ J={:.3}, n={:.1} rps: KT={:.4}, 10KQ={:.4}, eta_O={:.4}, T={:.2} N, Q={:.2} N*m",
                     prop_spec.name, m.backend, m.j_adv, rps, m.kt, m.kq10, m.eta_o, m.thrust_n, m.torque_nm
-                );
-                Ok(())
-            }
-        }
-
-        PropCmd::Polar {
-            preset,
-            spec,
-            diam,
-            blades,
-            rps,
-            j_min,
-            j_max,
-            n_points,
-            out,
-            csv,
-        } => {
-            let prop_spec = resolve_prop_spec(preset.as_deref(), spec.as_deref(), diam, blades)?;
-            let (summary, table) = solver.sweep_open_water_curve(
-                &prop_spec,
-                &PropPolarConfig {
-                    j_min,
-                    j_max,
-                    n_points,
-                    eta_shaft: 0.98,
-                    eval: PropEvalConfig {
-                        n_rps: rps,
-                        ..PropEvalConfig::default()
-                    },
-                },
-            )?;
-            save_table_files(&table, out.as_deref(), csv.as_deref())?;
-            if json_mode {
-                emit_json(&json!({
-                    "summary": summary,
-                    "table_json": out,
-                    "csv": csv,
-                    "rows": table.rows,
-                }))
-            } else {
-                println!(
-                    "Propeller Open-Water Polar `{}` ({}) — peak eta_O={:.4} @ J={:.3} (AE/A0={:.3})",
-                    prop_spec.name, summary.backend, summary.peak_eta_o, summary.best_j, summary.ae_a0
                 );
                 Ok(())
             }
@@ -4498,7 +4202,7 @@ fn run_self_prop(backend: BackendArg, json_mode: bool, cmd: SelfPropCmd) -> Resu
             )?;
             let curve = if let Some(pt) = &prop_table {
                 let pt_art = TableArtifact::load_json(pt)?;
-                PropQuadraticCurve::from_prop_table(&pt_art)?
+                PropQuadraticCurve::from_prop_table_with_defaults(&pt_art, diam, rho)?
             } else {
                 PropQuadraticCurve::wageningen_b4_70(diam, rho)
             };
@@ -5606,60 +5310,6 @@ fn run_les(backend: BackendArg, json_mode: bool, cmd: LesCmd) -> Result<(), Stri
     let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
     let solver = LesSolver::new(&rt)?;
     match cmd {
-        LesCmd::Tgv {
-            nx,
-            u0,
-            re,
-            sgs,
-            steps,
-            diag_every,
-            out,
-            csv,
-            vtr,
-            field_out,
-        } => {
-            let sgs_model = parse_les_sgs(&sgs)?;
-            let cfg = TaylorGreenConfig {
-                nx,
-                u0,
-                reynolds: re,
-                sgs: sgs_model,
-                sigma_hrr: 0.98,
-                steps,
-                diag_every,
-            };
-            let (summary, tbl, exports) = if vtr.is_some() || field_out.is_some() {
-                let (s, t, vf) = solver.run_taylor_green_vortex_with_field(&cfg)?;
-                let ex = export_volume_field(
-                    &vf,
-                    None,
-                    0.0,
-                    vtr.as_deref(),
-                    field_out.as_deref(),
-                    None,
-                    None,
-                )?;
-                (s, t, Some(ex))
-            } else {
-                let (s, t) = solver.run_taylor_green_vortex(&cfg)?;
-                (s, t, None)
-            };
-            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
-            if json_mode {
-                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv, "exports": exports }))
-            } else {
-                println!(
-                    "D3Q19 LES Taylor-Green Vortex ({}, {}^3, {} steps): KE {:.5} -> {:.5}, dM/M={:.2e}",
-                    summary.backend,
-                    summary.dims[0],
-                    summary.steps,
-                    summary.initial_ke,
-                    summary.final_ke,
-                    summary.mass_drift_rel
-                );
-                Ok(())
-            }
-        }
         LesCmd::Wake {
             brick,
             preset,
@@ -5746,160 +5396,6 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
     let rt = Runtime::new(backend.resolve(true)).map_err(|e| e.to_string())?;
     let solver = InterfoamSolver::new(&rt)?;
     match cmd {
-        InterfoamCmd::Dambreak {
-            preset,
-            dx,
-            dt,
-            steps,
-            out,
-            csv,
-            vtr,
-            field_out,
-            wave_out,
-            iso_stl,
-            frame_every,
-            fps,
-            video_width,
-            slice_field,
-            slice_axis,
-            slice_coord,
-            apng,
-            mp4,
-            storyboard,
-            frames_dir,
-            snapshots_dir,
-            live_serve,
-        } => {
-            let p = match preset.to_ascii_lowercase().as_str() {
-                "marin" => DambreakPreset::Marin,
-                "falling-block" | "falling_block" => DambreakPreset::FallingBlock,
-                other => {
-                    return Err(format!(
-                        "unknown dambreak preset `{other}` (expected `marin` or `falling-block`)"
-                    ));
-                }
-            };
-            let cfg = DambreakConfig {
-                preset: p,
-                dx,
-                dt,
-                steps,
-                diag_every: (steps / 4).max(1),
-            };
-            let vid_cfg = make_video_cfg(fps, apng, mp4, storyboard, frames_dir);
-            let live = live_serve.maybe_start(
-                format!("interfoam dambreak ({preset}, {steps} steps)"),
-                backend,
-                json_mode,
-            )?;
-            if let Some(ref ls) = live {
-                ls.set_status("running", format!("InterFoam dambreak ({preset})"), 0, Some(steps));
-            }
-            let want_video = vid_cfg.any_enabled();
-            let want_frames = want_video || snapshots_dir.is_some() || live.is_some();
-            let want_field =
-                vtr.is_some() || field_out.is_some() || wave_out.is_some() || iso_stl.is_some();
-            let dambreak_res = (|| -> Result<_, String> {
-                let (summary, tbl, exports, video_summary, snap_summary) = if want_frames {
-                let slice_opts = SliceRenderOptions {
-                    field: slice_field,
-                    axis: slice_axis.parse::<SliceAxis>()?,
-                    coord: slice_coord,
-                    width: video_width,
-                    ..SliceRenderOptions::default()
-                };
-                let mut sink = FrameCaptureSink::new(
-                    FrameLayout::Slice2d,
-                    None,
-                    None,
-                    SdfRenderOptions::default(),
-                    slice_opts,
-                    Some(vid_cfg),
-                    snapshots_dir,
-                    live.as_ref(),
-                )?;
-                let (s, t, vf) = solver.run_dambreak_with_frames(&cfg, frame_every, |snap| {
-                    sink.push_field_frame(
-                        snap.step,
-                        snap.t_s,
-                        snap.z_ref,
-                        [0.0; 3],
-                        0.0,
-                        &snap.field,
-                        snap.wave.as_ref(),
-                    )
-                })?;
-                let (vid_sum, snap_sum) = sink.finish()?;
-                let ex = export_volume_field_if_requested(
-                    want_field,
-                    &vf,
-                    None,
-                    0.0,
-                    vtr.as_deref(),
-                    field_out.as_deref(),
-                    wave_out.as_deref(),
-                    iso_stl.as_deref(),
-                )?;
-                (s, t, ex, vid_sum, snap_sum)
-            } else if want_field {
-                let (s, t, vf) = solver.run_dambreak_with_field(&cfg)?;
-                let ex = export_volume_field(
-                    &vf,
-                    None,
-                    0.0,
-                    vtr.as_deref(),
-                    field_out.as_deref(),
-                    wave_out.as_deref(),
-                    iso_stl.as_deref(),
-                )?;
-                (s, t, Some(ex), None, None)
-            } else {
-                let (s, t) = solver.run_dambreak(&cfg)?;
-                (s, t, None, None, None)
-            };
-                Ok((summary, tbl, exports, video_summary, snap_summary))
-            })();
-            let (summary, tbl, exports, video_summary, snap_summary) = match dambreak_res {
-                Ok(v) => v,
-                Err(e) => {
-                    if let Some(ls) = live {
-                        ls.finish_err(&e);
-                    }
-                    return Err(e);
-                }
-            };
-            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
-            if let Some(ref ls) = live {
-                ls.set_table("dambreak.table.json", tbl.clone());
-            }
-            let out_res = if json_mode {
-                emit_json(&json!({
-                    "summary": summary,
-                    "table_json": out,
-                    "csv": csv,
-                    "exports": exports,
-                    "video": video_summary,
-                    "snapshots": snap_summary,
-                }))
-            } else {
-                println!(
-                    "InterFoam MYC-PLIC Dam-Break ({}, {:?}, {} steps): Vol={:.5} m^3 (drift {:.3}%), Fx={:.2} N, pz={:.4} kg*m/s",
-                    summary.backend,
-                    summary.dims,
-                    summary.steps,
-                    summary.final_water_vol_m3,
-                    summary.vol_drift_pct,
-                    summary.final_fx_n,
-                    summary.final_pz_kg_mps
-                );
-                print_video_and_snapshots(video_summary.as_ref(), snap_summary.as_ref());
-                Ok(())
-            };
-            if let Some(ls) = live {
-                ls.finish(format!("InterFoam dambreak complete ({} steps)", summary.steps));
-            }
-            out_res
-        }
         InterfoamCmd::Tank {
             brick,
             preset,
@@ -6131,65 +5627,6 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 ls.finish(format!("InterFoam tank complete ({} steps)", summary.steps));
             }
             out_res
-        }
-        InterfoamCmd::FoilPolar {
-            preset,
-            re,
-            alphas,
-            cells_per_chord,
-            transits,
-            steps,
-            stretched,
-            uniform,
-            turbulence,
-            three_z_offsets,
-            out,
-            csv,
-        } => {
-            let _ = stretched;
-            let use_stretched = !uniform;
-            let turb = parse_if_turb(&turbulence)?;
-            let alphas_deg: Vec<f64> = alphas
-                .split(',')
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| {
-                    s.trim()
-                        .parse::<f64>()
-                        .map_err(|e| format!("invalid alpha `{s}`: {e}"))
-                })
-                .collect::<Result<_, _>>()?;
-            let (summary, tbl) = solver.run_hydrofoil_polar(&HydrofoilPolarConfig {
-                preset,
-                custom_foil: None,
-                reynolds: re,
-                alphas_deg,
-                stretched: use_stretched,
-                turbulence: turb,
-                cells_per_chord,
-                transits,
-                steps_override: steps,
-                three_z_offsets,
-            })?;
-            save_table_files(&tbl, out.as_deref(), csv.as_deref())?;
-            if json_mode {
-                emit_json(&json!({ "summary": summary, "table_json": out, "csv": csv }))
-            } else {
-                println!(
-                    "InterFoam 3D Hydrofoil Polar `{}` ({}, Re={:.2e}, {:?}, {} steps/alpha):",
-                    summary.preset,
-                    summary.backend,
-                    summary.reynolds,
-                    summary.dims,
-                    summary.steps_per_alpha
-                );
-                for p in &summary.points {
-                    println!(
-                        "  alpha={:+5.1} deg: CL={:+.4}, CD+disk={:.4} (Cp={:.4}+Cv={:.4}), CM={:+.4}",
-                        p.alpha_deg, p.cl, p.cd_plus_disk, p.cd_pressure, p.cd_viscous, p.cm
-                    );
-                }
-                Ok(())
-            }
         }
     }
 }

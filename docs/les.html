@@ -65,11 +65,11 @@
 <div class="infobox-title">Single-Phase LES</div>
 <div class="infobox-sub">Tier 2 · Single-Phase Lattice-Boltzmann LES</div>
 <table><tbody>
-<tr><th scope="row">CLI commands</th><td><code>lamx les tgv</code>, <code>lamx les wake</code></td></tr>
+<tr><th scope="row">CLI commands</th><td><code>lamx les wake</code> (validation: <code>lamx validate run les_tgv</code>)</td></tr>
 <tr><th scope="row">Backends</th><td>Apple Metal GPU, C99 CPU</td></tr>
 <tr><th scope="row">Discretization</th><td>D3Q19 HRR LBM + Vreman / WALE SGS</td></tr>
 <tr><th scope="row">Geometry</th><td><a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a>, analytic 3D hydrofoils</td></tr>
-<tr><th scope="row">Typical runtime</th><td>~0.5 s GPU (<code>les.wake</code> / <code>les.tgv</code>)</td></tr>
+<tr><th scope="row">Typical runtime</th><td>~0.5 s GPU (<code>les.wake</code>)</td></tr>
 <tr><th scope="row">V&amp;V status</th><td>Code &amp; Solution Verif. (<code>les_tgv</code> DNS + 3-grid GCI); no foil EFD yet</td></tr>
 <tr><th scope="row">Sources</th><td><code>lam_les/les.lay</code>, <code>stdlib/lbm.lam</code></td></tr>
 </tbody></table>
@@ -78,8 +78,8 @@
       <p><strong>Single-Phase LES</strong> (<code>lamx les</code>) is Laminate Physics's Tier-2 eddy-resolving incompressible viscous solver for submerged wakes and turbulent vortex decay without a free surface. It implements a 3D <code>D3Q19</code> Hybrid Recursive Regularized (HRR) Lattice-Boltzmann Method (<code>σ_hrr = 0.98</code>) with switchable <strong>Vreman (2004)</strong> and <strong>WALE (Nicoud &amp; Ducros 1999)</strong> subgrid-scale eddy-viscosity closures (<code>stdlib/turbulence.lam</code>)<sup class="reference" id="cite-ref-1"><a href="#cite-note-1">[1]</a></sup>.</p>
 <h2 id="commands-and-capabilities">Commands and capabilities <a class="anchor-link" href="#commands-and-capabilities" aria-label="Link to section">#</a></h2>
 <ul>
-<li><strong><code>lamx les tgv</code>:</strong> Runs 3D periodic Taylor–Green vortex breakdown at <em>Re</em> = 1,600 with Vreman or WALE SGS and optional ParaView <code>.vtr</code> export (<code>--vtr</code>).</li>
 <li><strong><code>lamx les wake</code>:</strong> Simulates 3D turbulent wakes behind a format-v2 <a class="wikilink" href="sdf-brick.html" data-wiki-slug="sdf-brick">SDFBrick</a> hull or analytic 3D hydrofoils using Bouzidi interpolated bounce-back and a passive Spalding wall-law Navier-slip cap.</li>
+<li><strong><code>lamx validate run les_tgv</code>:</strong> Runs the 3D periodic Taylor–Green vortex DNS verification benchmark at <em>Re</em> = 1,600 with Vreman or WALE SGS.</li>
 </ul>
 <figure class="wiki-thumb">
   <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360">
@@ -101,7 +101,7 @@
 <p><strong>Current limitations:</strong></p>
 <ul>
 <li>At 128<sup>3</sup> on TGV, explicit HRR numerical dissipation already mimics subgrid drain, so enabling Vreman/WALE slightly increases energy error relative to model-off LBM.</li>
-<li>Coarse staircase bounce-back under-predicts absolute foil <code>C_L</code>, and the newer SDF + Spalding kernel is not yet wind-tunnel calibrated. For calibrated 3D hydrofoil polars or any free-surface problem, use <a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a> (<code>lamx interfoam foil-polar</code>).</li>
+<li>Coarse staircase bounce-back under-predicts absolute foil <code>C_L</code>, and the newer SDF + Spalding kernel is not yet wind-tunnel calibrated. For calibrated 3D hydrofoil polars or any free-surface problem, use <a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a> (<code>lamx foil viscous</code> or <code>op = &quot;sweep&quot;</code> over <code>foil.viscous</code>).</li>
 </ul>
 <h2 id="see-also">See also <a class="anchor-link" href="#see-also" aria-label="Link to section">#</a></h2>
 <ul>

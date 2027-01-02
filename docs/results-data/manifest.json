@@ -1410,7 +1410,7 @@
       "defaultWaveScale": 1.0,
       "defaultPlotSeries": "forces",
       "summary": "Reverse-mode @grad L-BFGS-B blade pitch + camber optimization on the 5-blade VP1304 marine propeller (D = 0.25 m, n = 15 rps, J = 1.0, Va = 3.75 m/s) followed by a 10-point open-water VLM polar sweep (J = 0.4..1.3, η_O 63.8% → 67.7%, peak 71.5% in 361 ms). Volumetric flow renders the contracting Rankine streamtube inflow, 5 helical tip vortices (CT = 0.72, V_slip = 4.91 m/s), and a live-steerable NACA 0015 spade rudder (-30°..+30° helm slider at right) backed by a 6-point 3D viscous k-ω SST CFD helm polar (16.3 s on Metal GPU: Fy = 338.5 N, CL = 0.50 at 18°). Click Compare above to flip directly to the real 3D viscous CFD wake of the baked prop + 18° rudder.",
-      "reproCommand": "lamx prop opt --preset vp1304 --diam 0.25 --blades 5 --rps 15 --j-adv 1.0 --kt-target 0.28 --vary-camber -o vp1304_opt.prop.json && lamx prop polar --spec vp1304_opt.prop.json",
+      "reproCommand": "lamx prop opt --preset vp1304 --diam 0.25 --blades 5 --rps 15 --j-adv 1.0 --kt-target 0.28 --vary-camber -o vp1304_opt.prop.json && lamx prop eval --spec vp1304_opt.prop.json --j-adv 1.0",
       "metrics": [
         {
           "label": "Propeller spec",

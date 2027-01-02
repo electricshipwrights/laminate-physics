@@ -2,7 +2,7 @@
 title = "CLI & Workflows (lamx)"
 slug = "lamx"
 category = "CLI & Workflows"
-summary = "Complete guide to the standalone lamx CLI: installation, all 40 workflow.toml operations, shared lam-artifacts schemas, 36 native validation suites, Rust crate layout, and the local Qwen + Pi agent harness."
+summary = "Complete guide to the standalone lamx CLI: installation, all 37 workflow.toml operations organized by engineering domain (including generic parameter sweeps), shared lam-artifacts schemas, 37 native validation suites, Rust crate layout, and the local Qwen + Pi agent harness."
 aliases = ["lamx", "CLI", "lamx validate", "lam-artifacts", "Local Agent Harness"]
 nav_order = 1
 wide = true
@@ -14,10 +14,10 @@ label = "Platforms"
 value = "macOS arm64 (Metal + C99), Linux x86_64 (C99)"
 [[infobox.rows]]
 label = "Workflow ops"
-value = "40 typed ops across 14 Rust crates"
+value = "37 typed ops (incl. generic `sweep`) across 15 Rust crates"
 [[infobox.rows]]
 label = "Validation"
-value = "36 native Rust suites (`15` fast + `21` full)"
+value = "37 native Rust suites (`15` fast + `22` full)"
 [[infobox.rows]]
 label = "Discovery"
 value = "`lamx doctor`, `lamx guide`, `lamx schema`, `lamx skill`"
@@ -26,7 +26,7 @@ label = "Related"
 value = "[[workflow.toml]], [[Visualization (render, serve, view)]], [[Building with Bazel]]"
 +++
 
-**`lamx`** is the standalone command-line interface for Laminate Physics—bundling CAD import, hydrostatics, potential flow, lifting surfaces, strip theory, LES, two-phase VOF CFD, headless/remote visualization, and native V&V suites into a single relocatable binary. Every command supports `--json` stdout, deterministic exit codes, built-in guides (`lamx guide`), and JSON Schemas (`lamx schema`).
+**`lamx`** is the standalone command-line interface for Laminate Physics—bundling CAD import, hydrostatics, hull wave resistance, seakeeping, lifting foils, propellers, submerged wakes, two-phase VOF CFD, headless/remote visualization, and native V&V suites into a single relocatable binary. Every command supports `--json` stdout, deterministic exit codes, built-in guides (`lamx guide`), and JSON Schemas (`lamx schema`).
 
 ## Install & discovery
 
@@ -42,14 +42,14 @@ lamx doctor
 lamx list
 lamx guide workflow
 lamx schema workflow --list-ops
-lamx schema workflow --op hullwave.steady
+lamx schema workflow --op sweep
 ```
 
-For declarative pipelines, `$step_id` in-memory artifact passing, `--dry-run`, and `--backend auto`, see [[workflow.toml]]. For `lamx render`, `lamx serve`, and `lamx view`, see [[Visualization (render, serve, view)]].
+For declarative pipelines, `$step_id` in-memory artifact passing, generic `op = "sweep"` parameter grids, `--dry-run`, and `--backend auto`, see [[workflow.toml]]. For `lamx render`, `lamx serve`, and `lamx view`, see [[Visualization (render, serve, view)]].
 
-## All 40 `workflow.toml` operations
+## All 37 `workflow.toml` operations (by engineering domain)
 
-### CAD & SDF Geometry (4)
+### 1. Geometry & CAD (4)
 
 | `workflow.toml` op | CLI Command | Mode / Corpus | What it computes |
 |---|---|---|---|
@@ -58,7 +58,7 @@ For declarative pipelines, `$step_id` in-memory artifact passing, `--dry-run`, a
 | `sdf.bake` | `lamx sdf bake` | Metal/C99 (`sdf_mesh_bake.lay`) | Bakes closed `.stl` meshes into format-v2 two-level `8×8×8` + coarse [[SDFBrick]] (`--sym-y`) |
 | `sdf.inspect` | `lamx sdf inspect` | Host (`lam-sdf`) | Audits [[SDFBrick]] metadata, block occupancy, footprint, and φ(*x*,*y*,*z*) probes |
 
-### Hydrostatics (5)
+### 2. Hydrostatics & Stability (5)
 
 | `workflow.toml` op | CLI Command | Mode / Corpus | What it computes |
 |---|---|---|---|
@@ -68,41 +68,52 @@ For declarative pipelines, `$step_id` in-memory artifact passing, `--dry-run`, a
 | `hydro.gz` | `lamx hydro gz` | Metal/C99 (`hydrostatics.lay`) | Sweeps free-trim `GZ(φ)` across heel angles (`GM_T`, peak GZ, AVS) |
 | `hydro.opt` | `lamx hydro opt` | Metal/C99 `@grad` (`hydrostatics.lay`) | Optimizes longitudinal beam bands via `@grad` L-BFGS-B to maximize `BM_L` at constant volume |
 
-### Potential Flow, Foils, Propellers & Strip Theory (15)
+### 3. Hull Resistance & Waves (3)
 
 | `workflow.toml` op | CLI Command | Mode / Corpus | What it computes |
 |---|---|---|---|
-| `hullwave.steady` | `lamx hullwave steady` | Metal/C99 `@grad` (`hullwave*.lay`) | 3D nonlinear σ-grid wave drag, optional M6 WLS & dry-transom BC, 2-DOF squat/trim, `--grad` ([[HullWave]]) |
-| `hullwave.polar` | `lamx hullwave polar` | Metal/C99 (`hullwave*.lay`) | Calm-water speed sweep into `TableArtifact` ready for `self_prop.solve` |
+| `hullwave.steady` | `lamx hullwave steady` | Metal/C99 `@grad` (`hullwave*.lay`) | 3D nonlinear σ-grid wave drag, optional M6 WLS & dry-transom BC, 2-DOF squat/trim, `--grad` ([[HullWave]]; wrap in `sweep` for speed polars) |
 | `hullwave.opt` | `lamx hullwave opt` | Metal/C99 `@grad` (`hullwave_grad*.lay`) | Volume-conserving [[SDFBrick]] hull morph optimization via [[Reverse-mode @grad]] L-BFGS-B |
-| `hullwave.seakeeping` | `lamx hullwave seakeeping` | Metal/C99 `@grad` (`hullwave_grad_td.lay`) | Coupled 6-DOF RK4 + GMG potential seakeeping with implicit added mass & Revolve `--grad` |
-| `foil.eval` | `lamx foil eval` | Metal/C99 `@grad` (`hullwave_vlm_grad.lay`) | 3D horseshoe VLM lift, induced + profile drag, pitching moment, Wadlin free-surface images |
-| `foil.opt` | `lamx foil opt` | Metal/C99 `@grad` (`hullwave_vlm_grad.lay`) | Optimizes spanwise foil twist via VLM `@grad` at target lift & submergence |
-| `foil.polar` | `lamx foil polar` | Metal/C99 (`hullwave_vlm_grad.lay`) | Multi-surface T-foil or wing angle-of-attack polars |
-| `prop.opt` | `lamx prop opt` | Metal/C99 `@grad` (`prop_vlm_grad.lay`) | Radial propeller pitch/camber optimization for max η<sub>O</sub> at target *K*<sub>T</sub> ([[Propellers & Self-Propulsion]]) |
-| `prop.polar` | `lamx prop polar` | Metal/C99 (`prop_vlm_grad.lay`) | Open-water *K*<sub>T</sub>(*J*), 10*K*<sub>Q</sub>(*J*), η<sub>O</sub>(*J*) sweep + quadratic fit |
-| `prop.mesh` | `lamx prop mesh` | Metal/C99 (`prop_cad.lay`) | Lofts NACA `a=0.8` blades along pitch/rake/skew helices into watertight `.stl` |
-| `self_prop.solve` | `lamx self-prop solve` | CPU `f64` `@grad` (`self_propulsion.lay`) | ITTC-78 hull–propeller equilibrium: shaft RPM, thrust/torque, delivered power |
+| `interfoam.tank` | `lamx interfoam tank` | Metal/C99 (`interfoam.lay`) | Sharp-[[GCIBM]] rectilinear stretched towing tank with `k–ω SST` or Vreman LES & MYC-PLIC ([[InterFoam VOF]]) |
+
+### 4. Seakeeping & Roll (7)
+
+| `workflow.toml` op | CLI Command | Mode / Corpus | What it computes |
+|---|---|---|---|
 | `seakeeping.rao` | `lamx seakeeping rao` | Metal/C99 `@grad` (`seakeeping_strip.lay`) | 6-DOF STF strip-theory RAOs, Ikeda roll damping, added resistance ([[Strip Theory & Roll Co-Design]]) |
 | `seakeeping.irregular` | `lamx seakeeping irregular` | Metal/C99 `@grad` (`seakeeping_strip.lay`) | Directional JONSWAP spectrum RMS motions, bow acceleration, MSI, Ochi slamming |
 | `seakeeping.strip_opt` | `lamx seakeeping strip-opt` | Metal/C99 `@grad` (`seakeeping_strip.lay`) | Optimizes longitudinal station beams in irregular seas at fixed volume |
 | `seakeeping.roll_opt` | `lamx seakeeping roll-opt` | Metal/C99 `@grad` (`hull_roll_opt.lay`) | Co-designs B-spline hull + bilge-keel roll damping while preserving `GM_T` |
-
-### Single-Phase LES & Two-Phase VOF CFD (7)
-
-| `workflow.toml` op | CLI Command | Mode / Corpus | What it computes |
-|---|---|---|---|
-| `les.tgv` | `lamx les tgv` | Metal/C99 (`les.lay`) | 3D Taylor–Green vortex decay with HRR `D3Q19` LBM + Vreman/WALE SGS ([[Single-Phase LES]]) |
-| `les.wake` | `lamx les wake` | Metal/C99 (`les.lay`) | Single-phase 3D turbulent wakes behind [[SDFBrick]] hulls or analytic foils |
-| `interfoam.dambreak` | `lamx interfoam dambreak` | Metal/C99 (`interfoam.lay`) | Two-phase MYC-PLIC + Vreman LES dam break ([[MARIN Dam Break & LeVeque Swirl]]) |
-| `interfoam.tank` | `lamx interfoam tank` | Metal/C99 (`interfoam.lay`) | Sharp-[[GCIBM]] rectilinear stretched towing tank with `k–ω SST` & MYC-PLIC ([[InterFoam VOF]]) |
-| `interfoam.foil_polar` | `lamx interfoam foil-polar` | Metal/C99 (`interfoam.lay`) | Stretched-grid 3D viscous hydrofoil polars (`amc-naca0009`, `helmbold-ar4|6`) |
+| `hullwave.seakeeping` | `lamx hullwave seakeeping` | Metal/C99 `@grad` (`hullwave_grad_td.lay`) | Coupled 6-DOF RK4 + GMG potential seakeeping with implicit added mass & Revolve `--grad` |
 | `seakeeping.tank` | `lamx seakeeping tank` | Metal/C99 (`seakeeping.lay`) | Stage-2 stretched hybrid `k–ω SST` + MYC-PLIC 6-DOF wave basin ([[6-DOF Seakeeping]]) |
 | `seakeeping.multifidelity` | `lamx seakeeping multifidelity` | Metal/C99 (`hullwave` + `seakeeping`) | Projects steady [[HullWave]] fields directly into Stage-2 stretched VOF (~2.45× faster spin-up) |
 
-### Render & View (9)
+### 5. Appendages, Propulsion & Submerged Wakes (8)
 
-`render.sdf`, `render.slice`, `render.wave`, `render.isosurface`, `render.sequence`, `view.mesh`, `view.sdf`, `view.plot`, and `view.snapshot` — see [[Visualization (render, serve, view)]] for full usage and examples.
+Hydrofoils, propellers, hull–propeller powering, and single-phase submerged wakes are grouped together so you can step cleanly from VLM to viscous CFD on the same appendage. Wrap `foil.eval`, `foil.viscous`, or `prop.eval` in `op = "sweep"` for angle-of-attack, depth, or open-water *J* curves.
+
+| `workflow.toml` op | CLI Command | Mode / Corpus | What it computes |
+|---|---|---|---|
+| `foil.eval` | `lamx foil eval` | Metal/C99 `@grad` (`hullwave_vlm_grad.lay`) | 3D horseshoe VLM lift, induced + profile drag, pitching moment, Wadlin free-surface images |
+| `foil.opt` | `lamx foil opt` | Metal/C99 `@grad` (`hullwave_vlm_grad.lay`) | Optimizes spanwise foil twist via VLM `@grad` at target lift & submergence |
+| `foil.viscous` | `lamx foil viscous` | Metal/C99 (`interfoam.lay`) | Stretched-grid 3D viscous water-tunnel hydrofoil evaluation (`k–ω SST` / LES, `amc-naca0009`, `helmbold-ar4\|6`) |
+| `prop.eval` | `lamx prop eval` | Metal/C99 (`prop_vlm_grad.lay`) | Single-point open-water propeller VLM (*K*<sub>T</sub>, 10*K*<sub>Q</sub>, η<sub>O</sub>, thrust, torque) — composable with `sweep` for `self_prop.solve` |
+| `prop.opt` | `lamx prop opt` | Metal/C99 `@grad` (`prop_vlm_grad.lay`) | Radial propeller pitch/camber optimization for max η<sub>O</sub> at target *K*<sub>T</sub> ([[Propellers & Self-Propulsion]]) |
+| `prop.mesh` | `lamx prop mesh` | Metal/C99 (`prop_cad.lay`) | Lofts NACA `a=0.8` blades along pitch/rake/skew helices into watertight `.stl` |
+| `self_prop.solve` | `lamx self-prop solve` | CPU `f64` `@grad` (`self_propulsion.lay`) | ITTC-78 hull–propeller equilibrium: shaft RPM, thrust/torque, delivered power |
+| `les.wake` | `lamx les wake` | Metal/C99 (`les.lay`) | Single-phase 3D D3Q19 LBM turbulent wakes behind submerged [[SDFBrick]] bodies or analytic foils ([[Single-Phase LES]]) |
+
+### 6. Workflow Control (`sweep`) & Visualization (10)
+
+| `workflow.toml` op | CLI Command | Mode / Corpus | What it computes |
+|---|---|---|---|
+| `sweep` | `lamx run` | Host orchestrator (`workflow.rs`) | Runs any scalar-producing op over a 1D or N-D parameter grid (`[v1, v2]` or `{ start, stop, n }`) and collects all numeric outputs into a `TableArtifact` ([[workflow.toml]]) |
+| `render.sdf` | `lamx render sdf` | Metal/C99 (`sdf_raymarch.lay`) | Headless 3D SDF + wave raymarch PNG with HDR SSAA ([[Visualization (render, serve, view)]]) |
+| `render.slice` | `lamx render slice` | Pure Rust (`lam-render`) | 2D orthogonal CFD slice PNG (`alpha`, velocity, vorticity, pressure, eddy viscosity, SDF) |
+| `render.wave` | `lamx render wave` | Pure Rust (`lam-render`) | Top-down wave elevation η(*x*,*y*) heatmap PNG |
+| `render.isosurface` | `lamx render isosurface` | Pure Rust (`lam-artifacts`) | Extracts oriented 3D Surface Nets `.stl` isosurfaces (e.g., α = 0.5 free surface) |
+| `render.sequence` | `lamx render sequence` | Metal/C99 (`lam-render`) | Re-renders saved `snapshots_dir` into APNG, MP4, or storyboard PNG |
+| `view.mesh` / `view.sdf` / `view.plot` / `view.snapshot` | `lamx view` | macOS IPC (`stage_client`) | Streams meshes, SDF raymarch windows, plots, and snapshots to Lam Studio |
 
 ## Shared artifact formats (`lam-artifacts`)
 
@@ -113,18 +124,18 @@ All artifacts use SI units (`m`, `kg`, `s`, `N`, explicit `rad`/`deg`) and body-
 | `MeshArtifact` | Binary `.stl` | `cad.import`, `hull.solve`, `prop.mesh`, `render.isosurface` → `sdf.bake`, `hydro.*`, `view.mesh` |
 | `SdfBrickArtifact` (v2) | `<stem>.{json,blocks.bin,pool.bin,coarse.bin}` | `sdf.bake`, `hull.solve` → `hullwave.*`, `seakeeping.{tank,multifidelity}`, `les.wake`, `interfoam.tank`, `render.sdf`, `view.sdf` |
 | `VbsHullSpec` / `StationsSpec` | `.vbs.json`, `.stations.json` | `hull.solve`, `roll_opt`, `strip_opt` → `seakeeping.{rao,irregular,strip_opt,roll_opt}` |
-| `FoilWingSpec` / `PropSpec` | `.foil.json`, `.prop.json` | `foil.opt`, `prop.opt` → `foil.{eval,polar}`, `prop.{polar,mesh}` |
-| `TableArtifact` | `.table.json` (+ `.csv`) | All polars & time histories → `self_prop.solve`, `view.plot`, `lamx serve` |
+| `FoilWingSpec` / `PropSpec` | `.foil.json`, `.prop.json` | `foil.opt`, `prop.{eval,opt}` → `foil.eval`, `prop.{eval,mesh}` |
+| `TableArtifact` | `.table.json` (+ `.csv`) | `sweep`, `hydro.gz`, `seakeeping.rao`, time histories → `self_prop.solve`, `view.plot`, `lamx serve` |
 | `VolumeFieldArtifact` | `<stem>.field.{json,bin}` (+ `.vtr`) | `seakeeping.*`, `les.*`, `interfoam.*` → `render.{slice,isosurface,sequence}`, ParaView |
 | `WaveFieldArtifact` | `<stem>.wave.{json,bin}` | `hullwave.steady`, `seakeeping.*`, `interfoam.*` → `render.{sdf,wave,sequence}`, `view.{sdf,play}` |
 | `SequenceManifest` | `<dir>/sequence.json` + frames | `seakeeping.tank`, `interfoam.*` (`--snapshots-dir`) → `render.sequence`, `lamx serve`, `view.play` |
 
 ## Native validation runners (`lamx validate`)
 
-`crates/lam-validate` runs **36 verification and empirical validation suites** (`15` fast + `21` full) natively in Rust on compiled C99 and Metal bindings:
+`crates/lam-validate` runs **37 verification and empirical validation suites** (`15` fast + `22` full) natively in Rust on compiled C99 and Metal bindings:
 
 - **15 fast suites:** `m1`, `hydro_m1`, `mms_consistency`, `solution_verification`, `hull_cad`, `prop_cad`, `hullwave_grad`, `hullwave_grad_td`, `hullwave_vlm`, `hullwave_vlm_grad`, `vlm_unsteady`, `stokes2`, `strip`, `self_propulsion`, `uq_ensemble`.
-- **21 full suites:** `vof_swirl`, `les_tgv`, `les_tandem`, `lbm_sdf`, `roll_hulme`, `hullwave_cad_seakeeping`, `lit_potential`, `sdf_grid`, `local_fields`, `u1_foil`, `lit_pass2`, `stretched_grid`, `lit_viscous`, `hullwave_coupled`, `hummingbird`, `hullwave_seakeeping`, `hullwave_foiling_efd`, `hullwave_m1`, `hullwave_rk4`, `hullwave_steady`, `hullwave_surface`.
+- **22 full suites:** `vof_swirl`, `dambreak`, `les_tgv`, `les_tandem`, `lbm_sdf`, `roll_hulme`, `hullwave_cad_seakeeping`, `lit_potential`, `sdf_grid`, `local_fields`, `u1_foil`, `lit_pass2`, `stretched_grid`, `lit_viscous`, `hullwave_coupled`, `hummingbird`, `hullwave_seakeeping`, `hullwave_foiling_efd`, `hullwave_m1`, `hullwave_rk4`, `hullwave_steady`, `hullwave_surface`.
 
 ## Rust crate layout
 

@@ -10,7 +10,7 @@ nav_order = 5
 subtitle = "Tier 2 · Single-Phase Lattice-Boltzmann LES"
 [[infobox.rows]]
 label = "CLI commands"
-value = "`lamx les tgv`, `lamx les wake`"
+value = "`lamx les wake` (validation: `lamx validate run les_tgv`)"
 [[infobox.rows]]
 label = "Backends"
 value = "Apple Metal GPU, C99 CPU"
@@ -22,7 +22,7 @@ label = "Geometry"
 value = "[[SDFBrick]], analytic 3D hydrofoils"
 [[infobox.rows]]
 label = "Typical runtime"
-value = "~0.5 s GPU (`les.wake` / `les.tgv`)"
+value = "~0.5 s GPU (`les.wake`)"
 [[infobox.rows]]
 label = "V&V status"
 value = "Code & Solution Verif. (`les_tgv` DNS + 3-grid GCI); no foil EFD yet"
@@ -35,8 +35,8 @@ value = "`lam_les/les.lay`, `stdlib/lbm.lam`"
 
 ## Commands and capabilities
 
-- **`lamx les tgv`:** Runs 3D periodic Taylor–Green vortex breakdown at *Re* = 1,600 with Vreman or WALE SGS and optional ParaView `.vtr` export (`--vtr`).
 - **`lamx les wake`:** Simulates 3D turbulent wakes behind a format-v2 [[SDFBrick]] hull or analytic 3D hydrofoils using Bouzidi interpolated bounce-back and a passive Spalding wall-law Navier-slip cap.
+- **`lamx validate run les_tgv`:** Runs the 3D periodic Taylor–Green vortex DNS verification benchmark at *Re* = 1,600 with Vreman or WALE SGS.
 
 <figure class="wiki-thumb">
   <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360">
@@ -59,7 +59,7 @@ Single-phase LES is currently verified against spectral DNS and formal 3-grid co
 
 **Current limitations:**
 - At 128<sup>3</sup> on TGV, explicit HRR numerical dissipation already mimics subgrid drain, so enabling Vreman/WALE slightly increases energy error relative to model-off LBM.
-- Coarse staircase bounce-back under-predicts absolute foil `C_L`, and the newer SDF + Spalding kernel is not yet wind-tunnel calibrated. For calibrated 3D hydrofoil polars or any free-surface problem, use [[InterFoam VOF]] (`lamx interfoam foil-polar`).
+- Coarse staircase bounce-back under-predicts absolute foil `C_L`, and the newer SDF + Spalding kernel is not yet wind-tunnel calibrated. For calibrated 3D hydrofoil polars or any free-surface problem, use [[InterFoam VOF]] (`lamx foil viscous` or `op = "sweep"` over `foil.viscous`).
 
 ## See also
 

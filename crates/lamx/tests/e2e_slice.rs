@@ -712,8 +712,8 @@ probes = [[0.0, 0.0, 0.0], [7.0, 0.0, 0.0]]
         );
     }
 
-    // 9. Multi-physics co-design `workflow.toml` (`hull.solve` -> `hullwave.polar` -> `foil.opt`
-    //    -> `prop.opt` -> `prop.polar` -> `self_prop.solve` -> `prop.mesh` -> `sdf.bake`)!
+    // 9. Multi-physics co-design `workflow.toml` (`hull.solve` -> `sweep(hullwave.steady)`
+    //    -> `foil.opt` -> `prop.opt` -> `sweep(prop.eval)` -> `self_prop.solve` -> `prop.mesh` -> `sdf.bake`)!
     let codesign_wf = tmp.join("codesign.workflow.toml");
     let codesign_out = tmp.join("codesign_outputs");
     fs::write(
@@ -733,17 +733,20 @@ bake_direct_sdf = true
 h_fine = 0.12
 
 [[step]]
-op = "hullwave.polar"
+op = "sweep"
 id = "drag"
+out = "drag_polar.table.json"
+[step.over]
+speed = [1.2, 1.6]
+[step.run]
+op = "hullwave.steady"
 brick = "$hull"
 mesh = "$hull"
-speeds = [1.2, 1.6]
 free_2dof = true
 cells_per_len = 8
 nz = 5
 wetted_area_m2 = 2.1
 waterline_length_m = 3.2
-out = "drag_polar.table.json"
 
 [[step]]
 op = "foil.opt"
@@ -770,14 +773,15 @@ check_fd = true
 out = "opt.prop.json"
 
 [[step]]
-op = "prop.polar"
+op = "sweep"
 id = "prop_ow"
+out = "prop_ow.table.json"
+[step.over]
+j_adv = { start = 0.5, stop = 1.2, n = 5 }
+[step.run]
+op = "prop.eval"
 prop = "$opt_prop"
 n_rps = 15.0
-j_min = 0.5
-j_max = 1.2
-n_points = 5
-out = "prop_ow.table.json"
 
 [[step]]
 op = "self_prop.solve"
@@ -823,12 +827,13 @@ resolution = 24
     let cs_json: serde_json::Value = serde_json::from_slice(&cs_run.stdout).unwrap();
     let cs_steps = cs_json["steps"].as_array().unwrap();
     assert_eq!(cs_steps.len(), 8);
-    assert!(
-        cs_steps[1]["result"]["summary"]["max_total_drag_n"]
-            .as_f64()
-            .unwrap()
-            > 5.0
-    );
+    let drag_pts = cs_steps[1]["result"]["points"].as_array().unwrap();
+    assert_eq!(drag_pts.len(), 2);
+    let max_rt = drag_pts
+        .iter()
+        .filter_map(|p| p["result"]["total_drag_n"].as_f64())
+        .fold(0.0_f64, f64::max);
+    assert!(max_rt > 5.0, "expected max total_drag_n > 5 N, got {max_rt}");
     assert!(
         cs_steps[2]["result"]["report"]["fd_check"]["max_rel_err"]
             .as_f64()
@@ -841,11 +846,12 @@ resolution = 24
             .unwrap()
             < 1.0e-4
     );
+    let peak_eta_d = cs_steps[5]["result"]["summary"]["peak_eta_d"]
+        .as_f64()
+        .unwrap();
     assert!(
-        cs_steps[5]["result"]["summary"]["peak_eta_d"]
-            .as_f64()
-            .unwrap()
-            > 0.50
+        peak_eta_d > 0.50 && peak_eta_d < 1.0,
+        "expected physical self-propulsion peak_eta_d in (0.50, 1.0), got {peak_eta_d}"
     );
     assert_eq!(cs_steps[6]["result"]["mesh_audit"]["is_watertight"], true);
     assert!(
@@ -1024,24 +1030,19 @@ steps = 3
 out = "if_tow.table.json"
 
 [[step]]
-op = "interfoam.dambreak"
-id = "fb"
-preset = "falling-block"
-dx = 0.05
-dt = 0.002
-steps = 2
-
-[[step]]
-op = "interfoam.foil_polar"
+op = "sweep"
 id = "amc_polar"
+out = "amc_polar.table.json"
+csv = "amc_polar.csv"
+[step.over]
+alpha_deg = [0.0, 4.0]
+[step.run]
+op = "foil.viscous"
 preset = "amc-naca0009"
 reynolds = 1000000.0
-alphas_deg = [0.0, 4.0]
 cells_per_chord = 10.0
 steps_override = 3
 stretched = true
-out = "amc_polar.table.json"
-csv = "amc_polar.csv"
 "#,
     )
     .unwrap();
@@ -1063,7 +1064,7 @@ csv = "amc_polar.csv"
     );
     let cfd_json: serde_json::Value = serde_json::from_slice(&cfd_run.stdout).unwrap();
     let cfd_steps = cfd_json["steps"].as_array().unwrap();
-    assert_eq!(cfd_steps.len(), 5);
+    assert_eq!(cfd_steps.len(), 4);
     assert!(
         cfd_steps[1]["result"]["summary"]["mass_drift_rel"]
             .as_f64()
@@ -1076,19 +1077,12 @@ csv = "amc_polar.csv"
             .unwrap()
             < 1.0
     );
-    assert!(
-        (cfd_steps[3]["result"]["summary"]["final_pz_kg_mps"]
-            .as_f64()
-            .unwrap()
-            - (-0.0196))
-            .abs()
-            < 1.0e-3
-    );
-    let amc_pts = cfd_steps[4]["result"]["summary"]["points"].as_array().unwrap();
+    let amc_pts = cfd_steps[3]["result"]["points"].as_array().unwrap();
     assert_eq!(amc_pts.len(), 2);
-    assert!(amc_pts[1]["cl"].as_f64().unwrap() > 0.05);
-    assert!(amc_pts[1]["cm"].as_f64().unwrap() > 0.0);
-    assert_eq!(amc_pts[1]["cl_efd"].as_f64(), Some(0.32632));
+    let amc_a4 = &amc_pts[1]["result"]["summary"]["points"][0];
+    assert!(amc_a4["cl"].as_f64().unwrap() > 0.05);
+    assert!(amc_a4["cm"].as_f64().unwrap() > 0.0);
+    assert_eq!(amc_a4["cl_efd"].as_f64(), Some(0.32632));
     assert!(cfd_out.join("les_wake.table.json").is_file());
     assert!(cfd_out.join("if_tow.table.json").is_file());
     assert!(cfd_out.join("amc_polar.table.json").is_file());
@@ -2019,19 +2013,19 @@ fn interfoam_animation_render_sequence_and_view_play_e2e() {
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
-    // 1. InterFoam dambreak in-loop APNG + storyboard + snapshots-dir export
-    let db_apng = tmp.join("db.apng");
-    let db_sb = tmp.join("db_sb.png");
-    let db_snaps = tmp.join("db_snaps");
+    // 1. InterFoam tank in-loop APNG + storyboard + snapshots-dir export
+    let db_apng = tmp.join("tank.apng");
+    let db_sb = tmp.join("tank_sb.png");
+    let db_snaps = tmp.join("tank_snaps");
     let db_run = Command::new(&bin)
         .args([
             "--json",
             "interfoam",
-            "dambreak",
+            "tank",
             "--preset",
-            "falling-block",
+            "h105-tstrut",
             "--dx",
-            "0.1",
+            "0.12",
             "--steps",
             "4",
             "--frame-every",
@@ -2049,7 +2043,7 @@ fn interfoam_animation_render_sequence_and_view_play_e2e() {
         .unwrap();
     assert!(
         db_run.status.success(),
-        "interfoam dambreak anim failed:\n{}",
+        "interfoam tank anim failed:\n{}",
         String::from_utf8_lossy(&db_run.stderr)
     );
     let db_json: serde_json::Value = serde_json::from_slice(&db_run.stdout).unwrap();
@@ -3333,4 +3327,223 @@ fn all_example_workflows_pass_dry_run() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test]
+fn generic_sweep_and_prop_eval_workflow_e2e() {
+    let bin = std::env::var("LAMX_BIN").expect("LAMX_BIN env var set by Bazel");
+    let tmp = std::env::temp_dir().join(format!("lamx_sweep_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Verify `lamx schema workflow --op sweep` and `--op prop.eval`
+    for op_name in ["sweep", "prop.eval"] {
+        let out = Command::new(&bin)
+            .args(["schema", "workflow", "--op", op_name])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "schema --op {op_name} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["op"], op_name);
+    }
+
+    // 2. Verify invalid sweep specs fail `--dry-run` cleanly (bad $ref, empty over, nested sweep)
+    let bad_cases = [
+        (
+            "bad_ref",
+            r#"
+[[step]]
+op = "sweep"
+[step.over]
+heel_deg = [0.0, 10.0]
+[step.run]
+op = "hydro.eval"
+mesh = "$missing_hull"
+"#,
+            "missing_hull",
+        ),
+        (
+            "empty_over",
+            r#"
+[[step]]
+op = "sweep"
+[step.over]
+[step.run]
+op = "foil.eval"
+"#,
+            "at least one parameter axis",
+        ),
+        (
+            "nested_sweep",
+            r#"
+[[step]]
+op = "sweep"
+[step.over]
+x = [1.0]
+[step.run]
+op = "sweep"
+"#,
+            "nested",
+        ),
+        (
+            "bad_point_1",
+            r#"
+[[step]]
+op = "sweep"
+[step.over]
+twist_deg = [1.0, "not_a_number"]
+[step.run]
+op = "foil.eval"
+"#,
+            "point #1",
+        ),
+        (
+            "disallowed_inner_out",
+            r#"
+[[step]]
+op = "sweep"
+[step.over]
+j_adv = [0.6, 0.8]
+[step.run]
+op = "prop.eval"
+preset = "vp1304"
+out = "overwrite.prop.json"
+"#,
+            "cannot set file output",
+        ),
+    ];
+    for (name, toml_src, needle) in bad_cases {
+        let p = tmp.join(format!("{name}.toml"));
+        fs::write(&p, toml_src).unwrap();
+        let out = Command::new(&bin)
+            .args(["run", p.to_str().unwrap(), "--dry-run"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "expected {name} to fail --dry-run");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(needle),
+            "expected `{needle}` in stderr for {name}, got: {err}"
+        );
+    }
+
+    // 3. Run the end-to-end parameter_sweep.workflow.toml (1D range hydro.eval, 2D Cartesian foil.eval, 1D range prop.eval)
+    let val_list = Command::new(&bin)
+        .args(["--json", "validate", "list"])
+        .output()
+        .unwrap();
+    assert!(val_list.status.success());
+    let val_json: serde_json::Value = serde_json::from_slice(&val_list.stdout).unwrap();
+    assert!(
+        val_json["suites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "dambreak"),
+        "expected `dambreak` suite in `lamx validate list`"
+    );
+
+    let out = Command::new(&bin)
+        .args([
+            "--json",
+            "--backend",
+            "cpu",
+            "run",
+            "crates/lamx/examples/parameter_sweep.workflow.toml",
+            "--out-dir",
+            tmp.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "parameter_sweep workflow failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let steps = report["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4);
+
+    // Step 1: hydro.eval range sweep (4 heel angles)
+    assert_eq!(steps[1]["op"], "sweep");
+    assert_eq!(steps[1]["result"]["inner_op"], "hydro.eval");
+    assert_eq!(steps[1]["result"]["n_points"], 4);
+    assert!(tmp.join("heel_sweep.csv").is_file());
+
+    // Step 2: foil.eval 2D Cartesian sweep (2 depths x 3 twists = 6 points)
+    assert_eq!(steps[2]["op"], "sweep");
+    assert_eq!(steps[2]["result"]["inner_op"], "foil.eval");
+    assert_eq!(steps[2]["result"]["n_points"], 6);
+    assert!(tmp.join("foil_grid.csv").is_file());
+
+    // Step 3: prop.eval range sweep (4 advance ratios)
+    assert_eq!(steps[3]["op"], "sweep");
+    assert_eq!(steps[3]["result"]["inner_op"], "prop.eval");
+    assert_eq!(steps[3]["result"]["n_points"], 4);
+    let prop_csv = fs::read_to_string(tmp.join("prop_j.csv")).unwrap();
+    assert!(prop_csv.lines().next().unwrap().contains("j_adv"));
+    assert!(prop_csv.lines().next().unwrap().contains("kt"));
+    assert!(prop_csv.lines().next().unwrap().contains("diam_m"));
+    assert_eq!(prop_csv.lines().count(), 5); // header + 4 rows
+
+    // 4. Sweeping foil.eval across alpha_deg including 0.0 produces a unified schema & loadable TableArtifact
+    let foil_alpha_wf = tmp.join("foil_alpha.workflow.toml");
+    fs::write(
+        &foil_alpha_wf,
+        r#"
+name = "foil_alpha_sweep_test"
+[[step]]
+op = "sweep"
+id = "alpha_polar"
+out = "foil_alpha.table.json"
+[step.over]
+alpha_deg = [-2.0, 0.0, 2.0, 4.0]
+[step.run]
+op = "foil.eval"
+span = 1.4
+chord = 0.18
+u_inf = 6.0
+"#,
+    )
+    .unwrap();
+    let fa_out = Command::new(&bin)
+        .args([
+            "--json",
+            "--backend",
+            "cpu",
+            "run",
+            foil_alpha_wf.to_str().unwrap(),
+            "--out-dir",
+            tmp.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        fa_out.status.success(),
+        "foil alpha sweep failed:\n{}",
+        String::from_utf8_lossy(&fa_out.stderr)
+    );
+    let fa_tbl = lam_artifacts::TableArtifact::load_json(&tmp.join("foil_alpha.table.json")).unwrap();
+    assert_eq!(fa_tbl.rows.len(), 4);
+    let (_, cls) = fa_tbl.column_values("cl").expect("unified cl column");
+    assert!(cls.iter().all(|v| v.is_finite()), "expected finite cl across alpha=0: {cls:?}");
+
+    // 5. TableArtifact with NaN cells round-trips cleanly through JSON null <-> NaN
+    let nan_tbl = lam_artifacts::TableArtifact {
+        title: "heterogeneous".to_string(),
+        columns: vec!["x".into(), "y".into()],
+        units: vec![],
+        rows: vec![vec![1.0, f64::NAN], vec![2.0, 3.5]],
+        summary: std::collections::BTreeMap::new(),
+    };
+    let nan_path = tmp.join("nan_roundtrip.table.json");
+    nan_tbl.save_json(&nan_path).unwrap();
+    let loaded_nan = lam_artifacts::TableArtifact::load_json(&nan_path).unwrap();
+    assert!(loaded_nan.rows[0][1].is_nan());
+    assert_eq!(loaded_nan.rows[1][1], 3.5);
 }

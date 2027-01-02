@@ -1,6 +1,6 @@
 ---
 name: laminate-physics-cli
-description: Run Laminate Physics marine CAD, SDF brick baking, SE(3) mesh hydrostatics & GZ stability, nonlinear cut-cell hull wave drag & @grad shape optimization, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll/FSI co-design, multi-fidelity HullWave->VOF warm-start, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil polars), headless PNG/APNG/MP4/storyboard & sequence rendering, ParaView .vtr export, live remote HTML/SSE viewer (`lamx serve` & in-process `--serve` over Tailscale/SSH), 36 native Rust validation suites (`lamx validate`), and Lam Studio 3D/2D live views (`lamx view`) via `lamx` and `workflow.toml`.
+description: Run Laminate Physics marine CAD, SDF brick baking, SE(3) mesh hydrostatics & GZ stability, nonlinear cut-cell hull wave drag & @grad shape optimization, hydrofoil/propeller VLM @grad optimization, self-propulsion, 6-DOF seakeeping/roll/FSI co-design, multi-fidelity HullWave->VOF warm-start, single-phase LES wakes, two-phase InterFoam VOF/GCIBM CFD (including 3D viscous hydrofoil sweeps), headless PNG/APNG/MP4/storyboard & sequence rendering, ParaView .vtr export, live remote HTML/SSE viewer (`lamx serve` & in-process `--serve` over Tailscale/SSH), 37 native Rust validation suites (`lamx validate`), and Lam Studio 3D/2D live views (`lamx view`) via `lamx` and `workflow.toml`.
 ---
 
 # `lamx` — Laminate Physics CLI & Workflow Runner
@@ -32,13 +32,14 @@ lamx skill --install --target claude   # or `agents`, `gemini`, `all`, or `--dir
 ```bash
 lamx list                                # Domains, commands, and active GPU/CPU backend
 lamx guide workflow                      # Annotated guide (workflow | cad | hydro | hull | sdf | hullwave | foil | prop | self-prop | seakeeping | les | interfoam | validate | render | serve | view | all)
-lamx schema workflow --list-ops          # Compact list of all 40 workflow.toml step ops
+lamx schema workflow --list-ops          # Compact list of all 37 workflow.toml step ops (incl. generic `sweep`)
+lamx schema workflow --op sweep          # Compact JSON Schema (~1 KB) for generic parameter sweeps
 lamx schema workflow --op hullwave.steady  # Compact JSON Schema (~1 KB) for one op + referenced defs
 lamx schema workflow                     # Full JSON Schema (~113 KB) for workflow.toml steps & configs
 lamx run study.workflow.toml --dry-run   # Validate TOML syntax & $step_id types without running kernels
 ```
 
-> **Physics tips for `hullwave.steady` / `hullwave.polar`:** Pass `mesh = "$hull"` alongside `brick = "$hull"` so surface WLS integration and ITTC-57 friction drag are active. With `free_2dof = true`, match `mass_kg` to `hydro.eval`'s displaced mass (`volume * rho`) or omit it for default displacement, and verify `sinkage_m` and `fz_n`.
+> **Physics tips for `hullwave.steady` (standalone or inside `sweep`):** Pass `mesh = "$hull"` alongside `brick = "$hull"` so surface WLS integration and ITTC-57 friction drag are active. With `free_2dof = true`, match `mass_kg` to `hydro.eval`'s displaced mass (`volume * rho`) or omit it for default displacement, and verify `sinkage_m` and `fz_n`.
 
 ## 2. Preferred: Single-Process `workflow.toml` Co-Design Pipeline
 
@@ -81,15 +82,20 @@ heading_deg = 135.0
 speed_mps = 1.2
 
 [[step]]
-op = "hullwave.polar"
+op = "sweep"
 id = "drag"
+out = "drag_polar.table.json"
+
+[step.over]
+speed = [1.2, 1.6, 2.0]
+
+[step.run]
+op = "hullwave.steady"
 brick = "$hull"
 mesh = "$hull"
-speeds = [1.2, 1.6, 2.0]
 free_2dof = true
 wetted_area_m2 = 3.1
 waterline_length_m = 4.0
-out = "drag_polar.table.json"
 
 [[step]]
 op = "self_prop.solve"
@@ -117,18 +123,18 @@ lamx --json seakeeping roll-opt --preset wigley --zeta-target 0.085 --check-fd
 lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --stretched --steps 15 --speed 1.0 --wave-amp 0.02 --vtr /tmp/study/tank.vtr --field-out /tmp/study/tank --wave-out /tmp/study/wake --iso-stl /tmp/study/free_surface.stl
 lamx --json seakeeping multifidelity /tmp/study/wigley.sdf --speed 1.2 --steps 40 --free-2dof --compare-cold --vtr /tmp/study/mf.vtr -o /tmp/study/mf.table.json
 lamx --json seakeeping tank --brick /tmp/study/wigley.sdf --steps 60 --speed 1.0 --hs 0.06 --tp 1.5 --spread-deg 15 --free-heave-pitch --frame-every 5 --layout split --apng /tmp/study/irreg_sea.apng --storyboard /tmp/study/irreg_storyboard.png
-lamx --json les tgv --nx 32 --re 1600 --sgs vreman --steps 40 --vtr /tmp/study/tgv.vtr
-lamx --json interfoam dambreak --preset marin --dx 0.05 --steps 20 --frame-every 2 --apng /tmp/study/marin.apng --storyboard /tmp/study/marin_sb.png --snapshots-dir /tmp/study/marin_snaps
+lamx --json les wake --preset amc-naca0009 --alpha-deg 4.0 --u-lat 0.075 --re 50000 --steps 30 --vtr /tmp/study/wake.vtr
 lamx --json interfoam tank --brick /tmp/study/wigley.sdf --speed 1.25 --dx 0.08 --steps 20 --stretched --frame-every 2 --layout split --apng /tmp/study/tow.apng --storyboard /tmp/study/tow_sb.png --snapshots-dir /tmp/study/tow_snaps
-lamx --json interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6 --stretched -o /tmp/study/amc_polar.table.json
+lamx --json foil viscous --preset amc-naca0009 --re 1.0e6 --alpha-deg 4.0 --stretched -o /tmp/study/amc_a4.table.json
 lamx --json render sdf /tmp/study/wigley.sdf --wave /tmp/study/wake.wave.json --ssaa 2 --show-lines -o /tmp/study/hull_wake.png
 lamx --json render slice /tmp/study/tank.field.json --field alpha --axis y --coord 0.0 -o /tmp/study/slice_alpha.png
 lamx --json render wave /tmp/study/wake.wave.json -o /tmp/study/wave_eta.png
 lamx --json render isosurface /tmp/study/tank.field.json --field alpha --iso 0.5 -o /tmp/study/free_surface.stl
 lamx --json render sequence /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf --layout split --slice-field u_mag --apng /tmp/study/tow_vel.apng --storyboard /tmp/study/tow_vel_sb.png
-# 36 native Rust validation suites (15 fast + 21 full)
+# 37 native Rust validation suites (15 fast + 22 full, incl. `dambreak` and `les_tgv`)
 lamx validate list
 lamx validate run strip --bench-gpu --json-out /tmp/study/strip.json
+lamx validate run dambreak --bench-gpu
 lamx validate all --tier fast
 lamx serve /tmp/study/tow_snaps --brick /tmp/study/wigley.sdf --tailscale --port 8765
 lamx serve /tmp/study/baseline.sdf --compare /tmp/study/opt.sdf --tailscale

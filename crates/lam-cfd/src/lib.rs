@@ -39,18 +39,18 @@ pub use les::{
 pub const LES_GUIDE_MD: &str = r#"# Single-Phase Lattice-Boltzmann LES (`lamx les`)
 
 Runs 3D single-phase D3Q19 Hybrid Recursive Regularized (HRR) lattice-Boltzmann simulations with
-Vreman or WALE subgrid-scale turbulence and curved-wall Bouzidi + Spalding wall-modelled SDF bodies.
+Vreman or WALE subgrid-scale turbulence and curved-wall Bouzidi + Spalding wall-modelled SDF bodies
+for submerged appendages, hydrofoils, and wakes.
 
 ## Commands
 
 ```bash
-# 3D Taylor-Green vortex decay in a periodic box (lattice units)
-lamx les tgv --nx 32 --re 1600 --u0 0.08 --sgs vreman --steps 40 -o tgv.table.json --csv tgv.csv
-
 # 3D submerged wake behind a baked SDFBrick hull or analytic H105/NACA0009 hydrofoil
 lamx les wake --preset amc-naca0009 --alpha-deg 4.0 --u-lat 0.075 --re 50000 --steps 30 -o wake.table.json
 lamx les wake --brick hull.sdf --dx 0.05 --u-lat 0.075 --re 100000 --steps 40 -o hull_wake.table.json
 ```
+
+For the periodic 3D Taylor-Green vortex DNS/LES validation benchmark, run `lamx validate run les_tgv`.
 
 ## Conventions
 - Lattice units: `dx = dt = 1`, `rho0 = 1`, `c_s = 1/sqrt(3)`. Keep `u_lat <= 0.10` (`Ma < 0.17`).
@@ -69,24 +69,17 @@ Exact-Galerkin Multigrid (`if4_*_prgh_mg`) or 8-level MG-PCG (`if4_*_prgh_poisso
 ## Commands
 
 ```bash
-# Axis-aligned MARIN SPHERIC Test 2 dam-break tank (block-mask MYC-PLIC + MG) + in-loop APNG/storyboard
-lamx interfoam dambreak --preset marin --dx 0.04 --steps 40 --frame-every 4 \
-  --apng marin.apng --storyboard marin_sb.png --snapshots-dir marin_snaps -o marin.table.json
-
 # Two-phase viscous towing tank on an SDFBrick hull or H105+strut craft (uniform or stretched grid)
 lamx interfoam tank --brick hull.sdf --speed 1.25 --dx 0.04 --steps 30 --stretched \
   --frame-every 3 --layout split --apng tow.apng --storyboard tow_sb.png -o tow.table.json
-
-# 3D water-tunnel viscous hydrofoil polar (e.g. AMC 300mm tapered NACA 0009 vs Zarruk et al. 2014)
-lamx interfoam foil-polar --preset amc-naca0009 --re 1.0e6 --alphas 0,2,4,6 \
-  --turbulence sst --stretched -o amc_polar.table.json --csv amc_polar.csv
 ```
+
+- For 3D water-tunnel viscous hydrofoil evaluations (AMC NACA 0009, Helmbold foils), use `lamx foil viscous`
+  (or `op = "sweep"` over `foil.viscous` in `workflow.toml`).
+- For the MARIN SPHERIC Test 2 3D dam-break slamming benchmark, run `lamx validate run dambreak`.
 
 ## Conventions
 - SI units (`m`, `s`, `kg`, `Pa`, `N`). Water (`alpha = 1`): `rho = 1000 kg/m^3`, `nu = 1.0e-6 m^2/s`;
   air (`alpha = 0`): `rho = 1.2 kg/m^3`, `mu = 1.8e-5 Pa*s`.
 - Calm waterline at `z = z_ref`: `gz = 9.81 * (z - z_ref)` (`gz < 0` in water).
-- Hydrofoil polars use native 6-component wrench kernels `if6_sdf_stretched_forces_moments`
-  to compute lift `CL`, pressure drag `CD_p`, Spalding skin-friction drag `CD_v`, fairing-disk
-  `CD_plus_disk`, and nose-up pitching moment `CM` about the mid-root-chord `y` axis.
 "#;

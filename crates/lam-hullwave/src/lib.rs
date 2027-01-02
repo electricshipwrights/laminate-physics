@@ -91,12 +91,13 @@ pub const HULLWAVE_GUIDE_MD: &str = r#"# Nonlinear 3D Hull Wave Drag, M6 WLS & `
 Solves 3D nonlinear potential-flow free-surface wave resistance directly on a format-v2 two-level
 `SDFBrick` cut into a stretched sigma grid.
 
-- **Forward steady & polar (`lamx hullwave steady` / `polar`):** Defaults to the fast Metal GPU / C99
-  5-level Geometric Multigrid (`hullwave.lay`, `hullwave_rk4.lay`, `hullwave_steady.lay`) solver with
-  outer/inner active-set preconditioned Anderson acceleration. Passing `--mesh <hull.stl|step|iges|3dm>`
-  enables M6 waterline-clipped degree-3 harmonic WLS surface quadrature (`hullwave_surface.lay`) and
-  Doctors (2003) wet-to-dry stern-transom ventilation (`--transom-mode auto|wet|dry`), plus optional
-  ITTC-78 form factor (`--form-factor`, multiplier `1 + k`, default `1.0`) and catamaran spacing (`--demihull-offset`).
+- **Forward steady (`lamx hullwave steady`):** Defaults to the fast Metal GPU / C99 5-level Geometric
+  Multigrid (`hullwave.lay`, `hullwave_rk4.lay`, `hullwave_steady.lay`) solver with outer/inner
+  active-set preconditioned Anderson acceleration. Passing `--mesh <hull.stl|step|iges|3dm>` enables
+  M6 waterline-clipped degree-3 harmonic WLS surface quadrature (`hullwave_surface.lay`) and Doctors
+  (2003) wet-to-dry stern-transom ventilation (`--transom-mode auto|wet|dry`), plus optional ITTC-78
+  form factor (`--form-factor`, multiplier `1 + k`, default `1.0`) and catamaran spacing
+  (`--demihull-offset`). For speed polars, use `op = "sweep"` over `hullwave.steady` in `workflow.toml`.
 - **Forward 6-DOF RK4 seakeeping (`lamx hullwave seakeeping`):** Defaults to the fast Metal GPU / C99
   4-stage RK4 + 5-level GMG coupled solver (`hullwave_coupled.lay`) with exact implicit 6x6 added mass,
   optional M6 surface WLS & live dry-transom BC (`--mesh`, `--transom-mode`), viscous bare-hull roll damping
@@ -109,9 +110,6 @@ Solves 3D nonlinear potential-flow free-surface wave resistance directly on a fo
 ```bash
 # Forward Metal GPU 5-level GMG + M6 WLS steady wave drag & free 2-DOF sinkage/trim
 lamx hullwave steady hull.sdf --mesh hull.stl --speed 1.7 --free-2dof --json
-
-# Resistance polar across speeds (with M6 WLS, ITTC-57 friction, form factor & effective power P_E)
-lamx hullwave polar hull.sdf --mesh hull.stl --speeds 1.0,1.4,1.8,2.2 --free-2dof --wetted-area 3.1 --form-factor 1.12 --length 4.0 -o drag_polar.table.json
 
 # Reverse-mode @grad steady sensitivities wrt CG, mass & SDFBrick nodes (`hullwave_grad{,_2dof}`)
 lamx hullwave steady hull.sdf --speed 1.7 --free-2dof --grad --json
@@ -127,23 +125,25 @@ lamx hullwave seakeeping hull.sdf --speed 1.08 --wave-amp 0.02 --wave-len 3.75 -
 ```
 "#;
 
-pub const FOIL_GUIDE_MD: &str = r#"# Differentiable 3D Hydrofoil Vortex Lattice (`lamx foil`)
+pub const FOIL_GUIDE_MD: &str = r#"# 3D Hydrofoil Vortex Lattice, `@grad` Optimization & Viscous Water Tunnel (`lamx foil`)
 
 Evaluates steady 3D vortex-lattice lift, induced drag, profile viscous drag, cavitation margin,
-root bending moment, and pitch stability `dMy/dalpha` (`lam_hullwave/hullwave_vlm_grad.lay`), with
-exact `@grad` reverse-mode VJP optimization of spanwise twist/camber schedules.
+root bending moment, and pitch stability `dMy/dalpha` (`lam_hullwave/hullwave_vlm_grad.lay`),
+optimizes spanwise twist/camber schedules via exact `@grad` reverse-mode VJP, and runs 3D viscous
+water-tunnel RANS/LES (`lam_interfoam`) for hydrofoils (`lamx foil viscous`). For angle-of-attack
+or speed/depth polars, wrap `foil.eval` or `foil.viscous` in `op = "sweep"` inside `workflow.toml`.
 
 ## Commands
 
 ```bash
-# Evaluate a single hydrofoil wing or coupled main-foil + stabilizer + strut T-foil system
+# Evaluate a single hydrofoil wing or coupled main-foil + stabilizer + strut T-foil system (VLM)
 lamx foil eval --preset rectangular --span 1.6 --chord 0.2 --twist-deg 2.86 --speed 3.0 --json
 
 # Optimize spanwise twist via @grad L-BFGS-B to minimize induced drag at target lift
 lamx foil opt --span 1.6 --chord 0.2 --target-lift 350.0 --speed 3.0 --check-fd -o opt_wing.foil.json
 
-# Multi-surface hydrofoil + stabilizer + strut incidence polar
-lamx foil polar --preset t-foil --speed 12.0 --alpha-min -2.0 --alpha-max 8.0 -o foil_polar.table.json
+# 3D stretched-grid viscous k-omega SST / LES water-tunnel evaluation (e.g. AMC NACA 0009)
+lamx foil viscous --preset amc-naca0009 --re 1.0e6 --alpha-deg 4.0 --turbulence sst --json
 ```
 "#;
 
@@ -151,14 +151,14 @@ pub const PROP_GUIDE_MD: &str = r#"# Differentiable Propeller VLM & Watertight B
 
 Computes open-water thrust `KT`, torque `10KQ`, and efficiency `eta_O` of a `Z`-bladed marine
 propeller (`lam_hullwave/prop_vlm_grad.lay`), optimizes radial blade pitch & camber via `@grad`
-L-BFGS-B at target thrust, fits quadratic `SpPropCurve` coefficients for self-propulsion, and wraps
-watertight 5-face `.stl` solid blades (`lam_cad/prop_cad.lay`).
+L-BFGS-B at target thrust, and wraps watertight 5-face `.stl` solid blades (`lam_cad/prop_cad.lay`).
+For open-water `J` curves feeding `self_prop.solve`, use `op = "sweep"` over `prop.eval` in `workflow.toml`.
 
 ## Commands
 
 ```bash
-# Open-water curve sweep + quadratic KT(J), 10KQ(J) fit
-lamx prop polar --preset vp1304 --diam 0.25 --rps 15.0 -o prop_ow.table.json
+# Single advance-ratio open-water evaluation
+lamx prop eval --preset vp1304 --diam 0.25 --rps 15.0 --j-adv 0.90 --json
 
 # @grad L-BFGS-B blade optimization maximizing eta_O at target KT = 0.295
 lamx prop opt --preset guide-3b --j-adv 1.0 --kt-target 0.295 --check-fd -o opt.prop.json

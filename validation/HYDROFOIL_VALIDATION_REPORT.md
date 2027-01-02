@@ -153,8 +153,8 @@ lamx validate run u1_foil --bench-gpu
 # Run & score through the unified scorecard harness (`u1_foil` suite)
 bazel run //crates/lam-scorecard:scorecard -- all --only u1_foil
 
-# Native Rust CLI hydrofoil polar driver (`lamx interfoam foil-polar`, see `lamx guide interfoam`)
-bazel-bin/crates/lamx/lamx interfoam foil-polar --help
+# Native Rust CLI 3D viscous hydrofoil driver (`lamx foil viscous`, see `lamx guide foil`)
+bazel-bin/crates/lamx/lamx foil viscous --help
 
 # Full fine-grid convergence report including s128 2D and s128 AMC NACA 0009
 LAM_U1_FOIL_FINE=1 lamx validate run u1_foil --bench-gpu --json-out u1_stretched_fine.json

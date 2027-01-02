@@ -1,0 +1,54 @@
+name = "generic_parameter_sweep"
+
+# 1. Generate a reference Wigley hull mesh in memory
+[[step]]
+op = "hydro.preset"
+id = "hull"
+kind = "wigley"
+
+# 2. 1D range sweep over heel_deg on hydro.eval -> TableArtifact + CSV
+[[step]]
+op = "sweep"
+id = "heel_sweep"
+title = "Wigley hydrostatic heel sweep"
+csv = "heel_sweep.csv"
+
+[step.over]
+heel_deg = { start = 0.0, stop = 30.0, n = 4 }
+
+[step.run]
+op = "hydro.eval"
+mesh = "$hull"
+cg_z = 0.0
+
+# 3. 2D Cartesian sweep over foil depth x twist_deg on foil.eval
+[[step]]
+op = "sweep"
+id = "foil_grid"
+title = "Hydrofoil depth x twist grid"
+csv = "foil_grid.csv"
+
+[step.over]
+depth_m = [0.25, 0.50]
+twist_deg = [1.0, 3.0, 5.0]
+
+[step.run]
+op = "foil.eval"
+span = 1.4
+chord = 0.18
+u_inf = 6.0
+
+# 4. Open-water propeller sweep over J using prop.eval
+[[step]]
+op = "sweep"
+id = "prop_j"
+title = "VP1304 open-water J sweep"
+csv = "prop_j.csv"
+
+[step.over]
+j_adv = { start = 0.6, stop = 1.2, n = 4 }
+
+[step.run]
+op = "prop.eval"
+preset = "vp1304"
+n_rps = 15.0

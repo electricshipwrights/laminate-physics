@@ -10,7 +10,7 @@ nav_order = 6
 subtitle = "Tier 3 · Two-Phase Viscous CFD"
 [[infobox.rows]]
 label = "CLI commands"
-value = "`lamx interfoam tank`, `dambreak`, `foil-polar`"
+value = "`lamx interfoam tank`, `lamx foil viscous` (`lamx validate run dambreak`)"
 [[infobox.rows]]
 label = "Backends"
 value = "Apple Metal GPU, C99 CPU"

@@ -67,8 +67,8 @@
 <tr><th scope="row">Advection verif.</th><td>LeVeque (1996) 3D swirl (<code>vof_swirl</code>, <code>0.41% L1</code>, <code>p = 2.03</code>)</td></tr>
 <tr><th scope="row">Slamming EFD</th><td>MARIN SPHERIC Test 2 (<code>3.22 m</code> tank, box obstacle)</td></tr>
 <tr><th scope="row">Split status</th><td>Code Verif. (<code>vof_swirl</code>) &amp; Calibration/Dev (MARIN)</td></tr>
-<tr><th scope="row">Solvers tested</th><td><code>lam_vof</code>, <a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a> (<code>lamx interfoam dambreak</code>)</td></tr>
-<tr><th scope="row">Runners</th><td><code>lamx validate run vof_swirl</code>, <code>lamx interfoam dambreak</code></td></tr>
+<tr><th scope="row">Solvers tested</th><td><code>lam_vof</code>, <a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a> (<code>lamx validate run dambreak</code>)</td></tr>
+<tr><th scope="row">Runners</th><td><code>lamx validate run vof_swirl</code>, <code>lamx validate run dambreak</code></td></tr>
 </tbody></table>
 </aside>
 
@@ -86,9 +86,9 @@
 <h2 id="marin-spheric-test-2-3d-dam-break-impact">MARIN SPHERIC Test 2 (3D dam break impact) <a class="anchor-link" href="#marin-spheric-test-2-3d-dam-break-impact" aria-label="Link to section">#</a></h2>
 <p>MARIN SPHERIC Test 2 releases a 0.55 m column of water inside a 3.22 m tank into a rigid box obstacle instrumented with free-surface height probes (<code>H2</code>, <code>H4</code>) and slamming impact pressure transducers (<code>P1</code>).</p>
 <ul>
-<li><strong><code>lamx interfoam dambreak</code></strong> solves the full 3D breaking wave impact using Geometric MYC-PLIC, Vreman LES, and 5-level MG / 8-level MG-PCG pressure projection.</li>
-<li><strong>Agreement:</strong> Free-surface wave probes <code>H4</code> and <code>H2</code> track MARIN experiments within <strong><code>5.5–15 mm</code></strong>, and the primary slamming impact peak <code>P1</code> lands within <strong><code>−7.8%</code> to <code>−13.6%</code></strong>.</li>
-<li><strong>Run locally:</strong> <code>lamx interfoam dambreak</code> supports in-loop APNG/MP4 capture, <code>--snapshots-dir</code>, and <code>--serve</code> live browser streaming (see <a class="wikilink" href="visualization.html" data-wiki-slug="visualization">Visualization (render, serve, view)</a>).</li>
+<li><strong>Two-phase solver:</strong> <a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a> solves the 3D breaking wave impact using Geometric MYC-PLIC, Vreman LES, and 5-level MG / 8-level MG-PCG pressure projection.</li>
+<li><strong>Fine-grid impact agreement:</strong> On the full MARIN SPHERIC Test 2 run through box impact, free-surface wave probes <code>H4</code> and <code>H2</code> track MARIN experiments within <strong><code>5.5–15 mm</code></strong>, and the primary slamming impact peak <code>P1</code> lands within <strong><code>−7.8%</code> to <code>−13.6%</code></strong>.</li>
+<li><strong>Fast native regression check:</strong> <code>lamx validate run dambreak --bench-gpu</code> runs a compact 3D MYC-PLIC dam-break bore-collapse, VOF mass-conservation, falling-block gravity-momentum, and CPU/Metal parity suite (see <a class="wikilink" href="lamx.html" data-wiki-slug="lamx">CLI &amp; Workflows (lamx)</a> for <code>lamx validate</code>).</li>
 </ul>
 <figure class="wiki-thumb">
   <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360">
@@ -106,7 +106,7 @@
       
     </div>
 
-    <div class="backlinks-box"><strong>What links here:</strong> <ul class="backlinks-list"><li><a class="wikilink" href="blind-validation.html" data-wiki-slug="blind-validation">Blind vs. Calibration Split</a></li><li><a class="wikilink" href="gcibm.html" data-wiki-slug="gcibm">GCIBM</a></li><li><a class="wikilink" href="index.html" data-wiki-slug="index">Laminate Physics</a></li><li><a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a></li><li><a class="wikilink" href="lamx.html" data-wiki-slug="lamx">CLI &amp; Workflows (lamx)</a></li><li><a class="wikilink" href="solvers.html" data-wiki-slug="solvers">Capability Matrix</a></li><li><a class="wikilink" href="stretched-grids.html" data-wiki-slug="stretched-grids">Stretched Grids &amp; Tank Limits</a></li><li><a class="wikilink" href="validation.html" data-wiki-slug="validation">Verification &amp; Validation</a></li></ul></div>
+    <div class="backlinks-box"><strong>What links here:</strong> <ul class="backlinks-list"><li><a class="wikilink" href="blind-validation.html" data-wiki-slug="blind-validation">Blind vs. Calibration Split</a></li><li><a class="wikilink" href="gcibm.html" data-wiki-slug="gcibm">GCIBM</a></li><li><a class="wikilink" href="index.html" data-wiki-slug="index">Laminate Physics</a></li><li><a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a></li><li><a class="wikilink" href="solvers.html" data-wiki-slug="solvers">Capability Matrix</a></li><li><a class="wikilink" href="stretched-grids.html" data-wiki-slug="stretched-grids">Stretched Grids &amp; Tank Limits</a></li><li><a class="wikilink" href="validation.html" data-wiki-slug="validation">Verification &amp; Validation</a></li></ul></div>
 
     <nav class="navbox" aria-label="Wiki directory">
 <div class="navbox-title"><a href="index.html">Laminate Physics Wiki</a></div>

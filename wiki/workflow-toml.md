@@ -66,6 +66,29 @@ brick = "$hull"
 out = "preview.png"
 ```
 
+## Generic parameter sweeps (`op = "sweep"`)
+
+Rather than requiring a separate `*.polar` op for every parameter, `op = "sweep"` runs **any** scalar-producing op over one or more parameter axes (`[v1, v2, ...]` or `{ start, stop, n }`), reuses warm GPU/CPU solvers and `$step_id` artifacts in memory, and collects every numeric output into a canonical `TableArtifact` bound to `$id` (ready for `self_prop.solve`, `view.plot`, or CSV export):
+
+```toml
+[[step]]
+op = "sweep"
+id = "foil_depth_twist"
+csv = "foil_grid.csv"
+
+[step.over]
+depth_m = [0.25, 0.45]
+twist_deg = { start = 0.0, stop = 6.0, n = 4 }
+
+[step.run]
+op = "foil.eval"
+span = 1.4
+chord = 0.18
+u_inf = 8.0
+```
+
+You can sweep `hullwave.steady` over `speed` or `demihull_offset`, `foil.viscous` over `alpha_deg`, `prop.eval` over `j_adv`, `hydro.eval` over `heel_deg` and `cg_z`, or `interfoam.tank` / `seakeeping.tank` over speed or wave period. Multiple axes execute as a Cartesian product in key order and are validated at `--dry-run` time.
+
 ## Smart backend selection (`--backend auto`)
 
 When running a workflow without explicit backend overrides, `lamx` picks the fastest accurate backend per op:
@@ -80,4 +103,4 @@ When running a workflow without explicit backend overrides, `lamx` picks the fas
 - `--serve`: Starts an in-process HTML + Server-Sent Events live viewer (`--serve-tailscale` binds over Tailscale; `--serve-hold` keeps the page alive after completion) — see [[Visualization (render, serve, view)]].
 - `lamx run -`: Reads an ephemeral `workflow.toml` directly from `stdin`.
 
-See [[CLI & Workflows (lamx)]] for all 40 ops, installation options, and validation runners.
+See [[CLI & Workflows (lamx)]] for all 37 ops, installation options, and validation runners.

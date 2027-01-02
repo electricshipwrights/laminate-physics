@@ -1574,12 +1574,24 @@ fn read_f32_le(path: &Path) -> Result<Vec<f32>, String> {
 // 5. Typed Tabular / Polar / Optimization History Artifact (`.table.json` / `.csv`)
 // ============================================================================
 
+fn deserialize_f64_or_null<'de, D>(deserializer: D) -> Result<Vec<Vec<f64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Vec<Vec<Option<f64>>> = Vec::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .map(|row| row.into_iter().map(|v| v.unwrap_or(f64::NAN)).collect())
+        .collect())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct TableArtifact {
     pub title: String,
     pub columns: Vec<String>,
     #[serde(default)]
     pub units: Vec<String>,
+    #[serde(deserialize_with = "deserialize_f64_or_null")]
     pub rows: Vec<Vec<f64>>,
     #[serde(default)]
     pub summary: BTreeMap<String, f64>,

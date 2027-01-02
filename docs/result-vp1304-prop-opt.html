@@ -439,7 +439,7 @@
         <span>Run this simulation locally with <code>lamx</code></span>
         <button id="copyCmdBtn" class="sm-btn" type="button">Copy</button>
       </div>
-      <pre><code id="reproCmd">lamx prop opt --preset vp1304 --diam 0.25 --blades 5 --rps 15 --j-adv 1.0 --kt-target 0.28 --vary-camber -o vp1304_opt.prop.json &amp;&amp; lamx prop polar --spec vp1304_opt.prop.json</code></pre>
+      <pre><code id="reproCmd">lamx prop opt --preset vp1304 --diam 0.25 --blades 5 --rps 15 --j-adv 1.0 --kt-target 0.28 --vary-camber -o vp1304_opt.prop.json &amp;&amp; lamx prop eval --spec vp1304_opt.prop.json --j-adv 1.0</code></pre>
     </div>
 
     <nav class="navbox" aria-label="Wiki directory">
