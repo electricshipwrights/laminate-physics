@@ -1,6 +1,6 @@
 # Laminate Physics — Contributor & Agent Guide
 
-This repository contains Laminate v2 (`.lam` / `.lay`) marine hydrodynamics solvers compiled to Apple Metal, C99, and a 14-crate Rust runtime & unified `lamx` CLI (`crates/`), along with ASME V&V 20 verification plus empirical towing-tank / wind-tunnel validation suites.
+This repository contains Laminate v2 (`.lam` / `.lay`) marine hydrodynamics solvers compiled to Apple Metal, C99, and a 15-crate Rust runtime & unified `lamx` CLI (`crates/`), along with ASME V&V 20 verification plus empirical towing-tank / wind-tunnel validation suites.
 
 ## Preferred vs. Superseded Solvers & Internal Techniques
 

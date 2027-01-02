@@ -76,8 +76,19 @@ impl PropQuadraticCurve {
         }
     }
 
-    /// Extracts a [`PropQuadraticCurve`] from the `summary` map written by [`crate::PropVlmSolver::sweep_open_water_curve`].
+    /// Reconstructs a [`PropQuadraticCurve`] from a propeller open-water `TableArtifact`
+    /// (either pre-fitted summary coefficients or a generic `sweep` over `prop.eval`).
     pub fn from_prop_table(tbl: &TableArtifact) -> Result<Self, String> {
+        Self::from_prop_table_with_defaults(tbl, 0.25, 1025.0)
+    }
+
+    /// Reconstructs a [`PropQuadraticCurve`] from a propeller open-water `TableArtifact`,
+    /// falling back to `default_diam_m` and `default_rho` when the table does not carry them.
+    pub fn from_prop_table_with_defaults(
+        tbl: &TableArtifact,
+        default_diam_m: f64,
+        default_rho: f64,
+    ) -> Result<Self, String> {
         if tbl.summary.contains_key("kt0") && tbl.summary.contains_key("kq0") {
             let get = |k: &str| -> Result<f64, String> {
                 tbl.summary
@@ -86,8 +97,8 @@ impl PropQuadraticCurve {
                     .ok_or_else(|| format!("propeller table `{}` missing summary key `{k}`", tbl.title))
             };
             return Ok(Self {
-                d_prop: get("d_prop")?,
-                rho: get("rho")?,
+                d_prop: tbl.summary.get("d_prop").copied().unwrap_or(default_diam_m),
+                rho: tbl.summary.get("rho").copied().unwrap_or(default_rho),
                 kt0: get("kt0")?,
                 kt1: get("kt1")?,
                 kt2: get("kt2")?,
@@ -98,37 +109,48 @@ impl PropQuadraticCurve {
             });
         }
         // Fallback for generic `sweep` tables produced by sweeping `prop.eval` over `j_adv`:
-        // fit quadratic K_T(J) and K_Q(J) directly from table columns.
+        // fit quadratic K_T(J) and 10*K_Q(J) directly from table columns.
+        // (`SpPropCurve.kq0..2` represent `10 * K_Q(J)` to match `self_propulsion.lay`.)
         let (_, j_vals) = tbl
             .column_values("j_adv")
             .or_else(|| tbl.column_values("j"))
-            .or_else(|| tbl.column_values("0"))
             .ok_or_else(|| format!("propeller table `{}` has no `j_adv` or `j` column", tbl.title))?;
         let (_, kt_vals) = tbl
             .column_values("kt")
             .or_else(|| tbl.column_values("k_t"))
             .ok_or_else(|| format!("propeller table `{}` has no `kt` column", tbl.title))?;
         let (kq_name, kq_raw) = tbl
-            .column_values("kq")
-            .or_else(|| tbl.column_values("k_q"))
-            .or_else(|| tbl.column_values("kq10"))
+            .column_values("kq10")
             .or_else(|| tbl.column_values("ten_kq"))
-            .ok_or_else(|| format!("propeller table `{}` has no `kq` or `kq10` column", tbl.title))?;
-        let kq_vals: Vec<f64> = if kq_name == "kq10" || kq_name == "ten_kq" {
-            kq_raw.into_iter().map(|v| v * 0.1).collect()
+            .or_else(|| tbl.column_values("kq"))
+            .or_else(|| tbl.column_values("k_q"))
+            .ok_or_else(|| format!("propeller table `{}` has no `kq10` or `kq` column", tbl.title))?;
+        let kq10_vals: Vec<f64> = if kq_name == "kq" || kq_name == "k_q" {
+            kq_raw.into_iter().map(|v| v * 10.0).collect()
         } else {
             kq_raw
         };
         let (kt0, kt1, kt2) = fit_quadratic_ls(&j_vals, &kt_vals)?;
-        let (kq0, kq1, kq2) = fit_quadratic_ls(&j_vals, &kq_vals)?;
+        let (kq0, kq1, kq2) = fit_quadratic_ls(&j_vals, &kq10_vals)?;
+        let first_finite_pos = |col: &str| {
+            tbl.column_values(col)
+                .and_then(|(_, vals)| vals.into_iter().find(|v| v.is_finite() && *v > 0.0))
+        };
         let d_prop = tbl
             .summary
             .get("d_prop")
             .copied()
-            .or_else(|| tbl.column_values("diam_m").and_then(|(_, v)| v.first().copied()))
-            .or_else(|| tbl.column_values("d_prop").and_then(|(_, v)| v.first().copied()))
-            .unwrap_or(0.25);
-        let rho = tbl.summary.get("rho").copied().unwrap_or(1025.0);
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .or_else(|| first_finite_pos("diam_m"))
+            .or_else(|| first_finite_pos("d_prop"))
+            .unwrap_or(default_diam_m);
+        let rho = tbl
+            .summary
+            .get("rho")
+            .copied()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .or_else(|| first_finite_pos("rho"))
+            .unwrap_or(default_rho);
         Ok(Self {
             d_prop,
             rho,
@@ -164,10 +186,28 @@ fn fit_quadratic_ls(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64), String> {
             xs.len()
         ));
     }
+    if xs.iter().any(|v| !v.is_finite()) || ys.iter().any(|v| !v.is_finite()) {
+        return Err("non-finite (J, K) values when fitting quadratic propeller curve".to_string());
+    }
+    let mut uniq: Vec<f64> = Vec::new();
+    for &x in xs {
+        if !uniq.iter().any(|u| (u - x).abs() <= 1.0e-12) {
+            uniq.push(x);
+        }
+    }
+    if uniq.len() < 3 {
+        return Err(format!(
+            "need at least 3 distinct J values to fit quadratic propeller curve (got {})",
+            uniq.len()
+        ));
+    }
+    // Center x around its mean for better normal-equation conditioning.
+    let x_mean = xs.iter().sum::<f64>() / (xs.len() as f64);
     let mut a = [[0.0_f64; 3]; 3];
     let mut b = [0.0_f64; 3];
     for (&x, &y) in xs.iter().zip(ys.iter()) {
-        let p = [1.0, x, x * x];
+        let u = x - x_mean;
+        let p = [1.0, u, u * u];
         for r in 0..3 {
             b[r] += p[r] * y;
             for c in 0..3 {
@@ -192,8 +232,8 @@ fn fit_quadratic_ls(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64), String> {
         }
         aug.swap(col, piv);
         let d = aug[col][col];
-        if d.abs() < 1.0e-15 {
-            return Err("singular normal equations fitting quadratic propeller curve".to_string());
+        if !d.is_finite() || d.abs() < 1.0e-12 {
+            return Err("ill-conditioned normal equations fitting quadratic propeller curve".to_string());
         }
         for c in col..4 {
             aug[col][c] /= d;
@@ -208,7 +248,15 @@ fn fit_quadratic_ls(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64), String> {
             }
         }
     }
-    Ok((aug[0][3], aug[1][3], aug[2][3]))
+    // Uncenter: a0 + a1*(x - m) + a2*(x - m)^2
+    let (a0, a1, a2) = (aug[0][3], aug[1][3], aug[2][3]);
+    let c0 = a0 - a1 * x_mean + a2 * x_mean * x_mean;
+    let c1 = a1 - 2.0 * a2 * x_mean;
+    let c2 = a2;
+    if !c0.is_finite() || !c1.is_finite() || !c2.is_finite() {
+        return Err("non-finite quadratic propeller curve coefficients".to_string());
+    }
+    Ok((c0, c1, c2))
 }
 
 impl From<PropCurveFit> for PropQuadraticCurve {
@@ -271,7 +319,8 @@ impl SelfPropulsionSolver {
         self.kernels.runtime()
     }
 
-    /// Converts a `hullwave.polar` [`TableArtifact`] (`u_mps`, `r_total_n` or `r_wave_n`) into speed inputs.
+    /// Converts a hull resistance sweep [`TableArtifact`] (`u_mps`/`speed_mps`/`speed`/`u_inf`,
+    /// `r_total_n`/`total_drag_n`/`r_wave_n`/`wave_drag_n`/`mean_fx_n`) into speed inputs.
     pub fn speeds_from_resistance_table(
         polar: &TableArtifact,
         wake_frac: f64,
@@ -284,7 +333,6 @@ impl SelfPropulsionSolver {
             .or_else(|| polar.column_values("speed_mps"))
             .or_else(|| polar.column_values("speed"))
             .or_else(|| polar.column_values("u_inf"))
-            .or_else(|| polar.column_values("0"))
             .ok_or_else(|| format!("polar table `{}` has no `u_mps` or `speed` column", polar.title))?;
         let (_, r_vals) = polar
             .column_values("r_total_n")
@@ -301,18 +349,30 @@ impl SelfPropulsionSolver {
                 )
             })?;
 
-        Ok(u_vals
-            .into_iter()
-            .zip(r_vals)
-            .map(|(u_ship, r_bare)| SelfPropSpeedInput {
+        let mut out = Vec::with_capacity(u_vals.len());
+        for (i, (u_ship, r_bare)) in u_vals.into_iter().zip(r_vals).enumerate() {
+            if !u_ship.is_finite() || u_ship <= 0.0 {
+                return Err(format!(
+                    "polar table `{}` row {i} has non-positive/non-finite speed ({u_ship})",
+                    polar.title
+                ));
+            }
+            if !r_bare.is_finite() {
+                return Err(format!(
+                    "polar table `{}` row {i} has non-finite resistance ({r_bare})",
+                    polar.title
+                ));
+            }
+            out.push(SelfPropSpeedInput {
                 u_ship,
                 r_bare: r_bare.max(1.0e-4),
                 wake_frac,
                 thrust_ded,
                 eta_r,
                 sfc,
-            })
-            .collect())
+            });
+        }
+        Ok(out)
     }
 
     fn validate_prop_curve(prop: PropQuadraticCurve) -> Result<(), String> {
@@ -507,5 +567,88 @@ impl SelfPropulsionSolver {
     /// Raw kernel handle for 3D actuator-disk sampling/injection and PI governor FSI loops.
     pub fn raw_kernels(&self) -> &sp::SelfPropulsionKernels {
         &self.kernels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_prop_table_preserves_kq10_scale_diam_and_rho() {
+        let truth = PropQuadraticCurve::wageningen_b4_70(0.42, 1000.0);
+        let js = [0.4, 0.6, 0.8, 1.0, 1.2];
+        let rows: Vec<Vec<f64>> = js
+            .iter()
+            .map(|&j| {
+                let kt = truth.kt0 + truth.kt1 * j + truth.kt2 * j * j;
+                let kq10 = truth.kq0 + truth.kq1 * j + truth.kq2 * j * j;
+                vec![j, kt, kq10, 0.42, 1000.0]
+            })
+            .collect();
+        let tbl = TableArtifact {
+            title: "prop.eval sweep".to_string(),
+            columns: vec![
+                "j_adv".into(),
+                "kt".into(),
+                "kq10".into(),
+                "diam_m".into(),
+                "rho".into(),
+            ],
+            units: vec![],
+            rows,
+            summary: BTreeMap::new(),
+        };
+        let fit = PropQuadraticCurve::from_prop_table(&tbl).unwrap();
+        assert!((fit.d_prop - 0.42).abs() < 1e-12);
+        assert!((fit.rho - 1000.0).abs() < 1e-12);
+        assert!((fit.kt0 - truth.kt0).abs() < 1e-10);
+        assert!((fit.kt1 - truth.kt1).abs() < 1e-10);
+        assert!((fit.kt2 - truth.kt2).abs() < 1e-10);
+        assert!((fit.kq0 - truth.kq0).abs() < 1e-10);
+        assert!((fit.kq1 - truth.kq1).abs() < 1e-10);
+        assert!((fit.kq2 - truth.kq2).abs() < 1e-10);
+
+        // Also verify unscaled `kq` column is multiplied by 10.0 to match `10 * K_Q`.
+        let rows_kq: Vec<Vec<f64>> = js
+            .iter()
+            .map(|&j| {
+                let kt = truth.kt0 + truth.kt1 * j + truth.kt2 * j * j;
+                let kq = 0.1 * (truth.kq0 + truth.kq1 * j + truth.kq2 * j * j);
+                vec![j, kt, kq]
+            })
+            .collect();
+        let tbl_kq = TableArtifact {
+            title: "prop kq".to_string(),
+            columns: vec!["j_adv".into(), "kt".into(), "kq".into()],
+            units: vec![],
+            rows: rows_kq,
+            summary: BTreeMap::new(),
+        };
+        let fit_kq = PropQuadraticCurve::from_prop_table_with_defaults(&tbl_kq, 0.35, 1020.0).unwrap();
+        assert!((fit_kq.d_prop - 0.35).abs() < 1e-12);
+        assert!((fit_kq.rho - 1020.0).abs() < 1e-12);
+        assert!((fit_kq.kq0 - truth.kq0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn from_prop_table_and_speeds_reject_bad_inputs() {
+        // Non-finite values must error rather than return NaN coefficients.
+        assert!(fit_quadratic_ls(&[0.5, 0.8, 1.1], &[0.3, f64::NAN, 0.1]).is_err());
+        // Fewer than 3 distinct J values must error.
+        assert!(fit_quadratic_ls(&[0.5, 0.5, 1.0], &[0.3, 0.3, 0.1]).is_err());
+
+        // Missing speed column must NOT silently fall back to column 0.
+        let bad_res = TableArtifact {
+            title: "demihull sweep".to_string(),
+            columns: vec!["demihull_offset".into(), "total_drag_n".into()],
+            units: vec![],
+            rows: vec![vec![0.5, 10.0], vec![0.8, 9.5]],
+            summary: BTreeMap::new(),
+        };
+        assert!(
+            SelfPropulsionSolver::speeds_from_resistance_table(&bad_res, 0.1, 0.1, 1.0, 0.0)
+                .is_err()
+        );
     }
 }

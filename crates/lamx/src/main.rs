@@ -1922,7 +1922,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 "roll-opt" => serde_json::to_value(schema_for!(RollOptConfig)),
                 "les-wake" => serde_json::to_value(schema_for!(LesSdfWakeConfig)),
                 "interfoam-tank" => serde_json::to_value(schema_for!(SdfTowingTankConfig)),
-                "foil-viscous" => serde_json::to_value(schema_for!(HydrofoilPolarConfig)),
+                "foil-viscous" => {
+                    let wf = serde_json::to_value(schema_for!(WorkflowSpec))
+                        .map_err(|e| e.to_string())?;
+                    return emit_workflow_op_schema(&wf, "foil.viscous");
+                }
                 "sdf-foil3d" => serde_json::to_value(schema_for!(SdfFoil3DSpec)),
                 "validate-outcome" => serde_json::to_value(schema_for!(SuiteOutcome)),
                 "sdf-render" => serde_json::to_value(schema_for!(SdfRenderOptions)),
@@ -4059,16 +4063,19 @@ fn run_prop(backend: BackendArg, json_mode: bool, cmd: PropCmd) -> Result<(), St
             if let Some(p) = &out_spec {
                 prop_spec.save_json(p)?;
             }
-            let m = solver.eval_open_water(
-                &prop_spec,
-                &PropEvalConfig {
-                    n_rps: rps,
-                    j_adv,
-                    ..PropEvalConfig::default()
-                },
-            )?;
+            let eval_cfg = PropEvalConfig {
+                n_rps: rps,
+                j_adv,
+                ..PropEvalConfig::default()
+            };
+            let m = solver.eval_open_water(&prop_spec, &eval_cfg)?;
             if json_mode {
-                emit_json(&m)
+                let mut v = serde_json::to_value(&m).map_err(|e| e.to_string())?;
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("diam_m".to_string(), json!(prop_spec.diam_m));
+                    obj.insert("rho".to_string(), json!(eval_cfg.rho));
+                }
+                emit_json(&v)
             } else {
                 println!(
                     "Propeller `{}` ({}) @ J={:.3}, n={:.1} rps: KT={:.4}, 10KQ={:.4}, eta_O={:.4}, T={:.2} N, Q={:.2} N*m",
@@ -4195,7 +4202,7 @@ fn run_self_prop(backend: BackendArg, json_mode: bool, cmd: SelfPropCmd) -> Resu
             )?;
             let curve = if let Some(pt) = &prop_table {
                 let pt_art = TableArtifact::load_json(pt)?;
-                PropQuadraticCurve::from_prop_table(&pt_art)?
+                PropQuadraticCurve::from_prop_table_with_defaults(&pt_art, diam, rho)?
             } else {
                 PropQuadraticCurve::wageningen_b4_70(diam, rho)
             };

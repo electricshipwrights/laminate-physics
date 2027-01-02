@@ -846,11 +846,12 @@ resolution = 24
             .unwrap()
             < 1.0e-4
     );
+    let peak_eta_d = cs_steps[5]["result"]["summary"]["peak_eta_d"]
+        .as_f64()
+        .unwrap();
     assert!(
-        cs_steps[5]["result"]["summary"]["peak_eta_d"]
-            .as_f64()
-            .unwrap()
-            > 0.50
+        peak_eta_d > 0.50 && peak_eta_d < 1.0,
+        "expected physical self-propulsion peak_eta_d in (0.50, 1.0), got {peak_eta_d}"
     );
     assert_eq!(cs_steps[6]["result"]["mesh_audit"]["is_watertight"], true);
     assert!(
@@ -3388,6 +3389,32 @@ op = "sweep"
 "#,
             "nested",
         ),
+        (
+            "bad_point_1",
+            r#"
+[[step]]
+op = "sweep"
+[step.over]
+twist_deg = [1.0, "not_a_number"]
+[step.run]
+op = "foil.eval"
+"#,
+            "point #1",
+        ),
+        (
+            "disallowed_inner_out",
+            r#"
+[[step]]
+op = "sweep"
+[step.over]
+j_adv = [0.6, 0.8]
+[step.run]
+op = "prop.eval"
+preset = "vp1304"
+out = "overwrite.prop.json"
+"#,
+            "cannot set file output",
+        ),
     ];
     for (name, toml_src, needle) in bad_cases {
         let p = tmp.join(format!("{name}.toml"));
@@ -3461,5 +3488,62 @@ op = "sweep"
     let prop_csv = fs::read_to_string(tmp.join("prop_j.csv")).unwrap();
     assert!(prop_csv.lines().next().unwrap().contains("j_adv"));
     assert!(prop_csv.lines().next().unwrap().contains("kt"));
+    assert!(prop_csv.lines().next().unwrap().contains("diam_m"));
     assert_eq!(prop_csv.lines().count(), 5); // header + 4 rows
+
+    // 4. Sweeping foil.eval across alpha_deg including 0.0 produces a unified schema & loadable TableArtifact
+    let foil_alpha_wf = tmp.join("foil_alpha.workflow.toml");
+    fs::write(
+        &foil_alpha_wf,
+        r#"
+name = "foil_alpha_sweep_test"
+[[step]]
+op = "sweep"
+id = "alpha_polar"
+out = "foil_alpha.table.json"
+[step.over]
+alpha_deg = [-2.0, 0.0, 2.0, 4.0]
+[step.run]
+op = "foil.eval"
+span = 1.4
+chord = 0.18
+u_inf = 6.0
+"#,
+    )
+    .unwrap();
+    let fa_out = Command::new(&bin)
+        .args([
+            "--json",
+            "--backend",
+            "cpu",
+            "run",
+            foil_alpha_wf.to_str().unwrap(),
+            "--out-dir",
+            tmp.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        fa_out.status.success(),
+        "foil alpha sweep failed:\n{}",
+        String::from_utf8_lossy(&fa_out.stderr)
+    );
+    let fa_tbl = lam_artifacts::TableArtifact::load_json(&tmp.join("foil_alpha.table.json")).unwrap();
+    assert_eq!(fa_tbl.rows.len(), 4);
+    let (_, cls) = fa_tbl.column_values("cl").expect("unified cl column");
+    assert!(cls.iter().all(|v| v.is_finite()), "expected finite cl across alpha=0: {cls:?}");
+
+    // 5. TableArtifact with NaN cells round-trips cleanly through JSON null <-> NaN
+    let nan_tbl = lam_artifacts::TableArtifact {
+        title: "heterogeneous".to_string(),
+        columns: vec!["x".into(), "y".into()],
+        units: vec![],
+        rows: vec![vec![1.0, f64::NAN], vec![2.0, 3.5]],
+        summary: std::collections::BTreeMap::new(),
+    };
+    let nan_path = tmp.join("nan_roundtrip.table.json");
+    nan_tbl.save_json(&nan_path).unwrap();
+    let loaded_nan = lam_artifacts::TableArtifact::load_json(&nan_path).unwrap();
+    assert!(loaded_nan.rows[0][1].is_nan());
+    assert_eq!(loaded_nan.rows[1][1], 3.5);
 }

@@ -295,7 +295,7 @@ pub const SUITES: &[SuiteInfo] = &[
     },
     SuiteInfo {
         id: "dambreak",
-        title: "MARIN SPHERIC Test 2 3D two-phase MYC-PLIC dam break impact benchmark",
+        title: "3D two-phase MYC-PLIC dam-break bore collapse, VOF mass & falling-block momentum check",
         solver: "interfoam",
         tier: "full",
         supports_gpu_bench: true,

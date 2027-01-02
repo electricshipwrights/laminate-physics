@@ -145,7 +145,7 @@ twist_deg = { start = 0.0, stop = 6.0, n = 4 }
 op = "foil.eval"
 span = 1.4
 chord = 0.18
-depth = 0.35
+depth_m = 0.35
 u_inf = 8.0
 ```
 "#;
@@ -200,7 +200,13 @@ impl SweepAxis {
                 }
                 let denom = (*n - 1) as f64;
                 Ok((0..*n)
-                    .map(|i| json!(*start + (*stop - *start) * (i as f64) / denom))
+                    .map(|i| {
+                        if i == *n - 1 {
+                            json!(*stop)
+                        } else {
+                            json!(*start + (*stop - *start) * (i as f64) / denom)
+                        }
+                    })
                     .collect())
             }
             Self::Values(vals) => {
@@ -1932,12 +1938,33 @@ fn instantiate_sweep_step(
     axis_names: &[String],
     point: &[Value],
 ) -> Result<WorkflowStep, String> {
+    const DISALLOWED_OUTPUT_KEYS: &[&str] = &[
+        "out",
+        "csv",
+        "vtr",
+        "stl",
+        "wave_out",
+        "field_out",
+        "iso_stl",
+        "apng",
+        "mp4",
+        "storyboard",
+        "frames_dir",
+        "snapshots_dir",
+    ];
     let inner_op = run
         .get("op")
         .and_then(Value::as_str)
         .ok_or_else(|| "`sweep.run` must specify string field `op`".to_string())?;
     if inner_op == "sweep" {
         return Err("nested `op = \"sweep\"` inside `sweep.run` is not supported".to_string());
+    }
+    for &key in DISALLOWED_OUTPUT_KEYS {
+        if run.get(key).is_some_and(|v| !v.is_null()) {
+            return Err(format!(
+                "`sweep.run` cannot set file output `{key}` (each sweep point would overwrite the same path); put `out` / `csv` on the outer `op = \"sweep\"` step instead"
+            ));
+        }
     }
     let mut map = serde_json::Map::with_capacity(run.len() + axis_names.len());
     for (k, v) in run {
@@ -1955,6 +1982,7 @@ fn collect_numeric_scalars(val: &Value, out: &mut Vec<(String, f64)>) {
     let Some(obj) = val.as_object() else {
         return;
     };
+    let top_keys: HashSet<&str> = obj.keys().map(String::as_str).collect();
     let mut seen: HashSet<String> = HashSet::new();
     for (k, v) in obj {
         if let Some(x) = v.as_f64() {
@@ -1969,7 +1997,7 @@ fn collect_numeric_scalars(val: &Value, out: &mut Vec<(String, f64)>) {
             for (sk, sv) in sub {
                 if let Some(x) = sv.as_f64() {
                     if x.is_finite() {
-                        let col = if seen.contains(sk) {
+                        let col = if top_keys.contains(sk.as_str()) || seen.contains(sk) {
                             format!("{k}.{sk}")
                         } else {
                             sk.clone()
@@ -2199,9 +2227,11 @@ fn validate_single_step_refs(
             WorkflowStep::Sweep { over, run, .. } => {
                 let (axis_names, points) = expand_sweep_points(over)
                     .map_err(|e| format!("step #{idx} (`sweep`): {e}"))?;
-                let first = instantiate_sweep_step(run, &axis_names, &points[0])
-                    .map_err(|e| format!("step #{idx} (`sweep`): {e}"))?;
-                validate_single_step_refs(idx, &first, defined)?;
+                for (pi, pt) in points.iter().enumerate() {
+                    let inner = instantiate_sweep_step(run, &axis_names, pt)
+                        .map_err(|e| format!("step #{idx} (`sweep` point #{pi}): {e}"))?;
+                    validate_single_step_refs(idx, &inner, defined)?;
+                }
             }
             WorkflowStep::CadImport { .. }
             | WorkflowStep::HydroPreset { .. }
@@ -2497,36 +2527,49 @@ pub fn run_workflow(
         )
     };
 
-    let mut needed_field_ids: HashSet<String> = HashSet::new();
-    for s in &spec.steps {
+    fn collect_needed_field_ids(s: &WorkflowStep, needed: &mut HashSet<String>) {
         match s {
             WorkflowStep::RenderSlice { field, .. }
             | WorkflowStep::RenderIsosurface { field, .. } => {
                 if let Some(id) = field.strip_prefix('$') {
-                    needed_field_ids.insert(id.to_string());
+                    needed.insert(id.to_string());
                 }
             }
             WorkflowStep::RenderWave { wave, .. } => {
                 if let Some(id) = wave.strip_prefix('$') {
-                    needed_field_ids.insert(id.to_string());
+                    needed.insert(id.to_string());
                 }
             }
             WorkflowStep::RenderSdf { wave, .. } | WorkflowStep::ViewSdf { wave, .. } => {
                 if let Some(w) = wave
                     && let Some(id) = w.strip_prefix('$')
                 {
-                    needed_field_ids.insert(id.to_string());
+                    needed.insert(id.to_string());
                 }
             }
             WorkflowStep::SeakeepingTank { warm_start, .. } => {
                 if let Some(ws) = warm_start
                     && let Some(id) = ws.strip_prefix('$')
                 {
-                    needed_field_ids.insert(id.to_string());
+                    needed.insert(id.to_string());
+                }
+            }
+            WorkflowStep::Sweep { over, run, .. } => {
+                if let Ok((axis_names, points)) = expand_sweep_points(over) {
+                    for pt in &points {
+                        if let Ok(inner) = instantiate_sweep_step(run, &axis_names, pt) {
+                            collect_needed_field_ids(&inner, needed);
+                        }
+                    }
                 }
             }
             _ => {}
         }
+    }
+
+    let mut needed_field_ids: HashSet<String> = HashSet::new();
+    for s in &spec.steps {
+        collect_needed_field_ids(s, &mut needed_field_ids);
     }
 
     let exec_non_sweep = |idx: usize,
@@ -3053,6 +3096,16 @@ pub fn run_workflow(
                     return Err("specify either `wing` or `preset` in `foil.eval`, not both".to_string());
                 }
                 let solver = session.foil()?;
+                let q_dyn = 0.5 * flow.rho * flow.u_inf * flow.u_inf;
+                let augment_multifoil = |mut v: Value, lift_n: f64, drag_i_n: f64, s_ref_m2: f64| -> Value {
+                    if let Some(obj) = v.as_object_mut() {
+                        let denom = (q_dyn * s_ref_m2).max(1.0e-12);
+                        obj.insert("cl".to_string(), json!(lift_n / denom));
+                        obj.insert("cd_i".to_string(), json!(drag_i_n / denom));
+                        obj.insert("l_over_d_i".to_string(), json!(lift_n / drag_i_n.max(1.0e-12)));
+                    }
+                    v
+                };
                 if preset.as_deref() == Some("t-foil") {
                     let sys = FoilSystemSpec::t_foil(
                         *span,
@@ -3063,7 +3116,8 @@ pub fn run_workflow(
                         *depth_m,
                     );
                     let m = solver.eval_multifoil(&sys, &flow)?;
-                    serde_json::to_value(&m).map_err(|e| e.to_string())?
+                    let v = serde_json::to_value(&m).map_err(|e| e.to_string())?;
+                    augment_multifoil(v, m.lift_n, m.drag_i_n, m.s_ref_m2)
                 } else {
                     let w = if let Some(w_src) = wing {
                         get_foil(w_src, &slots)?
@@ -3099,10 +3153,20 @@ pub fn run_workflow(
                     let val = if flow.alpha_deg.abs() > 1e-12 || flow.beta_deg.abs() > 1e-12 {
                         let sys = FoilSystemSpec::from_wing(&w, 0.12)?;
                         let m = solver.eval_multifoil(&sys, &flow)?;
-                        serde_json::to_value(&m).map_err(|e| e.to_string())?
+                        let v = serde_json::to_value(&m).map_err(|e| e.to_string())?;
+                        augment_multifoil(v, m.lift_n, m.drag_i_n, m.s_ref_m2)
                     } else {
                         let m = solver.eval_wing(&w, &flow)?;
-                        serde_json::to_value(&m).map_err(|e| e.to_string())?
+                        let mut v = serde_json::to_value(&m).map_err(|e| e.to_string())?;
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("alpha_deg".to_string(), json!(0.0));
+                            obj.insert("drag_v_n".to_string(), json!(0.0));
+                            obj.insert("drag_total_n".to_string(), json!(m.drag_i_n));
+                            obj.insert("l_over_d".to_string(), json!(m.l_over_d_i));
+                            obj.insert("side_f_n".to_string(), json!(0.0));
+                            obj.insert("cav_pen_m2".to_string(), json!(0.0));
+                        }
+                        v
                     };
                     slot.foil = Some(w);
                     val
@@ -3220,20 +3284,21 @@ pub fn run_workflow(
                 };
                 let saved = save_opt_path(out, &|dst| p_spec.save_json(dst))?;
                 let solver = session.prop()?;
-                let m = solver.eval_open_water(
-                    &p_spec,
-                    &PropEvalConfig {
-                        n_rps: *n_rps,
-                        j_adv: *j_adv,
-                        ..PropEvalConfig::default()
-                    },
-                )?;
+                let eval_cfg = PropEvalConfig {
+                    n_rps: *n_rps,
+                    j_adv: *j_adv,
+                    ..PropEvalConfig::default()
+                };
+                let m = solver.eval_open_water(&p_spec, &eval_cfg)?;
+                let prop_diam_m = p_spec.diam_m;
                 slot.prop = Some(p_spec);
                 let mut v = serde_json::to_value(&m).map_err(|e| e.to_string())?;
-                if let Some(obj) = v.as_object_mut()
-                    && let Some(p) = saved
-                {
-                    obj.insert("prop_spec".to_string(), json!(p));
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("diam_m".to_string(), json!(prop_diam_m));
+                    obj.insert("rho".to_string(), json!(eval_cfg.rho));
+                    if let Some(p) = saved {
+                        obj.insert("prop_spec".to_string(), json!(p));
+                    }
                 }
                 v
             }
@@ -3348,11 +3413,11 @@ pub fn run_workflow(
                             c
                         } else {
                             let tbl = get_table(pc_src, &slots)?;
-                            PropQuadraticCurve::from_prop_table(&tbl)?
+                            PropQuadraticCurve::from_prop_table_with_defaults(&tbl, *diam_m, *rho)?
                         }
                     } else {
                         let tbl = TableArtifact::load_json(&resolve_in(Path::new(pc_src)))?;
-                        PropQuadraticCurve::from_prop_table(&tbl)?
+                        PropQuadraticCurve::from_prop_table_with_defaults(&tbl, *diam_m, *rho)?
                     }
                 } else {
                     PropQuadraticCurve::wageningen_b4_70(*diam_m, *rho)
@@ -4839,15 +4904,26 @@ pub fn run_workflow(
                 let mut raw_rows: Vec<HashMap<String, f64>> = Vec::with_capacity(points.len());
                 let mut point_records: Vec<Value> = Vec::with_capacity(points.len());
 
-                // Add numeric axis columns first in deterministic `over` key order.
+                // Add numeric/boolean axis columns first in deterministic `over` key order.
+                let axis_to_f64 = |v: &Value| -> Option<f64> {
+                    v.as_f64().or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 }))
+                };
                 for (ai, name) in axis_names.iter().enumerate() {
-                    if points.iter().all(|pt| pt[ai].as_f64().is_some()) {
+                    if points.iter().all(|pt| axis_to_f64(&pt[ai]).is_some()) {
                         col_idx.insert(name.clone(), columns.len());
                         columns.push(name.clone());
                     }
                 }
 
                 for (pi, pt) in points.iter().enumerate() {
+                    if let Some(ref ls) = live {
+                        ls.set_status(
+                            "running",
+                            format!("sweep {inner_op} ({}/{})", pi + 1, points.len()),
+                            pi + 1,
+                            Some(points.len()),
+                        );
+                    }
                     let inner_step = instantiate_sweep_step(run, &axis_names, pt)?;
                     let mut pt_slot = ArtifactSlot::default();
                     let pt_res = exec_non_sweep(idx, &inner_step, &None, &mut session, &slots, &mut pt_slot)
@@ -4857,7 +4933,7 @@ pub fn run_workflow(
                     let mut pt_params = serde_json::Map::new();
                     for (name, val) in axis_names.iter().zip(pt.iter()) {
                         pt_params.insert(name.clone(), val.clone());
-                        if let Some(x) = val.as_f64() {
+                        if let Some(x) = axis_to_f64(val) {
                             row_map.insert(name.clone(), x);
                         }
                     }

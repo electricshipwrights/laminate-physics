@@ -5,7 +5,7 @@ Open-source marine hydrodynamics solvers written in [Laminate](https://github.co
 Each solver is written as paired `.lam` / `.lay` modules compiled by `lam` to C99, Apple Metal compute shaders (including emulated `F64` via `df64`), reverse-mode gradients (`@grad`), and Rust bindings linked into `lamx`.
 
 - **[Overview](https://electricshipwrights.github.io/laminate-physics/)** — how the geometry, solvers, and visualization fit together
-- **[CLI & Workflows (`lamx`)](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([`crates/lamx/`](crates/lamx/)) — install, `workflow.toml` examples, all 40 ops, `lamx render` / `serve` / `view`, and `lamx validate`
+- **[CLI & Workflows (`lamx`)](https://electricshipwrights.github.io/laminate-physics/lamx.html)** ([`crates/lamx/`](crates/lamx/)) — install, `workflow.toml` examples, all 37 ops (incl. generic `sweep`), `lamx render` / `serve` / `view`, and `lamx validate`
 - **[Capabilities](docs/SOLVERS.md)** ([web](https://electricshipwrights.github.io/laminate-physics/solvers.html)) — geometry, DOFs, regimes, forces, runtimes, and known caveats per mode
 - **[Mean V Scorecard](https://electricshipwrights.github.io/laminate-physics/scorecard.html)** ([`validation/SCORECARD.md`](validation/SCORECARD.md)) — standalone Mean V grid across solvers, blind/calibration splits, measurement specificity (`L1`–`L5`), and per-suite status
 - **[Verification & Validation](https://electricshipwrights.github.io/laminate-physics/validation.html)** ([`validation/VV_HIERARCHY.md`](validation/VV_HIERARCHY.md)) — ASME V&V 20 code/solution verification, Hummingbird cross-code checks, 4-tier empirical pyramids, blind validation, and open PIRT gaps
@@ -33,7 +33,7 @@ Verify your installation, inspect available operations, and run an end-to-end mu
 
 ```bash
 lamx doctor                                                        # Check CPU/Metal GPU backends & fixtures
-lamx list                                                          # List all 40 workflow.toml ops & modes
+lamx list                                                          # List all 37 workflow.toml ops & modes
 lamx run crates/lamx/examples/wigley_study.workflow.toml --serve   # Hydrostatics + HullWave + live HTML dashboard
 ```
 
@@ -126,7 +126,7 @@ bazel test //bazel:verification_coverage_test
 
 ## Repository Structure & Contributor Quickstart
 
-All active solver packages import shared `.lam` / `.lay` physics and math layers from [`stdlib/`](stdlib/) (`core`, `vec`, `stencil3d`, `rootfind`, `waves`, `turbulence`, `lbm`, `vof`, `cutcell`, `mesh`, `roll_damping`, `sdf_brick`, `sdf_foil`, `rigid6dof`) and compile into the 14-crate Rust workspace in [`crates/`](crates/) (`lam-artifacts`, `lam-cad`, `lam-cfd`, `lam-devtools`, `lam-hullwave`, `lam-hydro`, `lam-opt`, `lam-render`, `lam-scorecard`, `lam-sdf`, `lam-seakeeping`, `lam-validate`, `lam-vv`, `lamx`, built over `//bazel:lam_rt`).
+All active solver packages import shared `.lam` / `.lay` physics and math layers from [`stdlib/`](stdlib/) (`core`, `vec`, `stencil3d`, `rootfind`, `waves`, `turbulence`, `lbm`, `vof`, `cutcell`, `mesh`, `roll_damping`, `sdf_brick`, `sdf_foil`, `rigid6dof`) and compile into the 15-crate Rust workspace in [`crates/`](crates/) (`lam-artifacts`, `lam-cad`, `lam-cfd`, `lam-devtools`, `lam-docs`, `lam-hullwave`, `lam-hydro`, `lam-opt`, `lam-render`, `lam-scorecard`, `lam-sdf`, `lam-seakeeping`, `lam-validate`, `lam-vv`, `lamx`, built over `//bazel:lam_rt`).
 
 Bazel automatically builds the pinned `lam` compiler from [`laminate.toml`](laminate.toml) (see [`docs/BAZEL.md`](docs/BAZEL.md)):
 

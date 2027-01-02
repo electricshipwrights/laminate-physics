@@ -86,9 +86,9 @@
 <h2 id="marin-spheric-test-2-3d-dam-break-impact">MARIN SPHERIC Test 2 (3D dam break impact) <a class="anchor-link" href="#marin-spheric-test-2-3d-dam-break-impact" aria-label="Link to section">#</a></h2>
 <p>MARIN SPHERIC Test 2 releases a 0.55 m column of water inside a 3.22 m tank into a rigid box obstacle instrumented with free-surface height probes (<code>H2</code>, <code>H4</code>) and slamming impact pressure transducers (<code>P1</code>).</p>
 <ul>
-<li><strong><code>lamx validate run dambreak</code></strong> runs the 3D breaking wave impact validation suite using Geometric MYC-PLIC, Vreman LES, and 5-level MG / 8-level MG-PCG pressure projection.</li>
-<li><strong>Agreement:</strong> Free-surface wave probes <code>H4</code> and <code>H2</code> track MARIN experiments within <strong><code>5.5–15 mm</code></strong>, and the primary slamming impact peak <code>P1</code> lands within <strong><code>−7.8%</code> to <code>−13.6%</code></strong>.</li>
-<li><strong>Run locally:</strong> Run <code>lamx validate run dambreak --bench-gpu</code> for the native Rust validation check (see <a class="wikilink" href="lamx.html" data-wiki-slug="lamx">CLI &amp; Workflows (lamx)</a> for <code>lamx validate</code>).</li>
+<li><strong>Two-phase solver:</strong> <a class="wikilink" href="interfoam.html" data-wiki-slug="interfoam">InterFoam VOF</a> solves the 3D breaking wave impact using Geometric MYC-PLIC, Vreman LES, and 5-level MG / 8-level MG-PCG pressure projection.</li>
+<li><strong>Fine-grid impact agreement:</strong> On the full MARIN SPHERIC Test 2 run through box impact, free-surface wave probes <code>H4</code> and <code>H2</code> track MARIN experiments within <strong><code>5.5–15 mm</code></strong>, and the primary slamming impact peak <code>P1</code> lands within <strong><code>−7.8%</code> to <code>−13.6%</code></strong>.</li>
+<li><strong>Fast native regression check:</strong> <code>lamx validate run dambreak --bench-gpu</code> runs a compact 3D MYC-PLIC dam-break bore-collapse, VOF mass-conservation, falling-block gravity-momentum, and CPU/Metal parity suite (see <a class="wikilink" href="lamx.html" data-wiki-slug="lamx">CLI &amp; Workflows (lamx)</a> for <code>lamx validate</code>).</li>
 </ul>
 <figure class="wiki-thumb">
   <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360">

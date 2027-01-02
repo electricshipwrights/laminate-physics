@@ -43,9 +43,9 @@ Before coupling VOF to Navier–Stokes momentum and pressure, `lam_vof` verifies
 
 MARIN SPHERIC Test 2 releases a 0.55 m column of water inside a 3.22 m tank into a rigid box obstacle instrumented with free-surface height probes (`H2`, `H4`) and slamming impact pressure transducers (`P1`).
 
-- **`lamx validate run dambreak`** runs the 3D breaking wave impact validation suite using Geometric MYC-PLIC, Vreman LES, and 5-level MG / 8-level MG-PCG pressure projection.
-- **Agreement:** Free-surface wave probes `H4` and `H2` track MARIN experiments within **`5.5–15 mm`**, and the primary slamming impact peak `P1` lands within **`−7.8%` to `−13.6%`**.
-- **Run locally:** Run `lamx validate run dambreak --bench-gpu` for the native Rust validation check (see [[CLI & Workflows (lamx)]] for `lamx validate`).
+- **Two-phase solver:** [[InterFoam VOF]] solves the 3D breaking wave impact using Geometric MYC-PLIC, Vreman LES, and 5-level MG / 8-level MG-PCG pressure projection.
+- **Fine-grid impact agreement:** On the full MARIN SPHERIC Test 2 run through box impact, free-surface wave probes `H4` and `H2` track MARIN experiments within **`5.5–15 mm`**, and the primary slamming impact peak `P1` lands within **`−7.8%` to `−13.6%`**.
+- **Fast native regression check:** `lamx validate run dambreak --bench-gpu` runs a compact 3D MYC-PLIC dam-break bore-collapse, VOF mass-conservation, falling-block gravity-momentum, and CPU/Metal parity suite (see [[CLI & Workflows (lamx)]] for `lamx validate`).
 
 <figure class="wiki-thumb">
   <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360">
