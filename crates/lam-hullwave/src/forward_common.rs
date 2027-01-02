@@ -621,6 +621,7 @@ impl ForwardGridGpu {
         beta: &Buffer<f32>,
         bphi_s: &Buffer<f32>,
         rk4_pose: rk4::SdfPose_lay_F32,
+        guard_overhang: bool,
     ) -> Result<Buffer<rk4::HwWaterplaneNode_lay_F32>, String> {
         rk4_k
             .hw_fs_waterplane_fill_f32(
@@ -638,6 +639,7 @@ impl ForwardGridGpu {
                 self.rk4_bdims,
                 self.rk4_bgeom,
                 rk4_pose,
+                if guard_overhang { 1 } else { 0 },
             )
             .map_err(|e| e.to_string())
     }
@@ -933,17 +935,6 @@ pub(crate) struct ForwardSurfaceGpu {
 }
 
 impl ForwardSurfaceGpu {
-    pub(crate) fn new(
-        rt: &Runtime,
-        mesh: Option<&MeshArtifact>,
-        brick_meta: &SdfBrickMeta,
-        yaw180: bool,
-        demihull_offset: f64,
-        z_shift: f64,
-    ) -> Result<Self, String> {
-        Self::new_with_thresh(rt, mesh, brick_meta, yaw180, demihull_offset, z_shift, 0.50)
-    }
-
     pub(crate) fn new_with_thresh(
         rt: &Runtime,
         mesh: Option<&MeshArtifact>,
@@ -1284,7 +1275,9 @@ pub(crate) fn eval_wls_split(
                     + rot[8] * (qry.norm.z as f64);
 
                 let ix = (bx * inv_xy).floor() as i32;
-                let iy = (by * inv_xy).floor() as i32;
+                // Mirror-symmetric |by| binning (sign is tracked separately in `side_bits`) so
+                // port (by < 0) and starboard (by > 0) always partition into exact mirror clusters.
+                let iy = (by.abs() * inv_xy).floor() as i32;
                 let iz = (bz * inv_z).floor() as i32;
                 // Explicit body-centerplane and catamaran demihull-centerplane side separation
                 let side_bits = ((by >= 0.0) as u8)
@@ -1293,11 +1286,21 @@ pub(crate) fn eval_wls_split(
                     } else {
                         0
                     };
-                // Fine ~18 deg normal bins offset away from 0 so coplanar faces do not split on noise
-                // and 90 deg chines/transoms never merge
-                let qnx = ((bnx + 1.08) * 3.0).floor().clamp(0.0, 6.0) as i8;
-                let qny = ((bny + 1.08) * 3.0).floor().clamp(0.0, 6.0) as i8;
-                let qnz = ((bnz + 1.08) * 3.0).floor().clamp(0.0, 6.0) as i8;
+                // Mirror-symmetric ~18 deg normal bins with a deadband around 0 so coplanar faces
+                // do not split on floating-point noise, 90 deg chines/transoms never merge, and
+                // port/starboard reflections (bny -> -bny) produce identical bin boundaries.
+                let sym_nbin = |v: f64| -> i8 {
+                    let av = v.abs();
+                    if av < 0.08 {
+                        0
+                    } else {
+                        let mag = ((av - 0.08) * 3.0).floor().clamp(0.0, 3.0) as i8 + 1;
+                        if v >= 0.0 { mag } else { -mag }
+                    }
+                };
+                let qnx = sym_nbin(bnx);
+                let qny = sym_nbin(bny);
+                let qnz = sym_nbin(bnz);
 
                 let key = (ix, iy, iz, side_bits, qnx, qny, qnz);
                 let cid = if let Some(&id) = bin_map.get(&key) {
@@ -1335,14 +1338,21 @@ pub(crate) fn eval_wls_split(
                     mz *= inv_c;
                     let mut best_k = members[0];
                     let mut best_d2 = f64::INFINITY;
+                    let mut best_key = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
                     for &idx in members {
                         let p = queries[idx].pos;
                         let dx = p.x as f64 - mx;
                         let dy = p.y as f64 - my;
                         let dz = p.z as f64 - mz;
                         let d2 = dx * dx + dy * dy + dz * dz;
-                        if d2 < best_d2 {
+                        // Mirror-symmetric tie-break on (x, |y|, z) so port/starboard clusters
+                        // with equidistant triangles pick exact mirror medoids.
+                        let sym_key = (p.x as f64, (p.y as f64).abs(), p.z as f64);
+                        if d2 + 1.0e-12 < best_d2
+                            || ((d2 - best_d2).abs() <= 1.0e-12 && sym_key < best_key)
+                        {
                             best_d2 = d2;
+                            best_key = sym_key;
                             best_k = idx;
                         }
                     }

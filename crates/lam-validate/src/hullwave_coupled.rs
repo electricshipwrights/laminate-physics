@@ -1499,6 +1499,7 @@ impl<'a> CoupledCutCellSim<'a> {
                     self.rk4_bdims,
                     self.rk4_bgeom,
                     p_rk4,
+                    0,
                 )
                 .map_err(|e| e.to_string())?;
             let wp_vec = bwp.to_vec();

@@ -67,6 +67,10 @@ pub struct ForwardSteadyConfig {
     /// Stern-transom ventilation mode (`auto`, `wet`, or `dry`).
     #[serde(default)]
     pub transom_mode: TransomMode,
+    /// Minimum aft-normal component `|n_x|` (within `0.08 * L` of stern) to classify a face as
+    /// transom (default `0.50`; `0.85` for cruiser-stern hulls, matching `CoupledSeakeepingConfig`).
+    #[serde(default = "default_transom_nx_thresh")]
+    pub transom_nx_thresh: f64,
     /// Inner 5-level GMG-PCG relative tolerance (clamped to `>= 2e-6` in `f32`).
     #[serde(default = "default_gmg_rtol")]
     pub rtol: f64,
@@ -129,12 +133,16 @@ fn default_rel_tol() -> f64 {
 fn default_form_factor() -> f64 {
     1.0
 }
+fn default_transom_nx_thresh() -> f64 {
+    0.50
+}
 
 impl Default for ForwardSteadyConfig {
     fn default() -> Self {
         Self {
             steady: SteadyWaveConfig::default(),
             transom_mode: TransomMode::Auto,
+            transom_nx_thresh: default_transom_nx_thresh(),
             rtol: default_gmg_rtol(),
             max_pcg_it: default_gmg_max_it(),
             use_cross: true,
@@ -1339,6 +1347,15 @@ fn validate_forward_cfg(
     if !cfg.steady.grav.is_finite() || cfg.steady.grav <= 0.0 {
         return Err(format!("grav must be positive, got {}", cfg.steady.grav));
     }
+    if !cfg.transom_nx_thresh.is_finite()
+        || cfg.transom_nx_thresh <= 0.0
+        || cfg.transom_nx_thresh > 1.0
+    {
+        return Err(format!(
+            "transom_nx_thresh must be in (0, 1], got {}",
+            cfg.transom_nx_thresh
+        ));
+    }
     if !cfg.steady.nu_m2_s.is_finite() || cfg.steady.nu_m2_s <= 0.0 {
         return Err(format!(
             "nu_m2_s must be positive, got {}",
@@ -1473,6 +1490,7 @@ struct ForwardSteadyWorkspace<'a> {
     // Transom ventilation state
     transom_dry_frac: f64,
     transom_sep_frac: f64,
+    transom_nx_thresh: f64,
 
     // Last diagnostics
     last_cut_force: [f64; 3],
@@ -1505,13 +1523,14 @@ impl<'a> ForwardSteadyWorkspace<'a> {
         let kelvin = KelvinTables::build(tank, u_frame, cfg.steady.upwind, cfg.steady.grav)?;
         let to_f32 = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };
         let g = ForwardGridGpu::new(rt, tank, brick, &kelvin.nu, kelvin.wsig)?;
-        let surf = ForwardSurfaceGpu::new(
+        let surf = ForwardSurfaceGpu::new_with_thresh(
             rt,
             mesh,
             &brick.meta,
             cfg.steady.pose.yaw180,
             cfg.steady.pose.demihull_offset,
             cfg.steady.pose.cg[2] - cfg.steady.pose.pivot[2],
+            cfg.transom_nx_thresh,
         )?;
 
         let beta_t = rt.alloc_zeroed::<f32>(nf).map_err(|e| e.to_string())?;
@@ -1637,6 +1656,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             last_wp_flips: 0,
             transom_dry_frac: 0.0,
             transom_sep_frac: 0.0,
+            transom_nx_thresh: cfg.transom_nx_thresh,
             last_cut_force: [0.0; 3],
             last_cut_fz_hydro: 0.0,
             last_surf_force: [0.0; 3],
@@ -1939,7 +1959,7 @@ impl<'a> ForwardSteadyWorkspace<'a> {
             let rk4_pose = rk4_sdf_pose(x_g, piv, [qw, qx, qy, qz], pose.demihull_offset);
             let bwp = self
                 .g
-                .waterplane_fill_f32(&self.solver.rk4_k, &beta_raw, &bphi_s_raw, rk4_pose)?;
+                .waterplane_fill_f32(&self.solver.rk4_k, &beta_raw, &bphi_s_raw, rk4_pose, false)?;
             let wp_r = bwp.to_vec();
             let mut ef = vec![0.0f32; self.nf];
             let mut pf = vec![0.0f32; self.nf];
@@ -1990,9 +2010,9 @@ impl<'a> ForwardSteadyWorkspace<'a> {
                     let nbx = rt00 * (cs.hullNB.x as f64)
                         + rt01 * (cs.hullNB.y as f64)
                         + rt02 * (cs.hullNB.z as f64);
-                    // Match `pack_surf_tris_from_mesh` / `hw_surf_forces` `|n_x| > 0.50` threshold
-                    // so raked transoms detach consistently in both cut-cell RHS and surface quadrature.
-                    if nbx * aft_sign > 0.50 {
+                    // Match `pack_surf_tris_from_mesh_with_thresh` / `hw_surf_forces` `|n_x| > transom_nx_thresh`
+                    // so raked transoms and cruiser sterns detach consistently in cut-cell RHS and surface quadrature.
+                    if nbx * aft_sign > self.transom_nx_thresh {
                         let dxw = (cs.hullXB.x as f64) - x_g[0];
                         let dyw = (cs.hullXB.y as f64) - x_g[1];
                         let dzw = (cs.hullXB.z as f64) - x_g[2];

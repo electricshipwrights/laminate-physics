@@ -3466,3 +3466,281 @@ fn steady_vlm_session_parity_warmstart_wave_making_and_hull_coupling() {
     assert_eq!(ev_noforce.wetted_area_m2, 0.0);
     assert_eq!(ev_noforce.transom_depth_m, 0.0);
 }
+
+#[test]
+fn test_coupled_vertical_eddy_damping_and_wave_fade_wls() {
+    let rt = Runtime::new(Backend::Cpu).expect("CPU runtime");
+    let solver = HullwaveCoupledSolver::new(&rt).expect("coupled solver");
+
+    // Flat-bottom rectangular barge (sigma ≈ 1.0) so Ikeda/Faltinsen cross-flow eddy C_Dz > 0.7
+    let (l, b, t, f_fb) = (1.6_f64, 0.36_f64, 0.12_f64, 0.12_f64);
+    let xs: Vec<f64> = (0..17).map(|i| -0.5 * l + l * (i as f64) / 16.0).collect();
+    let zs: Vec<f64> = (0..13)
+        .map(|i| -t + (t + f_fb) * (i as f64) / 12.0)
+        .collect();
+    let hb = vec![0.5 * b; xs.len() * zs.len()];
+    let brick = bake_offset_hull_brick(&xs, &zs, &hb, 0.025, 2).expect("barge brick");
+    let mesh = offset_table_to_mesh("barge_eddy", &xs, &zs, &hb, None).expect("barge mesh");
+
+    let tank = TankGridSpec::uniform(-2.0, 2.0, 17, -1.2, 1.2, 11, 9, 1.0, 0.35);
+    let hyd = solver
+        .calm_water_mesh_hydrostatics(
+            &mesh,
+            false,
+            [0.0; 3],
+            [0.0; 3],
+            [1.0, 0.0, 0.0, 0.0],
+            1000.0,
+            9.81,
+        )
+        .expect("barge hydrostatics");
+    let mass = 1000.0 * hyd.volume_m3;
+    let rigid = TdRigidSpec {
+        cg0: [0.0, 0.0, 0.0],
+        pivot: [0.0, 0.0, 0.0],
+        mass_kg: mass,
+        inertia_b: [
+            mass * (0.35 * b).powi(2),
+            mass * (0.25 * l).powi(2),
+            mass * (0.25 * l).powi(2),
+        ],
+        dof_mask: 4 | 16,
+        vel0: [0.0, 0.0, 0.15],
+        pos_lim: [0.0; 3],
+        ..TdRigidSpec::default()
+    };
+
+    // 1. Config validation rejects negative / non-finite vertical_eddy_c_speed
+    let bad_cfg = CoupledSeakeepingConfig {
+        vertical_eddy_damping: true,
+        vertical_eddy_c_speed: -0.1,
+        steps: 2,
+        ..CoupledSeakeepingConfig::default()
+    };
+    assert!(solver.rollout(&tank, &brick, Some(&mesh), None, &rigid, &[], &bad_cfg).is_err());
+
+    // 2. Vertical cross-flow eddy damping strictly damps initial heave velocity on a flat-bottom barge
+    let base_cfg = CoupledSeakeepingConfig {
+        speed: 0.8,
+        dt: 0.025,
+        steps: 4,
+        upwind: 1.0,
+        rtol: 1.0e-5,
+        max_pcg_it: 40,
+        use_surface_wls: true,
+        transom_mode: TransomMode::Wet,
+        superpose_waves: false,
+        vertical_eddy_damping: false,
+        ..CoupledSeakeepingConfig::default()
+    };
+    let eddy_cfg = CoupledSeakeepingConfig {
+        vertical_eddy_damping: true,
+        ..base_cfg.clone()
+    };
+    let eddy_yaw_cfg = CoupledSeakeepingConfig {
+        yaw180: true,
+        ..eddy_cfg.clone()
+    };
+
+    let mut fz_inviscid = 0.0_f64;
+    let mut fz_eddy = 0.0_f64;
+    let mut fz_eddy_yaw = 0.0_f64;
+    let (rep_inv, _) = solver
+        .rollout_with_observer(&tank, &brick, Some(&mesh), None, &rigid, &[], &base_cfg, |s| {
+            if s.step == 0 {
+                fz_inviscid = s.f0_hydro[2];
+            }
+        })
+        .expect("inviscid rollout");
+    let (rep_eddy, _) = solver
+        .rollout_with_observer(&tank, &brick, Some(&mesh), None, &rigid, &[], &eddy_cfg, |s| {
+            if s.step == 0 {
+                fz_eddy = s.f0_hydro[2];
+            }
+        })
+        .expect("eddy rollout");
+    let (rep_yaw, _) = solver
+        .rollout_with_observer(
+            &tank,
+            &brick,
+            Some(&mesh),
+            None,
+            &rigid,
+            &[],
+            &eddy_yaw_cfg,
+            |s| {
+                if s.step == 0 {
+                    fz_eddy_yaw = s.f0_hydro[2];
+                }
+            },
+        )
+        .expect("eddy yaw180 rollout");
+    assert!(
+        fz_eddy < fz_inviscid - 5.0,
+        "expected vertical eddy damping to oppose +z velocity: inv={fz_inviscid:.2}N vs eddy={fz_eddy:.2}N"
+    );
+    assert!(
+        (fz_eddy - fz_eddy_yaw).abs() < 1.0e-2 * fz_eddy.abs().max(1.0),
+        "expected symmetric barge vertical eddy force invariant under yaw180: {fz_eddy:.2} vs {fz_eddy_yaw:.2}"
+    );
+    assert!(
+        rep_eddy.result.rms_heave_m < rep_inv.result.rms_heave_m,
+        "expected eddy damping to reduce heave RMS: {} vs {}",
+        rep_eddy.result.rms_heave_m,
+        rep_inv.result.rms_heave_m
+    );
+    assert!(rep_yaw.diagnostics.last_n_wet > 0);
+
+    // 2b. Verify strictly passive pitch eddy damping (`My < 0` when pitching with `+q` rate)
+    let rigid_pitch = TdRigidSpec {
+        vel0: [0.0; 3],
+        omega0: [0.0, 0.4, 0.0],
+        ..rigid
+    };
+    let mut my_inviscid = 0.0_f64;
+    let mut my_eddy = 0.0_f64;
+    solver
+        .rollout_with_observer(&tank, &brick, Some(&mesh), None, &rigid_pitch, &[], &base_cfg, |s| {
+            if s.step == 0 {
+                my_inviscid = s.f0_hydro[4];
+            }
+        })
+        .expect("inviscid pitch rollout");
+    solver
+        .rollout_with_observer(&tank, &brick, Some(&mesh), None, &rigid_pitch, &[], &eddy_cfg, |s| {
+            if s.step == 0 {
+                my_eddy = s.f0_hydro[4];
+            }
+        })
+        .expect("eddy pitch rollout");
+    assert!(
+        my_eddy < my_inviscid - 0.5,
+        "expected vertical eddy damping to oppose +q pitch rate: inv={my_inviscid:.2} N*m vs eddy={my_eddy:.2} N*m"
+    );
+
+    // 3. Wave-transparency fade-in (`t < t_fade`) with WLS active produces finite, well-conditioned forces
+    let rigid_rest = TdRigidSpec {
+        vel0: [0.0; 3],
+        ..rigid
+    };
+    let wave = TdWaveSpec {
+        amp_m: 0.02,
+        wavelength_m: 2.0,
+        heading_deg: 180.0,
+        phase_rad: 0.0,
+    };
+    let fade_cfg = CoupledSeakeepingConfig {
+        speed: 0.8,
+        dt: 0.025,
+        steps: 4,
+        t_fade: 0.4,
+        superpose_waves: true,
+        vertical_eddy_damping: true,
+        ..base_cfg
+    };
+    let (rep_fade, _) = solver
+        .rollout(&tank, &brick, Some(&mesh), None, &rigid_rest, &[wave], &fade_cfg)
+        .expect("wave fade rollout");
+    assert!(rep_fade.result.rms_heave_m.is_finite());
+    assert!(rep_fade.diagnostics.last_n_wet > 0);
+    assert_eq!(rep_fade.diagnostics.last_n_ok, rep_fade.diagnostics.last_n_wet);
+}
+
+#[test]
+fn test_waterplane_overhang_cavity_guard() {
+    // Regression test for under-hull overhang air-pocket unzipping in `hw_fs_waterplane_fill_f32`:
+    // A flat-bottomed hull/overhang positioned just above `eta = 0` (`z_bottom = +0.02 m`, well
+    // within `h_loc = 0.20 m`) must be classified as interior (`layer != 0`) directly underneath
+    // its footprint so extrapolated `eta` dips cannot unzip a spurious air pocket underneath a
+    // cruiser stern, while remaining open water (`layer == 0`) outside its footprint and whenever
+    // the hull rises clear above the grid-scale gap (`z_bottom = +0.35 m > h_loc`).
+    let rt = Runtime::new(Backend::Cpu).expect("cpu runtime");
+    let rk4_k = lam_hullwave::hullwave_rk4_gen::HullwaveRk4Kernels::new(&rt).expect("rk4 kernels");
+    use lam_hullwave::hullwave_rk4_gen as rk4;
+    let brick = build_box_brick(1.2, 0.6, 0.20, 0.25);
+
+    let nx = 17usize;
+    let ny = 13usize;
+    let nf = nx * ny;
+    let x: Vec<f32> = (0..nx).map(|i| -1.6 + 0.2 * (i as f32)).collect();
+    let y: Vec<f32> = (0..ny).map(|j| -1.2 + 0.2 * (j as f32)).collect();
+    let eta = vec![0.0f32; nf];
+    let phi_s = vec![0.0f32; nf];
+
+    let bx = rt.buffer_from_slice(&x).unwrap();
+    let by = rt.buffer_from_slice(&y).unwrap();
+    let beta = rt.buffer_from_slice(&eta).unwrap();
+    let bphi = rt.buffer_from_slice(&phi_s).unwrap();
+    let bpool = rt.buffer_from_slice(&brick.pool).unwrap();
+    let bslots = rt.buffer_from_slice(&brick.slots).unwrap();
+    let bcoarse = rt.buffer_from_slice(&brick.coarse).unwrap();
+
+    let m = &brick.meta;
+    let bdims = rk4::SdfTwoLevelDims {
+        nx: m.dims[0] as i32,
+        ny: m.dims[1] as i32,
+        nz: m.dims[2] as i32,
+        blockSize: m.block_size as i32,
+        bdx: m.block_dims[0] as i32,
+        bdy: m.block_dims[1] as i32,
+        bdz: m.block_dims[2] as i32,
+        cnx: m.coarse.dims[0] as i32,
+        cny: m.coarse.dims[1] as i32,
+        cnz: m.coarse.dims[2] as i32,
+        symAxis: m.sym_axis,
+    };
+    let bgeom = rk4::SdfTwoLevelGeom_lay_F32 {
+        fineOrigin: rk4::Vec3 { x: m.origin[0] as f32, y: m.origin[1] as f32, z: m.origin[2] as f32 },
+        fineSpacing: rk4::Vec3 { x: m.spacing[0] as f32, y: m.spacing[1] as f32, z: m.spacing[2] as f32 },
+        coarseOrigin: rk4::Vec3 { x: m.coarse.origin[0] as f32, y: m.coarse.origin[1] as f32, z: m.coarse.origin[2] as f32 },
+        coarseSpacing: rk4::Vec3 { x: m.coarse.spacing[0] as f32, y: m.coarse.spacing[1] as f32, z: m.coarse.spacing[2] as f32 },
+        symValue: m.sym_value as f32,
+    };
+    let dims2 = rk4::Tuple2 { _1: nx as i32, _2: ny as i32 };
+    let make_pose = |z_shift: f32| rk4::SdfPose_lay_F32 {
+        cg: rk4::Vec3 { x: 0.0, y: 0.0, z: z_shift },
+        pivot: rk4::Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+        quat: rk4::Quat2x2 {
+            wx: rk4::Complex { re: 1.0, im: 0.0 },
+            yz: rk4::Complex { re: 0.0, im: 0.0 },
+        },
+        demihullOffset: 0.0,
+    };
+
+    // Case 1: Box lifted so bottom is at `z = +0.02 m` (`z_shift = +0.22 m`, gap = 0.02 < h_loc = 0.20)
+    // With `guardOverhang = 1` (time-domain RK4), sub-grid overhang stays interior;
+    // with `guardOverhang = 0` (steady JFNK), strict `sdf > 0` lets lifted transoms emerge freely.
+    let wp_close = rk4_k
+        .hw_fs_waterplane_fill_f32(&beta, &bphi, &bx, &by, dims2, &bpool, &bslots, &bcoarse, bdims, bgeom, make_pose(0.22), 1)
+        .expect("wp_close")
+        .to_vec();
+    let idx_center = 8 * ny + 6; // (x=0, y=0) directly under overhang
+    let idx_far = 0 * ny + 0;    // (x=-1.6, y=-1.2) open water
+    assert!(
+        wp_close[idx_center].layer != 0,
+        "expected sub-grid overhang gap (2 cm < 20 cm) to remain interior when guarded, got layer={}",
+        wp_close[idx_center].layer
+    );
+    assert_eq!(wp_close[idx_far].layer, 0, "expected open water outside footprint");
+
+    let wp_unguarded = rk4_k
+        .hw_fs_waterplane_fill_f32(&beta, &bphi, &bx, &by, dims2, &bpool, &bslots, &bcoarse, bdims, bgeom, make_pose(0.22), 0)
+        .expect("wp_unguarded")
+        .to_vec();
+    assert_eq!(
+        wp_unguarded[idx_center].layer, 0,
+        "expected unguarded steady waterplane to treat lifted overhang as open water, got layer={}",
+        wp_unguarded[idx_center].layer
+    );
+
+    // Case 2: Box lifted clear of the free surface (`z_bottom = +0.35 m`, `z_shift = +0.55 m`, gap > h_loc)
+    let wp_clear = rk4_k
+        .hw_fs_waterplane_fill_f32(&beta, &bphi, &bx, &by, dims2, &bpool, &bslots, &bcoarse, bdims, bgeom, make_pose(0.55), 1)
+        .expect("wp_clear")
+        .to_vec();
+    assert_eq!(
+        wp_clear[idx_center].layer, 0,
+        "expected fully emerged overhang (35 cm > 20 cm) to stay open water, got layer={}",
+        wp_clear[idx_center].layer
+    );
+}

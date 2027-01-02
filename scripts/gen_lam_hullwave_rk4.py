@@ -180,7 +180,7 @@ def main():
             wp_dims = dict(NX=Nx, NY=Ny, NF=NF, P=len(b_pool), S=len(b_slots), C=len(b_coarse))
             wp_out, _, _, _ = rk4_runner.run(
                 f"hw_fs_waterplane_fill_{dtype}",
-                [eta_raw.ravel(), phiS_raw.ravel(), x, y, np.array([Nx, Ny]), b_pool, b_slots, b_coarse, b_meta],
+                [eta_raw.ravel(), phiS_raw.ravel(), x, y, np.array([Nx, Ny]), b_pool, b_slots, b_coarse, b_meta, np.array([0], dtype=np.int32)],
                 wp_dims,
             )
             wp = wp_out.reshape(NF, 5)
@@ -203,7 +203,7 @@ def main():
                         encode_float_buf(x, as_f32),
                         encode_float_buf(y, as_f32),
                         j_dims2,
-                    ] + j_brick_args,
+                    ] + j_brick_args + [{"int": 0}],
                     "out": [encode_waterplane_node(wp[i], as_f32) for i in range(NF)],
                 }],
             }

@@ -557,6 +557,7 @@ pub fn run(opts: &ValidateOptions) -> Result<(String, Vec<CheckLine>, Value), St
             rk4_bdims,
             rk4_bgeom,
             rk4_pose,
+            0,
         )
         .map_err(|e| e.to_string())?;
     let wp_eta: Vec<f64> = wp.as_slice().iter().map(|w| w.eta).collect();
