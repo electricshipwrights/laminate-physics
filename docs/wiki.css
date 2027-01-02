@@ -480,6 +480,14 @@ table.wikitable th {
   background: var(--bg-subtle);
   font-weight: 600;
 }
+table.wikitable code {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+table.wikitable td > code:only-child,
+table.wikitable td > strong > code:only-child {
+  white-space: nowrap;
+}
 table.wikitable .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.wikitable .ctr { text-align: center; }
 

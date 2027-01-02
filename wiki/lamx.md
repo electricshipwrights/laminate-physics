@@ -5,6 +5,7 @@ category = "CLI & Workflows"
 summary = "Complete guide to the standalone lamx CLI: installation, all 40 workflow.toml operations, shared lam-artifacts schemas, 36 native validation suites, Rust crate layout, and the local Qwen + Pi agent harness."
 aliases = ["lamx", "CLI", "lamx validate", "lam-artifacts", "Local Agent Harness"]
 nav_order = 1
+wide = true
 
 [infobox]
 subtitle = "Unified Standalone CLI"

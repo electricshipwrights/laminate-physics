@@ -14,6 +14,8 @@ pub struct Frontmatter {
     pub aliases: Vec<String>,
     #[serde(default)]
     pub nav_order: usize,
+    #[serde(default)]
+    pub wide: bool,
     pub infobox: Option<Infobox>,
 }
 
@@ -41,6 +43,7 @@ pub struct Article {
     pub summary: String,
     pub aliases: Vec<String>,
     pub nav_order: usize,
+    pub wide: bool,
     pub infobox: Option<Infobox>,
     pub body: String,
 }
@@ -176,6 +179,7 @@ pub fn parse_article(default_slug: &str, raw: &str) -> Result<Article, String> {
         summary: fm.summary,
         aliases: fm.aliases,
         nav_order: fm.nav_order,
+        wide: fm.wide,
         infobox: fm.infobox,
         body: body.trim().to_string(),
     })

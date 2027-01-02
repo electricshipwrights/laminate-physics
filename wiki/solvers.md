@@ -5,6 +5,7 @@ category = "Methods & Formats"
 summary = "Symbol-by-symbol comparison of geometry inputs, DOFs, reverse-mode @grad, physical regimes, predicted forces, V&V status, and Apple M4 Max runtimes across all seven active lamx modes (1-to-1 parity with docs/SOLVERS.md)."
 aliases = ["Solvers", "Capabilities", "Solver Capabilities", "SOLVERS.md"]
 nav_order = 6
+wide = true
 
 [infobox]
 subtitle = "1-to-1 Parity with docs/SOLVERS.md"
