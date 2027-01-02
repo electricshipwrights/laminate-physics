@@ -1083,3 +1083,282 @@ fn stretched_fsi_runner_parity_and_validation() {
     let w_swapped = runner.eval_forces(&g_swapped, sk_cfg).expect("swapped eval_forces");
     assert!(w_swapped._2._1.x.is_finite() && w_swapped._2._1.z.is_finite() && w_swapped._2._2.y.is_finite());
 }
+
+#[test]
+fn stretched_frame_kinematics_inertial_parity_ramp_and_turn_invariance() {
+    use lam_artifacts::{SdfBrickArtifact, SdfBrickMeta, SdfCoarseMeta};
+    use lam_rt::{Backend, Runtime};
+    use lam_seakeeping::{
+        SkSea, StretchedTankGrid, StretchedWaveTankConfig, make_sk_scell, pack_sk_cfg_full,
+        pack_sk_dims, pack_sk_frame, pack_sk_frame_inertial, seakeeping_gen as sk,
+    };
+
+    // 1. Direct kernel 0-ULP inertial parity: `sk2/sk5` frame kernels with `pack_sk_frame_inertial`
+    // must match stock `sk2/sk5` bit-identically across every cell.
+    let rt_init = Runtime::new(Backend::Cpu).expect("CPU runtime");
+    let solver = SeakeepingWaveTankSolver::new(&rt_init).expect("load seakeeping kernels");
+    let rt = solver.runtime();
+    let kernels = solver.raw_kernels();
+
+    let empty_brick = SdfBrickArtifact {
+        meta: SdfBrickMeta {
+            format_version: 2,
+            dims: [4, 4, 4],
+            origin: [-1.0, -1.0, -1.0],
+            spacing: [0.5, 0.5, 0.5],
+            block_size: 4,
+            block_dims: [1, 1, 1],
+            active_blocks: 0,
+            band: 0.5,
+            sym_axis: 0,
+            sym_value: 0.0,
+            coarse: SdfCoarseMeta {
+                dims: [2, 2, 2],
+                origin: [-1.0, -1.0, -1.0],
+                spacing: [1.0, 1.0, 1.0],
+            },
+        },
+        pool: vec![50.0; 64],
+        slots: vec![-1; 1],
+        coarse: vec![50.0; 64],
+    };
+
+    let tank = StretchedTankGrid::auto_for_brick(&empty_brick, [24, 16, 14], Some(0.5))
+        .expect("build stretched tank");
+    let dims = [tank.nx, tank.ny, tank.nz];
+    let n = dims[0] * dims[1] * dims[2];
+    let sk_dims = pack_sk_dims(dims);
+    let u0 = 2.0f64;
+    let dt = 0.01f64;
+
+    let mut cells = Vec::with_capacity(n);
+    for ix in 0..dims[0] {
+        for iy in 0..dims[1] {
+            for iz in 0..dims[2] {
+                let k = (ix * dims[1] + iy) * dims[2] + iz;
+                let bc = tank.bc[k];
+                let alpha = if bc <= -1.125 {
+                    0.0
+                } else {
+                    (0.5 - tank.cz[iz] / tank.wz[iz].max(1.0e-6)).clamp(0.0, 1.0) as f32
+                };
+                let vel = if bc > -1.125 || bc < -1.75 {
+                    [u0 as f32, 0.0, 0.0]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
+                let nu_t = if bc > -1.125 { 1.0e-5 } else { 0.0 };
+                cells.push(make_sk_scell(
+                    alpha,
+                    nu_t,
+                    bc,
+                    [tank.cx[ix] as f32, tank.cy[iy] as f32, tank.cz[iz] as f32],
+                    vel,
+                    [tank.wx[ix] as f32, tank.wy[iy] as f32, tank.wz[iz] as f32],
+                ));
+            }
+        }
+    }
+
+    let grid = rt.buffer_from_slice(&cells).expect("upload grid");
+    let kw = rt.alloc_zeroed::<sk::Complex>(n).expect("alloc kw");
+    let sk_cfg = pack_sk_cfg_full(
+        dt as f32,
+        tank.dx_ref as f32,
+        u0 as f32,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        tank.water_depth as f32,
+        [2.0, 1.0, 0.5, 0.5, 0.0],
+        0.85 * (tank.dx_ref as f32),
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        [0.0; 3],
+    );
+    let sk_sea = SkSea::default();
+    let fr_inertial = pack_sk_frame_inertial(u0);
+    let fr_manual = pack_sk_frame([u0, 0.0], [0.0, 0.0], [0.0, 0.0], 0.0, [0.0, 0.0]);
+    assert_eq!(fr_inertial.velXY.re.to_bits(), fr_manual.velXY.re.to_bits());
+    assert_eq!(fr_inertial.heading.re.to_bits(), 1.0f32.to_bits());
+
+    let (g2_base, kw_base) = kernels
+        .sk2_stretched_mom_sst_hybrid_predict(&grid, &kw, sk_dims, sk_cfg, sk_sea)
+        .expect("sk2 stock");
+    let (g2_fr, kw_fr) = kernels
+        .sk2_stretched_mom_sst_hybrid_frame_predict(
+            &grid,
+            &kw,
+            sk_dims,
+            sk_cfg,
+            sk_sea,
+            fr_inertial,
+        )
+        .expect("sk2 frame");
+    let v2_base = g2_base.to_vec();
+    let v2_fr = g2_fr.to_vec();
+    let kw2_base = kw_base.to_vec();
+    let kw2_fr = kw_fr.to_vec();
+    for i in 0..n {
+        assert_eq!(
+            v2_base[i]._1._2._2._1.x.to_bits(),
+            v2_fr[i]._1._2._2._1.x.to_bits(),
+            "sk2 vel.x parity mismatch at cell {i}"
+        );
+        assert_eq!(
+            v2_base[i]._1._2._2._1.y.to_bits(),
+            v2_fr[i]._1._2._2._1.y.to_bits(),
+            "sk2 vel.y parity mismatch at cell {i}"
+        );
+        assert_eq!(
+            v2_base[i]._1._2._2._1.z.to_bits(),
+            v2_fr[i]._1._2._2._1.z.to_bits(),
+            "sk2 vel.z parity mismatch at cell {i}"
+        );
+        assert_eq!(
+            kw2_base[i].re.to_bits(),
+            kw2_fr[i].re.to_bits(),
+            "sk2 k parity mismatch at cell {i}"
+        );
+        assert_eq!(
+            kw2_base[i].im.to_bits(),
+            kw2_fr[i].im.to_bits(),
+            "sk2 omega parity mismatch at cell {i}"
+        );
+    }
+
+    let g5_base = kernels
+        .sk5_stretched_vof_vel_step(&g2_base, sk_dims, sk_cfg, sk_sea)
+        .expect("sk5 stock")
+        .to_vec();
+    let g5_fr = kernels
+        .sk5_stretched_vof_vel_frame_step(&g2_fr, sk_dims, sk_cfg, sk_sea, fr_inertial)
+        .expect("sk5 frame")
+        .to_vec();
+    for i in 0..n {
+        if cells[i]._1._1._1._2.abs() <= 1.0e-6 {
+            assert_eq!(
+                g5_base[i]._1._1._1._1.re.to_bits(),
+                g5_fr[i]._1._1._1._1.re.to_bits(),
+                "sk5 interior alpha parity mismatch at cell {i}"
+            );
+        }
+        assert_eq!(
+            g5_base[i]._1._2._2._1.x.to_bits(),
+            g5_fr[i]._1._2._2._1.x.to_bits(),
+            "sk5 vel.x parity mismatch at cell {i}"
+        );
+    }
+
+    // Helper: max free-surface elevation |eta| over all un-sponged interior columns (`bc == 0.0`)
+    let max_interior_eta = |vf: &lam_artifacts::VolumeFieldArtifact| -> f64 {
+        let alpha = &vf.scalars["alpha"];
+        let bc_s = &vf.scalars["bc"];
+        let z_floor = tank.fz[1];
+        let mut max_e = 0.0f64;
+        for ix in 1..dims[0] - 1 {
+            for iy in 1..dims[1] - 1 {
+                let k0 = (ix * dims[1] + iy) * dims[2] + 1;
+                if bc_s[k0].abs() > 1.0e-6 {
+                    continue;
+                }
+                let mut h_col = 0.0f64;
+                for iz in 1..dims[2] - 1 {
+                    let k = (ix * dims[1] + iy) * dims[2] + iz;
+                    h_col += (alpha[k] as f64).clamp(0.0, 1.0) * tank.wz[iz];
+                }
+                max_e = max_e.max((z_floor + h_col).abs());
+            }
+        }
+        max_e
+    };
+
+    // 2. Non-inertial GPU speed-ramp calm-water invariance (0 -> 4 m/s in 0.4 s, zero host copy):
+    // compare against steady U = 4 m/s baseline on the exact same 24x16x14 grid.
+    let mut steady_cfg = StretchedWaveTankConfig::auto_for_brick(&empty_brick, dims, 4.0, Some(0.5));
+    steady_cfg.dt = Some(0.01);
+    steady_cfg.tare_static = false;
+    let (_steady_res, _, steady_vf, _) = solver
+        .run_stretched_simulation_with_field(&empty_brick, &tank, &steady_cfg, None, 40)
+        .expect("steady calm-water baseline");
+    let max_eta_steady = max_interior_eta(&steady_vf);
+
+    let mut ramp_cfg = StretchedWaveTankConfig::auto_for_brick(&empty_brick, dims, 4.0, Some(0.5));
+    ramp_cfg.dt = Some(0.01);
+    ramp_cfg.speed_ramp_t = 0.4;
+    ramp_cfg.tare_static = false;
+    let (ramp_res, _tbl, ramp_vf, _ramp_wf) = solver
+        .run_stretched_simulation_with_field(&empty_brick, &tank, &ramp_cfg, None, 40)
+        .expect("GPU speed-ramp calm-water run");
+    let dvol_ramp = ((ramp_res.final_water_vol_m3 - ramp_res.initial_water_vol_m3)
+        / ramp_res.initial_water_vol_m3.max(1.0e-9))
+    .abs();
+    let max_eta_ramp = max_interior_eta(&ramp_vf);
+    let ix_mid = dims[0] / 2;
+    let iy_mid = dims[1] / 2;
+    let iz_wet = (dims[2] / 4).max(1);
+    let k_mid = (ix_mid * dims[1] + iy_mid) * dims[2] + iz_wet;
+    let ux_end = ramp_vf.vectors["velocity"][k_mid][0] as f64;
+    assert!(
+        dvol_ramp < 1.0e-5,
+        "GPU speed-ramp calm-water volume drift too large: {dvol_ramp:.3e}"
+    );
+    assert!(
+        max_eta_ramp < 1.0e-4 && max_eta_ramp < max_eta_steady,
+        "GPU speed-ramp calm-water interior bore detected: ramp={max_eta_ramp:.5} m vs steady={max_eta_steady:.5} m"
+    );
+    assert!(
+        (ux_end - 4.0).abs() < 1.0e-3,
+        "GPU speed-ramp interior ux = {ux_end:.5} m/s (expected 4.0000 m/s)"
+    );
+
+    // 3. Non-inertial GPU rotating-frame calm-water invariance (smooth C^2 starboard turn at
+    // realistic marine turn rate `r_peak = -0.35 rad/s`, matching a 90 deg turn in 9 s):
+    // calm ocean must stay flat and develop the exact divergence-free rigid-body crossflow
+    // `u_ocean = (U + r*y, -r*x, 0)` in the basin interior without Coriolis/centrifugal distortion.
+    let mut turn_cfg = StretchedWaveTankConfig::auto_for_brick(&empty_brick, dims, 2.0, Some(0.5));
+    turn_cfg.dt = Some(0.01);
+    turn_cfg.turn_deg = 12.0;
+    turn_cfg.turn_start_s = 0.05;
+    turn_cfg.turn_dur_s = 1.2;
+    turn_cfg.tare_static = false;
+    // Stop mid-turn (t = 0.65 s, peak angular rate r_peak = 2 * (-12 deg) / 1.2 s = -0.349 rad/s)
+    // to verify instantaneous rigid-body velocity `u_ocean = (U + r*y, -r*x, 0)`.
+    let (turn_res, _tbl2, turn_vf, _turn_wf) = solver
+        .run_stretched_simulation_with_field(&empty_brick, &tank, &turn_cfg, None, 65)
+        .expect("GPU rotating-frame calm-water run");
+    let dvol_turn = ((turn_res.final_water_vol_m3 - turn_res.initial_water_vol_m3)
+        / turn_res.initial_water_vol_m3.max(1.0e-9))
+    .abs();
+    let max_eta_turn = max_interior_eta(&turn_vf);
+    let r_mid = 2.0 * (-12.0_f64.to_radians()) / 1.2;
+    let ix_off = dims[0] / 2 + 2;
+    let iy_off = dims[1] / 2 + 1;
+    let k_off = (ix_off * dims[1] + iy_off) * dims[2] + iz_wet;
+    let x_off = tank.cx[ix_off];
+    let y_off = tank.cy[iy_off];
+    let u_exp = 2.0 + r_mid * y_off;
+    let v_exp = -r_mid * x_off;
+    let u_got = turn_vf.vectors["velocity"][k_off][0] as f64;
+    let v_got = turn_vf.vectors["velocity"][k_off][1] as f64;
+    let nu_t_off = turn_vf.scalars["nu_t"][k_off] as f64;
+    assert!(
+        dvol_turn < 1.0e-4,
+        "GPU rotating-frame calm-water volume drift too large: {dvol_turn:.3e}"
+    );
+    assert!(
+        max_eta_turn < 2.0e-3,
+        "GPU rotating-frame calm-water interior surface tilt too large: max|eta_int| = {max_eta_turn:.5} m"
+    );
+    assert!(
+        (u_got - u_exp).abs() < 5.0e-3 && (v_got - v_exp).abs() < 5.0e-3,
+        "GPU rotating-frame interior vel ({u_got:.4}, {v_got:.4}) != expected u_ocean ({u_exp:.4}, {v_exp:.4}) at ({x_off:.2}, {y_off:.2})"
+    );
+    assert!(
+        nu_t_off.is_finite() && nu_t_off < 1.0e-5,
+        "GPU rotating-frame rigid rotation generated spurious eddy viscosity nu_t = {nu_t_off:.3e}"
+    );
+}

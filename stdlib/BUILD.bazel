@@ -43,6 +43,12 @@ lam_library(
 )
 
 lam_library(
+    name = "frame",
+    srcs = ["frame.lam", "frame.lay"],
+    deps = [":core", ":vec"],
+)
+
+lam_library(
     name = "turbulence",
     srcs = ["turbulence.lam"],
     deps = [":core", ":vec"],
@@ -98,6 +104,7 @@ lam_corpus(
     deps = [
         ":core",
         ":cutcell",
+        ":frame",
         ":lbm",
         ":rigid6dof",
         ":roll_damping",
@@ -110,6 +117,7 @@ lam_corpus(
         ":waves",
     ],
     has_grad = True,
+    vm_size = "medium",
     c_timeout = "long",
 )
 

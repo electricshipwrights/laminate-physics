@@ -6,6 +6,7 @@ import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
 import stdlib.waves.*
+import stdlib.frame.*
 import stdlib.cutcell.*
 import stdlib.sdf_brick.*
 import stdlib.sdf_foil.*
@@ -286,6 +287,20 @@ kernel def sk3_stretched_prgh_rhs_init[N](
   grid.stencil6(dims, Halo.Periodic).map { st => sk3StretchedPrghRhsCell(st, cfg, sea) }.toBuf
 }
 
+// Non-inertial moving/turning frame Stage-3 pressure RHS with open far-field lateral wall fluxes.
+kernel def sk3_stretched_prgh_rhs_frame_init[N](
+  grid:  Buf[SkSCell, N],
+  dims:  (I32, I32, I32),
+  cfg:   SkCfg,
+  sea:   SkSea,
+  frame: FrameKin[F32],
+): Buf[SkSCell, N] = {
+  val frKin = frameToKin(frame)
+  grid.stencil6(dims, Halo.Periodic).map { st =>
+    sk3StretchedPrghRhsCellFrame(st, cfg, sea, frKin, true)
+  }.toBuf
+}
+
 def sk4StretchedPrghSystemCell(
   st:       Stencil6[SkSCell],
   dxRef:    F32,
@@ -379,11 +394,13 @@ kernel def sk4_stretched_prgh_poisson_pcg[N](
   }.toBuf
 }
 
-kernel def sk5_stretched_vof_vel_step[N](
-  grid: Buf[SkSCell, N],
-  dims: (I32, I32, I32),
-  cfg:  SkCfg,
-  sea:  SkSea,
+def sk5StretchedVofVelStepCore[N](
+  grid:            Buf[SkSCell, N],
+  dims:            (I32, I32, I32),
+  cfg:             SkCfg,
+  sea:             SkSea,
+  frame:           FrameKin[F32],
+  useFrameWallCut: Bool,
 ): Buf[SkSCell, N] = {
   val dt = cfg._1._1._1.re
   val dxRef = cfg._1._1._1.im
@@ -426,7 +443,16 @@ kernel def sk5_stretched_vof_vel_step[N](
 
     val vc = cutCellVol(dL) / dxRef3
     val ve = skCellVolFrac(cL._1._2.im) * vc
-    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, vc, ve, dL, skStretchedBodyCutMask(st))
+    val bcL = cL._1._1._2
+    val latWallCut: F32 = if (useFrameWallCut && bcL != 0.0 && actL > 0.5) {
+      val hasLatWall =
+        notWallOf(st.xm._1._1._1._2) < 0.5 || notWallOf(st.xp._1._1._1._2) < 0.5 ||
+        notWallOf(st.ym._1._1._1._2) < 0.5 || notWallOf(st.yp._1._1._1._2) < 0.5
+      select(hasLatWall, 1.0, 0.0)
+    } else {
+      0.0
+    }
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, vc, ve, dL, skStretchedBodyCutMask(st).max(latWallCut))
   }.toBufs
 
   val maxCo = vofMaxStretchedCoFull3(opQX, opQY, opQZ, volCell, dims)
@@ -442,10 +468,29 @@ kernel def sk5_stretched_vof_vel_step[N](
     }.toBuf
   }
 
+  val frKin = frameToKin(frame)
   View.map(gSt, aNewBuf) { (st, aNew) =>
-    sk5StretchedVofVelCombineCell(st, aNew, cfg, sea)
+    sk5StretchedVofVelCombineCellFrame(st, aNew, cfg, sea, frKin)
   }.toBuf
 }
+
+kernel def sk5_stretched_vof_vel_step[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkSCell, N] =
+  sk5StretchedVofVelStepCore(grid, dims, cfg, sea, frameInertial(cfg._1._1._2._1.re), false)
+
+// Non-inertial moving/turning frame Stage-5 VOF advection & velocity projection (`stdlib.frame`).
+kernel def sk5_stretched_vof_vel_frame_step[N](
+  grid:  Buf[SkSCell, N],
+  dims:  (I32, I32, I32),
+  cfg:   SkCfg,
+  sea:   SkSea,
+  frame: FrameKin[F32],
+): Buf[SkSCell, N] =
+  sk5StretchedVofVelStepCore(grid, dims, cfg, sea, frame, true)
 
 type SkhWallInfo = ((Vec3[F32], F32), (Vec3[F32], Bool))
 
@@ -476,12 +521,13 @@ def skhWallProbeView[N](
   }
 }
 
-kernel def sk2_stretched_mom_sst_hybrid_predict[N](
-  grid: Buf[SkSCell, N],
-  kw:   Buf[Complex[F32], N],
-  dims: (I32, I32, I32),
-  cfg:  SkCfg,
-  sea:  SkSea,
+def sk2StretchedMomSstHybridPredictCore[N](
+  grid:  Buf[SkSCell, N],
+  kw:    Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   SkCfg,
+  sea:   SkSea,
+  frame: FrameKin[F32],
 ): (Buf[SkSCell, N], Buf[Complex[F32], N]) = {
   val thin = grid.view.map { sc =>
     val c = sc._1
@@ -494,15 +540,36 @@ kernel def sk2_stretched_mom_sst_hybrid_predict[N](
   val zm2 = thin.shift3d(dims, (0, 0, -2), Halo.Periodic)
   val zp2 = thin.shift3d(dims, (0, 0, 2), Halo.Periodic)
   val wallView = skhWallProbeView(grid, dims)
+  val frKin = frameToKin(frame)
   View.map(
     grid.stencil6(dims, Halo.Periodic),
     kw.stencil6(dims, Halo.Periodic),
     xm2, xp2, ym2, yp2, zm2, zp2,
     wallView,
   ) { (st1, kw1, x2m, x2p, y2m, y2p, z2m, z2p, wallInfo) =>
-    sk2StretchedMomSstHybridCell(st1, kw1, x2m, x2p, y2m, y2p, z2m, z2p, wallInfo, cfg, sea)
+    sk2StretchedMomSstHybridCellFrame(st1, kw1, x2m, x2p, y2m, y2p, z2m, z2p, wallInfo, cfg, sea, frKin)
   }.toBufs
 }
+
+kernel def sk2_stretched_mom_sst_hybrid_predict[N](
+  grid: Buf[SkSCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): (Buf[SkSCell, N], Buf[Complex[F32], N]) =
+  sk2StretchedMomSstHybridPredictCore(grid, kw, dims, cfg, sea, frameInertial(cfg._1._1._2._1.re))
+
+// Non-inertial moving/turning frame Stage-2 Hybrid SST momentum predictor (`stdlib.frame`).
+kernel def sk2_stretched_mom_sst_hybrid_frame_predict[N](
+  grid:  Buf[SkSCell, N],
+  kw:    Buf[Complex[F32], N],
+  dims:  (I32, I32, I32),
+  cfg:   SkCfg,
+  sea:   SkSea,
+  frame: FrameKin[F32],
+): (Buf[SkSCell, N], Buf[Complex[F32], N]) =
+  sk2StretchedMomSstHybridPredictCore(grid, kw, dims, cfg, sea, frame)
 
 kernel def sk6_stretched_forces_moments_hybrid[N](
   grid: Buf[SkSCell, N],

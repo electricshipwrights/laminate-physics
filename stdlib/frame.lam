@@ -1,0 +1,174 @@
+// Non-inertial moving/turning reference-frame kinematics and exact ocean Navier-Stokes
+// body forces (d'Alembert + Coriolis + centrifugal + Euler) for speed ramps, turning circles,
+// S-turns, and wave-heading rotation inside marine CFD kernels.
+//
+// Frame convention (ship-fixed wave basin: `-x = bow`, `+x = aft/freestream`, `+y = stbd`, `+z = up`):
+//   - Frame origin moves over the Earth ocean at body-axis velocity `(-U, -V, 0)`, so calm ocean
+//     at the origin flows at `(+U, +V, 0)` in tank coordinates.
+//   - Frame rotates about `+z` at angular velocity `r` [rad/s] and angular acceleration `alpha = dr/dt`
+//     (positive `r` = port/CCW; negative `r` = starboard/CW).
+//   - Calm ocean velocity field in the moving/rotating tank frame is identically divergence-free:
+//       u_ocean(x, y, z) = (U + r * y, V - r * x, 0)
+//   - Exact non-inertial body force per unit mass added to `du/dt`:
+//       a_frame(pos, vel) = (dU/dt - r*V, dV/dt + r*U, 0)
+//                         - 2*(Omega x vel) - Omega x (Omega x pos) - alpha x pos
+//     which cancels `du_ocean/dt + (u_ocean . grad) u_ocean` identically everywhere in the tank
+//     (`grad p_rgh = 0`, flat `eta = 0` for arbitrary `U(t), V(t), r(t)`).
+package stdlib.frame
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Divergence-free undisturbed calm-ocean velocity in a moving/rotating tank frame:
+// `u_ocean(pos) = (U + r * pos.y, V - r * pos.x, 0)`.
+def frameOceanVelRaw(pos, u, v, r) = {
+  Vec3(u + r * pos.y, v - r * pos.x, 0.0)
+}
+
+// Explicit temporal (d'Alembert + Euler) non-inertial acceleration per unit mass:
+// `a_temp(pos) = (dU/dt + alpha * pos.y, dV/dt - alpha * pos.x, 0)`.
+// Equals `partial(u_ocean)/partial(t)` identically everywhere in the tank.
+def frameTemporalAccelRaw(pos, ax, ay, alpha) = {
+  Vec3(ax + alpha * pos.y, ay - alpha * pos.x, 0.0)
+}
+
+// Steady rotational (origin centripetal + Coriolis + centrifugal) acceleration per unit mass:
+// `a_rot(pos, vel) = (-r*V + 2*r*vel.y + r^2*pos.x, r*U - 2*r*vel.x + r^2*pos.y, 0)`.
+// Equals `(u_ocean . grad) u_ocean` when `vel == u_ocean`, so `a_rot - adv(u_ocean) == 0` identically.
+def frameRotationalAccelRaw(pos, vel, u, v, r) = {
+  val r2 = r * r
+  val fx = -r * v + 2.0 * r * vel.y + r2 * pos.x
+  val fy = r * u - 2.0 * r * vel.x + r2 * pos.y
+  Vec3(fx, fy, 0.0)
+}
+
+// Exact non-inertial acceleration (d'Alembert + Coriolis + centrifugal + Euler) per unit mass
+// for a fluid parcel at `pos` with tank-frame velocity `vel`.
+// Reduces identically to `Vec3(0, 0, 0)` in an inertial constant-velocity frame (`ax=ay=r=alpha=0`).
+def frameInertialAccelRaw(pos, vel, u, v, ax, ay, r, alpha) = {
+  frameTemporalAccelRaw(pos, ax, ay, alpha) + frameRotationalAccelRaw(pos, vel, u, v, r)
+}
+
+// Converts tank-frame velocity gradient `gradU` (rows = `du/dx, du/dy, du/dz`) into the
+// frame-invariant inertial velocity gradient by removing rigid-body frame rotation `r`:
+// leaves symmetric strain `S_ij` unchanged while restoring exact objective vorticity `Omega_ij`
+// (so Menter SST + Larsen-Fuhrman irrotational wave-stability limiting stays frame-indifferent).
+def frameGradUInertialRaw(gradU, r) = {
+  Mat3(
+    gradU.r0 + Vec3(0.0, r, 0.0),
+    gradU.r1 + Vec3(-r, 0.0, 0.0),
+    gradU.r2,
+  )
+}
+
+// Compact 6-scalar tuple form `frKin = ((Complex(u, v), Complex(ax, ay)), Complex(r, alpha))`
+// usable directly from untyped `.lam` solver modules.
+def frameInertialKin(uInf) = ((Complex(uInf, 0.0), Complex(0.0, 0.0)), Complex(0.0, 0.0))
+
+def frameOceanVelKin(pos, frKin) =
+  frameOceanVelRaw(pos, frKin._1._1.re, frKin._1._1.im, frKin._2.re)
+
+def frameTemporalAccelKin(pos, frKin) =
+  frameTemporalAccelRaw(pos, frKin._1._2.re, frKin._1._2.im, frKin._2.im)
+
+def frameRotationalAccelKin(pos, vel, frKin) =
+  frameRotationalAccelRaw(pos, vel, frKin._1._1.re, frKin._1._1.im, frKin._2.re)
+
+def frameInertialAccelKin(pos, vel, frKin) =
+  frameInertialAccelRaw(
+    pos, vel,
+    frKin._1._1.re, frKin._1._1.im,
+    frKin._1._2.re, frKin._1._2.im,
+    frKin._2.re, frKin._2.im,
+  )
+
+def frameGradUInertialKin(gradU, frKin) =
+  frameGradUInertialRaw(gradU, frKin._2.re)
+
+// Rewinds instantaneous frame velocities `(u, v, r)` by one step `dt` using `(ax, ay, alpha)`:
+// explicit predictors whose stencil velocity `velC` lives at `t_n` while `frKin` targets `t_{n+1}`
+// evaluate rotational acceleration and inertial vorticity at `t_n`, yielding exact zero-residual
+// cancellation `aFrameRot(t_n) - adv(u_ocean(t_n)) == 0` and exact `u_ocean(t_{n+1})` post-step.
+def framePrevStepKin(frKin, dt) = {
+  val vel = frKin._1._1
+  val acc = frKin._1._2
+  val ra = frKin._2
+  ((Complex(vel.re - acc.re * dt, vel.im - acc.im * dt), acc), Complex(ra.re - ra.im * dt, ra.im))
+}
+
+// Rotates Earth-frame wavevector `(kxE, kyE)` into tank-frame `(kxB, kyB)` via frame heading
+// `(cH, sH) = (cos(psi), sin(psi))` and evaluates exact Earth-path encounter phase
+// `phase = om0 * t - (kxE * shipX + kyE * shipY) + eps`.
+def frameWaveRotateRaw(kxE, kyE, om0, eps, cH, sH, shipX, shipY, t) = {
+  val kxB = kxE * cH + kyE * sH
+  val kyB = -kxE * sH + kyE * cH
+  val phase = om0 * t - (kxE * shipX + kyE * shipY) + eps
+  (Complex(kxB, kyB), phase)
+}
+
+// Smooth `C^1` cosine forward-speed startup ramp returning `Complex(u(t), du_dt(t))`.
+def frameSpeedRampRaw(uTarget, rampT, t) = {
+  if (rampT > 1.0e-9) {
+    if (t <= 0.0) {
+      Complex(0.0, 0.0)
+    } else if (t < rampT) {
+      val arg = 3.141592653589793 * t / rampT
+      val u = 0.5 * uTarget * (1.0 - arg.cos)
+      val du = 0.5 * uTarget * (3.141592653589793 / rampT) * arg.sin
+      Complex(u, du)
+    } else {
+      Complex(uTarget, 0.0)
+    }
+  } else {
+    Complex(uTarget, 0.0)
+  }
+}
+
+// Smooth `C^2` cosine-bell course turn maneuver returning `Vec3(psi(t), r(t), alpha(t))`.
+// `turnRad` is the total heading rotation about `+z` (negative = starboard turn, e.g. `-pi/2`).
+// Note: no `turnRad.abs` gate so `@grad` with respect to `turnRad` stays exact at `turnRad == 0`.
+def frameTurnBellRaw(turnRad, startS, durS, t) = {
+  if (durS > 1.0e-9) {
+    if (t <= startS) {
+      Vec3(0.0, 0.0, 0.0)
+    } else if (t < startS + durS) {
+      val u = (t - startS) / durS
+      val twoPi = 6.283185307179586
+      val tau = twoPi * u
+      val psi = turnRad * (u - tau.sin / twoPi)
+      val r = (turnRad / durS) * (1.0 - tau.cos)
+      val alpha = (turnRad * twoPi / (durS * durS)) * tau.sin
+      Vec3(psi, r, alpha)
+    } else {
+      Vec3(turnRad, 0.0, 0.0)
+    }
+  } else {
+    Vec3(0.0, 0.0, 0.0)
+  }
+}
+
+// Advances a combined speed-ramp + `C^2` turn maneuver from `tPrev` to `tNext` using 2nd-order
+// midpoint integration of the Earth-frame path `(shipX, shipY)` and exact step-secant frame
+// accelerations `(uNext - uPrev) / dt`, `(rNext - rPrev) / dt` (matching `framePrevStepKin` and
+// explicit predictors to machine precision, falling back smoothly to analytic derivatives as `dt -> 0`).
+// Returns `((Complex(u, 0), Complex(du, 0)), (Complex(r, alpha), (Complex(cH, sH), Complex(nextX, nextY))))`.
+def frameStepManeuverRaw(uTarget, rampT, turnRad, turnStartS, turnDurS, prevX, prevY, tPrev, tNext) = {
+  val dt = tNext - tPrev
+  val tMid = 0.5 * (tPrev + tNext)
+  val uMid = frameSpeedRampRaw(uTarget, rampT, tMid).re
+  val psiMid = frameTurnBellRaw(turnRad, turnStartS, turnDurS, tMid).x
+  val nextX = prevX - uMid * psiMid.cos * dt
+  val nextY = prevY - uMid * psiMid.sin * dt
+
+  val uPrev = frameSpeedRampRaw(uTarget, rampT, tPrev).re
+  val uAcc = frameSpeedRampRaw(uTarget, rampT, tNext)
+  val rPrev = frameTurnBellRaw(turnRad, turnStartS, turnDurS, tPrev).y
+  val turn = frameTurnBellRaw(turnRad, turnStartS, turnDurS, tNext)
+  val duStep = if (dt.abs > 1.0e-12) (uAcc.re - uPrev) / dt else uAcc.im
+  val alphaStep = if (dt.abs > 1.0e-12) (turn.y - rPrev) / dt else turn.z
+  val heading = Complex(turn.x.cos, turn.x.sin)
+  (
+    (Complex(uAcc.re, 0.0), Complex(duStep, 0.0)),
+    (Complex(turn.y, alphaStep), (heading, Complex(nextX, nextY))),
+  )
+}

@@ -17,6 +17,7 @@ import stdlib.vec.*
 import stdlib.vof.*
 import stdlib.turbulence.*
 import stdlib.waves.*
+import stdlib.frame.*
 import stdlib.cutcell.*
 import stdlib.rigid6dof.*
 
@@ -190,8 +191,8 @@ def waveAlphaOf(pos, eta, cfg) = {
   (0.5 + (eta - pos.z) / dx).clamp(0.0, 1.0)
 }
 
-def stokesWaveVel(pos, cfg, sea, spIn) = {
-  val uInf = cfg._1._1._2._1.re
+def stokesWaveVelFrame(pos, cfg, sea, spIn, fr) = {
+  val uBase = frameOceanVelKin(pos, fr)
   val wave6 = cfg._1._2
   val wAmp = wave6._1._1._1
   val wH = wave6._2
@@ -215,9 +216,9 @@ def stokesWaveVel(pos, cfg, sea, spIn) = {
     val aOm = wAmp * wOm0
     val uOrb = aOm * hyp.re * cp
     val velP = Vec3(
-      uInf + uOrb * (wKx * invK),
-      uOrb * (wKy * invK),
-      aOm * hyp.im * sp,
+      uBase.x + uOrb * (wKx * invK),
+      uBase.y + uOrb * (wKy * invK),
+      uBase.z + aOm * hyp.im * sp,
     )
     if (useSea) {
       velP + sea._2.foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, c) => acc + seaCompVelFast(pos, dMinus, dPlus, c, wH) }
@@ -225,15 +226,17 @@ def stokesWaveVel(pos, cfg, sea, spIn) = {
       velP
     }
   } else {
-    val velP = Vec3(uInf, 0.0, 0.0)
     if (useSea) {
       val eta = seaEtaLin(pos, sea._2)
-      velP + seaVelSum(pos, eta, sea._2, wH)
+      uBase + seaVelSum(pos, eta, sea._2, wH)
     } else {
-      velP
+      uBase
     }
   }
 }
+
+def stokesWaveVel(pos, cfg, sea, spIn) =
+  stokesWaveVelFrame(pos, cfg, sea, spIn, frameInertialKin(cfg._1._1._2._1.re))
 
 def stokesWavePrgh(pos, cfg, sea, spIn) = {
   if (spIn > 0.0) {
@@ -280,18 +283,20 @@ def stokesWavePrgh(pos, cfg, sea, spIn) = {
 // Shared Wall-Normal, Outward Probe, Spalding Wall Law & Sponge Helpers
 // ============================================================================
 
-def applyVelSponge(v1, bc, pos, cfg, sea) = {
+def applyVelSpongeFrame(v1, bc, pos, cfg, sea, fr) = {
   if (bc > 0.0) {
     val spIn = bc.min(1.0)
-    v1.lerpTo(stokesWaveVel(pos, cfg, sea, spIn), spIn)
+    v1.lerpTo(stokesWaveVelFrame(pos, cfg, sea, spIn, fr), spIn)
   } else if (bc < 0.0) {
     val spOut = (-bc).min(1.0)
-    val uInf = cfg._1._1._2._1.re
-    v1.lerpTo(Vec3(uInf, 0.0, 0.0), spOut)
+    v1.lerpTo(frameOceanVelKin(pos, fr), spOut)
   } else {
     v1
   }
 }
+
+def applyVelSponge(v1, bc, pos, cfg, sea) =
+  applyVelSpongeFrame(v1, bc, pos, cfg, sea, frameInertialKin(cfg._1._1._2._1.re))
 
 def applyPrghSponge(pVal, bc, pos, cfg, sea, relaxScale) = {
   if (bc > 0.0) {
@@ -425,14 +430,15 @@ def sk2AxisMomCore(
   (((advE + advW) * invDc, (viscE + viscW) * invDc), (gE + gW) * invDc)
 }
 
-// Post-turbulence stretched momentum update (advection + viscous diffusion + Spalding wall shear + sponge).
-def sk2VelAdvViscStep(
+// Post-turbulence stretched momentum update (advection + viscous diffusion + non-inertial frame
+// body force + Spalding wall shear + directional frame-aware wave sponge).
+def sk2VelAdvViscStepFrame(
   alpha, bc, pos, velC, xm1, xp1, ym1, yp1, zm1, zp1,
   xm2, xp2, ym2, yp2, zm2, zp2,
   aXm, aXp, aYm, aYp, aZm, aZp,
   opXm, opXp, opYm, opYp, opZm, opZp,
   dC, dXm, dXp, dYm, dYp, dZm, dZp, dv,
-  rhoC, invRhoC, muC, utTau, dArea, tHat, dt, cfg, sea, wQuick,
+  rhoC, invRhoC, muC, utTau, dArea, tHat, dt, cfg, sea, wQuick, fr,
 ) = {
   val ((adv0, vf0), dv0) = sk2AxisMomCore(alpha, velC, xm2, xm1, xp1, xp2, 0, opXm, opXp, aXm, aXp, rhoC, muC, dXm, dC.x, dXp, dt, wQuick)
   val ((adv1, vf1), dv1) = sk2AxisMomCore(alpha, velC, ym2, ym1, yp1, yp2, 1, opYm, opYp, aYm, aYp, rhoC, muC, dYm, dC.y, dYp, dt, wQuick)
@@ -440,10 +446,30 @@ def sk2VelAdvViscStep(
   val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invRhoC) * dt)
   val co3d = (velC.x.abs / dC.x + velC.y.abs / dC.y + velC.z.abs / dC.z) * dt
   val denomAdv = 1.0 + (co3d - 0.55).posPart
-  val velPred = velC + ((vf0 + vf1 + vf2) * (invRhoC / denomVisc) - (adv0 + adv1 + adv2) * (1.0 / denomAdv)) * dt
+  val frPrev = framePrevStepKin(fr, dt)
+  val aFrameTemp = frameTemporalAccelKin(pos, fr)
+  val aFrameRot = frameRotationalAccelKin(pos, velC, frPrev)
+  val velPred = velC + ((vf0 + vf1 + vf2) * (invRhoC / denomVisc) + (aFrameRot - (adv0 + adv1 + adv2)) * (1.0 / denomAdv) + aFrameTemp) * dt
   val velWall = if (dArea > 0.0) velPred + tHat * (-utTau.sq * dArea * dt / dv) else velPred
-  applyVelSponge(velWall, bc, pos, cfg, sea)
+  applyVelSpongeFrame(velWall, bc, pos, cfg, sea, fr)
 }
+
+def sk2VelAdvViscStep(
+  alpha, bc, pos, velC, xm1, xp1, ym1, yp1, zm1, zp1,
+  xm2, xp2, ym2, yp2, zm2, zp2,
+  aXm, aXp, aYm, aYp, aZm, aZp,
+  opXm, opXp, opYm, opYp, opZm, opZp,
+  dC, dXm, dXp, dYm, dYp, dZm, dZp, dv,
+  rhoC, invRhoC, muC, utTau, dArea, tHat, dt, cfg, sea, wQuick,
+) = sk2VelAdvViscStepFrame(
+  alpha, bc, pos, velC, xm1, xp1, ym1, yp1, zm1, zp1,
+  xm2, xp2, ym2, yp2, zm2, zp2,
+  aXm, aXp, aYm, aYp, aZm, aZp,
+  opXm, opXp, opYm, opYp, opZm, opZp,
+  dC, dXm, dXp, dYm, dYp, dZm, dZp, dv,
+  rhoC, invRhoC, muC, utTau, dArea, tHat, dt, cfg, sea, wQuick,
+  frameInertialKin(cfg._1._1._2._1.re),
+)
 
 // ============================================================================
 // Stage-2 Hybrid Stretched Sharp Wall-Shear + QUICK/LUST Helpers
@@ -517,8 +543,8 @@ def skhSpaldingFromProbe(phiC, posC, uRef, hasNb, nHat, dArea, dNorm, nuMol, cfg
   }
 }
 
-// Stage-2 Hybrid stretched Menter (2003) k-omega SST momentum predictor.
-def sk2StretchedMomSstHybridCell(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, wallInfo, cfg, sea) = {
+// Stage-2 Hybrid stretched Menter (2003) k-omega SST momentum predictor with non-inertial frame.
+def sk2StretchedMomSstHybridCellFrame(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, wallInfo, cfg, sea, fr) = {
   val c = st1.c._1
   val dC = st1.c._2
   val xm1 = st1.xm._1
@@ -546,7 +572,7 @@ def sk2StretchedMomSstHybridCell(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, wallInf
     val negCut = -0.45 * dMin
     val phi = c._1._2.re
     if (phi <= negCut) {
-      val velOut = applyVelSponge(hullBodyVel(pos, cfg), bc, pos, cfg, sea)
+      val velOut = applyVelSpongeFrame(hullBodyVel(pos, cfg), bc, pos, cfg, sea, fr)
       (((((Complex(alpha, 0.0), bc), c._1._2), (pos, (velOut, c._2._2._2))), dC), zeroKw)
     } else {
       val dt = sim6._1.re
@@ -598,7 +624,8 @@ def sk2StretchedMomSstHybridCell(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, wallInf
       val advSum = ak0 + ak1 + ak2
       val gradASq = dgSum.re
       val gradKDotGradW = dgSum.im
-      val gradU = Mat3(g0, g1, g2)
+      val frPrev = framePrevStepKin(fr, dt)
+      val gradU = frameGradUInertialKin(Mat3(g0, g1, g2), frPrev)
 
       val dFs = sstStretchedFsWidth(dg0.re, dg1.re, dg2.re, gradASq, dC, dMin2)
       val ((nH, dA), (uRefSp, hasNbSp)) = wallInfo
@@ -624,19 +651,25 @@ def sk2StretchedMomSstHybridCell(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, wallInf
       val muC = muMol + rhoC * (nuNew + vofAirStabNu(alpha, velC, dMin))
       val co3d = (velC.x.abs / dC.x + velC.y.abs / dC.y + velC.z.abs / dC.z) * dt
       val wQuick = egorovFsDamp(gradASq, 4.0 * dFs.sq) * ((0.65 - co3d) * 4.0).clamp(0.0, 1.0)
-      val velOut = sk2VelAdvViscStep(
+      val velOut = sk2VelAdvViscStepFrame(
         alpha, bc, pos, velC, xm1, xp1, ym1, yp1, zm1, zp1,
         xm2, xp2, ym2, yp2, zm2, zp2,
         aXm, aXp, aYm, aYp, aZm, aZp,
         opXm, opXp, opYm, opYp, opZm, opZp,
         dC, dXm, dXp, dYm, dYp, dZm, dZp, dv,
-        rhoC, invRhoC, muC, utNut.re, dArea, tHat, dt, cfg, sea, wQuick,
+        rhoC, invRhoC, muC, utNut.re, dArea, tHat, dt, cfg, sea, wQuick, fr,
       )
 
       (((((Complex(alpha, nuNew), bc), c._1._2), (pos, (velOut, c._2._2._2))), dC), kwOut)
     }
   }
 }
+
+def sk2StretchedMomSstHybridCell(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, wallInfo, cfg, sea) =
+  sk2StretchedMomSstHybridCellFrame(
+    st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, wallInfo, cfg, sea,
+    frameInertialKin(cfg._1._1._2._1.re),
+  )
 
 // ============================================================================
 // Stage 3 & 4: Pressure Poisson RHS & Face Conductance
@@ -662,8 +695,9 @@ def sk3FaceFluidFluxCore(alphaC, rhoC, gzC, vc, nbr, op, ax, dC, dN, dt, isEast)
   }
 }
 
-def sk3AxisDivCore(c, alphaC, rhoC, gzC, cm, cp, ax, opC, actM, actP, dM, dC, dP, areaF, dt, cfg) = {
+def sk3AxisDivCoreFrame(c, alphaC, rhoC, gzC, cm, cp, ax, opC, actM, actP, dM, dC, dP, areaF, dt, cfg, sea, fr, useWallFlux) = {
   val vc = axisComp(c._2._2._1, ax)
+  val bcC = c._1._1._2
 
   val nwP = notWallOf(cp._1._1._2)
   val opP = actP * opC
@@ -693,10 +727,35 @@ def sk3AxisDivCore(c, alphaC, rhoC, gzC, cm, cp, ax, opC, actM, actP, dM, dC, dP
     0.0
   }
 
-  areaF * ((ufFluidP - ufFluidM) + hullDiff)
+  // Open far-field frame + wave-orbital flux on sponged outer lateral tank walls (`ax < 2`,
+  // `nw == 0`, `bc != 0`): active wave-generation walls (`bc > 0`) evaluate `stokesWaveVelFrame`
+  // at the outer wall face (`pos +/- 0.5*dC*e_ax`) so `div(u_ocean + u_orb) == 0` in the water
+  // column without a wave-frequency pressure spike; calm absorbing outlets (`bc < 0`) use
+  // `frameOceanVelKin` (exact `div(u_ocean) == 0` everywhere including corner sponge cells).
+  val wallDiff = if (useWallFlux && ax < 2 && bcC != 0.0 && (nwP < 0.5 || nwM < 0.5)) {
+    val posC = c._2._1
+    val stepF = if (ax == 0) Vec3(0.5 * dC, 0.0, 0.0) else Vec3(0.0, 0.5 * dC, 0.0)
+    val wP = if (nwP < 0.5) {
+      val vWallP = if (bcC > 0.0) stokesWaveVelFrame(posC + stepF, cfg, sea, 1.0, fr) else frameOceanVelKin(posC, fr)
+      axisComp(vWallP, ax)
+    } else {
+      0.0
+    }
+    val wM = if (nwM < 0.5) {
+      val vWallM = if (bcC > 0.0) stokesWaveVelFrame(posC - stepF, cfg, sea, 1.0, fr) else frameOceanVelKin(posC, fr)
+      axisComp(vWallM, ax)
+    } else {
+      0.0
+    }
+    wP - wM
+  } else {
+    0.0
+  }
+
+  areaF * ((ufFluidP - ufFluidM) + hullDiff + wallDiff)
 }
 
-def sk3StretchedPrghRhsCell(st, cfg, sea) = {
+def sk3StretchedPrghRhsCellFrame(st, cfg, sea, fr, useWallFlux) = {
   val c = st.c._1
   val dC = st.c._2
   val bc = c._1._1._2
@@ -716,9 +775,9 @@ def sk3StretchedPrghRhsCell(st, cfg, sea) = {
     val openC = c._2._2._2._2
 
     val divTot = (
-      sk3AxisDivCore(c, alphaC, rhoC, gzC, st.xm._1, st.xp._1, 0, openC.x, skSActP(st.xm), skSActP(st.xp), st1WidthX(st.xm), dC.x, st1WidthX(st.xp), dC.y * dC.z, dt, cfg) +
-      sk3AxisDivCore(c, alphaC, rhoC, gzC, st.ym._1, st.yp._1, 1, openC.y, skSActP(st.ym), skSActP(st.yp), st1WidthY(st.ym), dC.y, st1WidthY(st.yp), dC.x * dC.z, dt, cfg) +
-      sk3AxisDivCore(c, alphaC, rhoC, gzC, st.zm._1, st.zp._1, 2, openC.z, skSActP(st.zm), skSActP(st.zp), st1WidthZ(st.zm), dC.z, st1WidthZ(st.zp), dC.x * dC.y, dt, cfg)
+      sk3AxisDivCoreFrame(c, alphaC, rhoC, gzC, st.xm._1, st.xp._1, 0, openC.x, skSActP(st.xm), skSActP(st.xp), st1WidthX(st.xm), dC.x, st1WidthX(st.xp), dC.y * dC.z, dt, cfg, sea, fr, useWallFlux) +
+      sk3AxisDivCoreFrame(c, alphaC, rhoC, gzC, st.ym._1, st.yp._1, 1, openC.y, skSActP(st.ym), skSActP(st.yp), st1WidthY(st.ym), dC.y, st1WidthY(st.yp), dC.x * dC.z, dt, cfg, sea, fr, useWallFlux) +
+      sk3AxisDivCoreFrame(c, alphaC, rhoC, gzC, st.zm._1, st.zp._1, 2, openC.z, skSActP(st.zm), skSActP(st.zp), st1WidthZ(st.zm), dC.z, st1WidthZ(st.zp), dC.x * dC.y, dt, cfg, sea, fr, useWallFlux)
     )
     val rhsNew = divTot / (dt * dxRef).max(1.0e-18)
     val pClean = applyPrghSponge(pRgh, bc, pos, cfg, sea, 1.0)
@@ -726,6 +785,9 @@ def sk3StretchedPrghRhsCell(st, cfg, sea) = {
   }
   (cOut, dC)
 }
+
+def sk3StretchedPrghRhsCell(st, cfg, sea) =
+  sk3StretchedPrghRhsCellFrame(st, cfg, sea, frameInertialKin(cfg._1._1._2._1.re), false)
 
 def st1WidthX(sc) = sc._2.x
 def st1WidthY(sc) = sc._2.y
@@ -773,7 +835,7 @@ def skAxisDeltaCore(alphaC, rhoC, invRhoC, gzC, pRgh, cm, cp, ax, opC, actM, act
   if (opSum == 2.0) raw * 0.5 else if (opSum > 1e-6) raw / opSum else 0.0
 }
 
-def sk5StretchedVelCorrectCell(st, cfg, sea) = {
+def sk5StretchedVelCorrectCellFrame(st, cfg, sea, fr) = {
   val c = st.c._1
   val dC = st.c._2
   val bc = c._1._1._2
@@ -785,7 +847,7 @@ def sk5StretchedVelCorrectCell(st, cfg, sea) = {
     val negC = -0.45 * cutCellMinWidth(dC)
     val phi = c._1._2.re
     if (phi <= negC) {
-      val velOut = applyVelSponge(hullBodyVel(pos, cfg), bc, pos, cfg, sea)
+      val velOut = applyVelSpongeFrame(hullBodyVel(pos, cfg), bc, pos, cfg, sea, fr)
       (c._1, (pos, (velOut, c._2._2._2)))
     } else {
       val dt = cfg._1._1._1.re
@@ -809,17 +871,17 @@ def sk5StretchedVelCorrectCell(st, cfg, sea) = {
         (vs.y - dVy).clamp(-capY, capY),
         (vs.z - dVz).clamp(-capZ, capZ),
       )
-      val velOut = applyVelSponge(velCorr, bc, pos, cfg, sea)
+      val velOut = applyVelSpongeFrame(velCorr, bc, pos, cfg, sea, fr)
       (c._1, (pos, (velOut, c._2._2._2)))
     }
   }
   (cOut, dC)
 }
 
-def sk5StretchedVofVelCombineCell(st, aNew, cfg, sea) = {
+def sk5StretchedVofVelCombineCellFrame(st, aNew, cfg, sea, fr) = {
   val c = st.c._1
   val dC = st.c._2
-  val velOut = sk5StretchedVelCorrectCell(st, cfg, sea)._1._2._2._1
+  val velOut = sk5StretchedVelCorrectCellFrame(st, cfg, sea, fr)._1._2._2._1
   val aOld = c._1._1._1.re
   val nuT = c._1._1._1.im
   val bc = c._1._1._2
@@ -836,6 +898,9 @@ def sk5StretchedVofVelCombineCell(st, aNew, cfg, sea) = {
   }
   ((((Complex(aNew, nuT), bc), c._1._2), (pos, (velOut, (Vec3(pWarm, pOld, c._2._2._2._1.z), c._2._2._2._2)))), dC)
 }
+
+def sk5StretchedVofVelCombineCell(st, aNew, cfg, sea) =
+  sk5StretchedVofVelCombineCellFrame(st, aNew, cfg, sea, frameInertialKin(cfg._1._1._2._1.re))
 
 // ============================================================================
 // Stage 6: Exact FVM-Telescoping 6-DOF Hydrodynamic Wrench (Stage-2 Hybrid)

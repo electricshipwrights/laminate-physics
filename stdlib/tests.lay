@@ -9,6 +9,7 @@ import stdlib.lbm.*
 import stdlib.cutcell.*
 import stdlib.rigid6dof.*
 import stdlib.waves.*
+import stdlib.frame.*
 import stdlib.sdf_brick.*
 import stdlib.turbulence.*
 
@@ -584,4 +585,42 @@ kernel def std41_spalding_slip_frac(
   nuMol: F64,
 ): F64 = {
   spaldingSlipFrac(uTan, yWall, nuMol)
+}
+
+// `@grad` non-inertial moving/turning reference-frame kinematics (`stdlib.frame`):
+// verifies calm-ocean divergence-free velocity `frameOceanVel`, exact cancellation of
+// `frameInertialAccel(pos, uOcean) - (duOcean/dt + (uOcean . grad) uOcean) == 0`,
+// wave rotation `frameWaveRotate`, `frameStepManeuver`, and reverse-mode AD.
+@grad
+kernel def std42_frame_kinematics(
+  sched:  FrameManeuver[F64],
+  prevXY: Complex[F64],
+  tPair:  Complex[F64],
+  pos:    Vec3[F64],
+  kEarth: Complex[F64],
+  wParam: Complex[F64],
+): (Vec3[F64], (Vec3[F64], ((Complex[F64], F64), (Complex[F64], Complex[F64])))) = {
+  val fr = frameStepManeuver(sched, prevXY, tPair.re, tPair.im)
+  val uOc = frameOceanVel(pos, fr)
+  val aFr = frameInertialAccel(pos, uOc, fr)
+  // Exact analytical material derivative of `u_ocean = (U + r*y, V - r*x, 0)` in tank frame:
+  //   du/dt + (u . grad) u = (dU/dt + alpha*y + (V - r*x)*r, dV/dt - alpha*x - (U + r*y)*r, 0)
+  val u = fr.velXY.re
+  val v = fr.velXY.im
+  val r = fr.yawRateAcc.re
+  val alpha = fr.yawRateAcc.im
+  val duDt = Vec3(
+    fr.accXY.re + alpha * pos.y + (v - r * pos.x) * r,
+    fr.accXY.im - alpha * pos.x - (u + r * pos.y) * r,
+    0.0,
+  )
+  // Also verify `framePrevStep` exact step-secant recovery: `u_prev + ax*dt == u_next`, `r_prev + alpha*dt == r_next`.
+  val dt = tPair.im - tPair.re
+  val frPrev = framePrevStep(fr, dt)
+  val uPrevExp = frameSpeedRampRaw(sched.uTarget, sched.rampT, tPair.re).re
+  val rPrevExp = frameTurnBellRaw(sched.turnRad, sched.turnStartS, sched.turnDurS, tPair.re).y
+  val prevResid = Vec3(frPrev.velXY.re - uPrevExp, frPrev.yawRateAcc.re - rPrevExp, 0.0)
+  val cancelResid = (aFr - duDt) + prevResid
+  val wRot = frameWaveRotate(kEarth, wParam.re, wParam.im, fr, tPair.im)
+  (uOc, (cancelResid, (wRot, (fr.heading, fr.posXY))))
 }
