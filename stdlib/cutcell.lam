@@ -93,7 +93,9 @@ def gcibmInterpFluid6Scalar(qC, qXm, qXp, qYm, qYp, qZm, qZp, openXm, openXp, op
 // Connectivity-masked 2x2x2 trilinear fluid-only interpolation at `x_C + off * dx` (`off in [-1, 1]^3`)
 // on the sign octant of `off`: strictly convex-hull-safe (`sum w == 1`), `@grad`-differentiable,
 // and never bleeds across solid walls or sub-cell thin foils (`ok***` encodes 2-step open-face reachability).
-def gcibmInterpFluid8Vec3(
+// Falls back to `u000` when `wSum <= 1e-6` (e.g. `|off_k| == 1.0` with all nonzero-weight neighbors masked)
+// and reports `hasNb = wNb > 1e-6` so callers only count neighbors that actually contributed weight.
+def gcibmInterpFluid8Vec3WithNb(
   u000, u100, u010, u001, u110, u101, u011, u111,
   ok100, ok010, ok001, ok110, ok101, ok011, ok111,
   off,
@@ -112,12 +114,26 @@ def gcibmInterpFluid8Vec3(
   val w101 = select(ok101, ax * my * az, 0.0)
   val w011 = select(ok011, mx * ay * az, 0.0)
   val w111 = select(ok111, ax * ay * az, 0.0)
-  val invW = 1.0 / (w000 + w100 + w010 + w001 + w110 + w101 + w011 + w111).max(1.0e-12)
-  (
-    u000 * w000 + u100 * w100 + u010 * w010 + u001 * w001 +
+  val wNb = w100 + w010 + w001 + w110 + w101 + w011 + w111
+  val wSum = w000 + wNb
+  val w000Eff = select(wSum > 1.0e-6, w000, 1.0)
+  val invW = 1.0 / (w000Eff + wNb)
+  val uIp = (
+    u000 * w000Eff + u100 * w100 + u010 * w010 + u001 * w001 +
     u110 * w110 + u101 * w101 + u011 * w011 + u111 * w111
   ) * invW
+  (uIp, wNb > 1.0e-6)
 }
+
+def gcibmInterpFluid8Vec3(
+  u000, u100, u010, u001, u110, u101, u011, u111,
+  ok100, ok010, ok001, ok110, ok101, ok011, ok111,
+  off,
+) = gcibmInterpFluid8Vec3WithNb(
+  u000, u100, u010, u001, u110, u101, u011, u111,
+  ok100, ok010, ok001, ok110, ok101, ok011, ok111,
+  off,
+)._1
 
 // Connectivity-masked 2x2x2 trilinear fluid-only scalar interpolation at `x_C + off * dx`.
 def gcibmInterpFluid8Scalar(
@@ -139,9 +155,11 @@ def gcibmInterpFluid8Scalar(
   val w101 = select(ok101, ax * my * az, 0.0)
   val w011 = select(ok011, mx * ay * az, 0.0)
   val w111 = select(ok111, ax * ay * az, 0.0)
-  val invW = 1.0 / (w000 + w100 + w010 + w001 + w110 + w101 + w011 + w111).max(1.0e-12)
+  val wNb = w100 + w010 + w001 + w110 + w101 + w011 + w111
+  val w000Eff = select(w000 + wNb > 1.0e-6, w000, 1.0)
+  val invW = 1.0 / (w000Eff + wNb)
   (
-    q000 * w000 + q100 * w100 + q010 * w010 + q001 * w001 +
+    q000 * w000Eff + q100 * w100 + q010 * w010 + q001 * w001 +
     q110 * w110 + q101 * w101 + q011 * w011 + q111 * w111
   ) * invW
 }
@@ -362,11 +380,9 @@ def gcibmInterpFluid8Connected(
   val op011_111 = if (sxPos) op011.x > 0.0 else op111.x > 0.0
   val ok111 = needXYZ && act111 && ((ok110 && op110_111) || (ok101 && op101_111) || (ok011 && op011_111))
 
-  val uIp = gcibmInterpFluid8Vec3(
+  gcibmInterpFluid8Vec3WithNb(
     uC, u100, u010, u001, u110, u101, u011, u111,
     ok100, ok010, ok001, ok110, ok101, ok011, ok111,
     off,
   )
-  val hasNb = (ok100 && off.x != 0.0) || (ok010 && off.y != 0.0) || (ok001 && off.z != 0.0) || ok110 || ok101 || ok011 || ok111
-  (uIp, hasNb)
 }

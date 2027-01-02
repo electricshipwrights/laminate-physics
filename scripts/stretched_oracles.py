@@ -788,7 +788,8 @@ def oracle_if2_sdf_stretched_mom_les_predict(sgrid, dims, cfg, helpers):
         nu_mix = (l_mix * l_mix) * s_mag * f_rot * w_bl
         w_wake = clamp_py((10.0 - phi / d_vol) * 0.25, 0.0, 1.0)
         v_mag = math.sqrt(vel_c[0] * vel_c[0] + vel_c[1] * vel_c[1] + vel_c[2] * vel_c[2])
-        w_def = clamp_py((0.75 - v_mag / u_inf) * 2.5, 0.0, 1.0) if u_inf > 0.25 else 0.0
+        u_inf_abs = abs(u_inf)
+        w_def = clamp_py((0.75 - v_mag / u_inf_abs) * 2.5, 0.0, 1.0) if u_inf_abs > 0.25 else 0.0
         l_wake = min(0.41 * phi, 0.35 * d_vol)
         nu_wake = (l_wake * l_wake) * s_mag * f_rot * w_wake * w_def
         nu_new = min(max(nu_vreman, nu_mix, nu_wake, nu_tw) * f_fs_les, nu_cap)
@@ -2660,9 +2661,11 @@ def _skh_wall_probe_grid_py(sgrid, dims):
             ax_w * ay_w * az_w if ok111 else 0.0,
         ]
         us = [c[8:11], c100[8:11], c010[8:11], c001[8:11], c110[8:11], c101[8:11], c011[8:11], c111[8:11]]
-        inv_w = 1.0 / max(sum(ws), 1.0e-12)
+        w_nb = sum(ws[1:])
+        ws[0] = ws[0] if (ws[0] + w_nb) > 1.0e-6 else 1.0
+        inv_w = 1.0 / (ws[0] + w_nb)
         u_ref = [sum(w * u[j] for w, u in zip(ws, us)) * inv_w for j in range(3)]
-        has_nb = (ok100 and off[0] != 0.0) or (ok010 and off[1] != 0.0) or (ok001 and off[2] != 0.0) or ok110 or ok101 or ok011 or ok111
+        has_nb = w_nb > 1.0e-6
         out.append((n_hat, d_area, u_ref, has_nb))
     return out
 

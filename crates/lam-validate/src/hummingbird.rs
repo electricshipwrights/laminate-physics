@@ -1157,8 +1157,8 @@ fn step_hb_foil_2dof(
         let fx_circ_full = d_raw_full * c_fl - foil_l_full * s_fl;
         let fz_circ_full = foil_l_full * c_fl + d_raw_full * s_fl;
         foil_d_full = fx_circ_full;
-        // Material vertical acceleration of the wave fluid experienced by the moving foil
-        // at encounter frequency `omega_e` (dw_wave/dt = -omega_e * omega_0 * fd_sinh * eta).
+        // Foil-frame encounter-rate vertical acceleration of the ambient wave orbital velocity
+        // (dw_wave/dt = -omega_e * omega_0 * fd_sinh * eta).
         let a_fluid_foil = -(p.omega_e * p.w_om0) * fd_sinh * wave_eta;
         ma_foil = p.foil_am_half * p.rho_scale;
         fz_circ_half = 0.5 * fz_circ_full * p.rho_scale;
